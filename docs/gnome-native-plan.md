@@ -26,6 +26,96 @@ are owned by this work; the user does not need to prioritize individual features
 - Preserve explicit save/page-change save, conflict checks, and in-memory dirty
   edits across view switches. Do not add persistent drafts or background saving.
 
+## Interaction redesign after renewed user rejection — 2026-11-06
+
+The user again reports extremely poor interface and interaction quality after
+the first repair package. Green CI and bounded geometry tests do not close that
+report. There is independently actionable design/implementation work; waiting
+for the physical-device checklist is not the current critical path.
+
+Astra owns the interaction model, architecture, complex implementation and final
+review. Sol may execute small, explicitly specified edits or test cases with a
+fixed write scope. Sol does not decide the overall design, choose parity waivers,
+or certify the application's usability. No new user prioritization is required.
+
+### Verified differences from the Web reference
+
+| Area | Current native behavior | Reference and resulting requirement |
+| --- | --- | --- |
+| Session navigation | `app.rs` constructs a flat list, a provider selector and a five-option scope dropdown; `session_list.rs` sorts pins but supplies no project sections. | `ui/index.html`, `ui-src/thread-catalog.mts` and `ui/app.js` expose All/Active/Attention with counts, pinned sessions and project groups. Restore visible primary filters and meaningful grouping. |
+| Session identity | The row label prepends Working/Attention/Pinned to the literal title. | Keep the title stable. Use a separate status indicator, pin marker and provider badge with accessible labels; show project context without consuming the title. |
+| Attention semantics | `session_list.rs` uses `Activity.attention`; `Activity::read` clears it and offscreen completion sets it. | `ui/app.js::markThreadLoaded` and `thread-workset.mjs` maintain a process-local loaded workset. Attention membership must be independent of unread completion status, backend-keyed, and cold on restart. Explicit invalidation/release must follow the reference lifecycle. |
+| Provider scope | Native session rows are prepared from the selected backend's `State.threads`; the Web catalog aggregates backend-keyed entries. | Preserve the ability to find/switch workspace sessions without losing provider identity. Aggregate metadata using existing gateway contracts; never fetch every history merely to populate navigation. Implement connection/generation routing before exposing combined rows. |
+| Conversation hierarchy | `chat_ui.rs` gives every Item an equally prominent role/action header and transparent user/assistant rows. | Make the user's request, assistant narrative and tool activity visually distinct. Group activity by Turn; preserve errors and pending input as actionable states. Copy/Favorite/detail actions must not dominate the reading flow. |
+| Validation dataset | Recent captures primarily show two short messages and small documents. | Review dense, multi-turn work with long/CJK titles, activity, code, tables, loading/error states and repeated navigation. Successful rectangle checks alone do not establish usable hierarchy or interaction. |
+
+These are source-backed findings, not an assertion that every unsampled workflow
+fails. Retain existing protocol/security evidence with its exact scope.
+
+### Interaction contract
+
+1. **Navigation:** visible New session action, search, All/Active/Attention counts,
+   pinned group, and project groups for All/Active. Attention remains the flat
+   loaded workset. Archive is a separate secondary route. Opening a filter changes
+   the list without discarding the current draft or silently opening a session.
+2. **Session rows:** title first, compact directory context second, separate
+   status/pin/provider cues. Repeated names remain distinguishable. Selection and
+   every action use `(backend, thread id)`; the same id on two backends must never
+   alias. Stale metadata must be visibly distinct from confirmed active status.
+3. **Conversation:** the user prompt is a compact, distinguishable block; assistant
+   prose is the primary reading surface. Activity has a compact Turn summary and
+   expandable details, with failures and approvals discoverable without inspecting
+   raw JSON. Preserve exact source Items, copy/selection/comment anchors, streaming
+   updates, explicit user scrolling and history-page boundaries.
+4. **Composer:** one obvious entry area and primary submission action. Model/effort
+   remain legible; Fast and background supervision remain visible. Queue, Steer,
+   Stop and Continue follow authoritative lifecycle state and retain their distinct
+   semantics. IME composition, attachments and per-session drafts remain intact.
+5. **Workspace:** use consistent document/terminal/Git actions and close/back
+   behavior. Ordinary document work retains conversation context where readable.
+   Compare owns the content area and restores Reader/chat on exit. Opening and
+   closing a panel must preserve the previous source position and draft.
+6. **Visual language:** a shared spacing/type/control hierarchy, native theme and
+   focus states, consistent action placement, and restrained status emphasis.
+   Inspect light/dark, normal/wide and larger-text layouts using real GTK captures.
+   Avoid blanket CSS overrides that remove native focus or alter document fonts.
+
+### Implementation ownership and sequence
+
+- **Astra: navigation vertical slice.** Define backend-keyed catalog/workset
+  projections and lifecycle handling, then implement sections, counts and filter
+  controls. Reuse existing gateway metadata/security rules, Rust workers, native
+  list virtualization and selection paths. Do not embed UI grouping fields in
+  persisted session records or create a second source of truth for backend status.
+- **Astra: transcript/composer composition.** Define Turn/Item presentation before
+  changing widgets. Reuse immutable content preparation, bounded histories and
+  source mappings. Keep expansion state separate from backend history and preserve
+  user reading position while a background Turn streams.
+- **Astra: workspace consistency.** Consolidate panel action placement, focus
+  return and minimum readable allocations. Preserve the verified Compare fix and
+  existing file/save authorization. Reuse common controls rather than styling each
+  viewer independently.
+- **Sol: bounded implementation only.** Assign a fixed file/selector edit or a
+  supplied input/expected-output test matrix after the contract is settled. The
+  coordinator reviews the diff and actual result. No open-ended design/audit task.
+
+The first acceptance dataset must include at least three projects, multiple
+backend identities including duplicate Thread ids, long and Chinese names,
+pinned/running/idle/unread sessions, and at least eight Turns with tool activity,
+a failure, code and a table. Test cold startup, filter changes, repeated session
+switches, returning to a loaded idle session, a background completion, explicit
+release, and restart. Metadata-only discovery must not load hidden histories.
+Observe draft retention, selection correctness and actual reading/navigation
+behavior as well as containment and resource budgets. Use private fixtures and
+copies of the user's previously specified large reports; no real session mutation
+or inference is needed for these deterministic checks.
+
+Keep one evolving review bundle/cache on the external disk. A working layout
+slice and controller-inspected captures are required before presenting another
+package as an improvement. The existing `49342aa` package is the rejected baseline
+for this redesign, not a newly accepted release. Native remains independent; no
+native merge into main is authorized.
+
 ## Order and parity inventory
 
 Use the [current parity inventory](gnome-native-status.md) for present gaps and

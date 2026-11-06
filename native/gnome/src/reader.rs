@@ -4021,14 +4021,10 @@ impl DiagramUi {
     }
 }
 
-const TABLE_MAX_HEIGHT: i32 = 440;
+use crate::table_layout::{
+    viewport_height as table_viewport_height, MAX_HEIGHT as TABLE_MAX_HEIGHT,
+};
 const TABLE_PAGE_SIZE: usize = 50;
-
-// Classify by the whole table, never the current page's row count. A short
-// final page must not shrink its TextView anchor and clamp the outer scroll.
-fn table_viewport_height(total: usize, page_size: usize) -> Option<i32> {
-    (total > page_size).then_some(TABLE_MAX_HEIGHT)
-}
 
 struct TableUi {
     widget: gtk::Box,
@@ -4038,6 +4034,7 @@ struct TableUi {
     #[cfg(debug_assertions)]
     bindings: Rc<Cell<usize>>,
     scroll: gtk::ScrolledWindow,
+    layout: Rc<crate::table_layout::Layout>,
     visibility: RefCell<Option<Rc<crate::viewport::Visibility>>>,
     restore: RefCell<Option<Rc<crate::viewport::FrameUpdate>>>,
     scroll_memory: Cell<Option<(f64, f64)>>,
@@ -4214,6 +4211,7 @@ impl TableUi {
             .propagate_natural_height(page_height.is_none())
             .build();
         widget.append(&scroll);
+        let layout = crate::table_layout::Layout::new(&view, &scroll);
         let table = Rc::new(Self {
             widget,
             view,
@@ -4222,6 +4220,7 @@ impl TableUi {
             #[cfg(debug_assertions)]
             bindings: Rc::new(Cell::new(0)),
             scroll,
+            layout,
             visibility: RefCell::new(None),
             restore: RefCell::new(None),
             scroll_memory: Cell::new(None),
@@ -4475,18 +4474,11 @@ impl TableUi {
                         },
                     );
                 }
-                column.set_resizable(true);
                 let original = page.columns[position];
                 let width = self.widths.borrow().get(&original).copied();
-                // Share spare space between untouched columns; their base widths
-                // still provide horizontal overflow for wide tables. Explicit
-                // user widths remain exact across paging and column selection.
-                column.set_expand(width.is_none());
-                column.set_fixed_width(width.unwrap_or(210));
                 let widths = self.widths.clone();
-                column.connect_fixed_width_notify(move |column| {
-                    column.set_expand(false);
-                    widths.borrow_mut().insert(original, column.fixed_width());
+                self.layout.configure_column(&column, width, move |width| {
+                    widths.borrow_mut().insert(original, width);
                 });
                 self.view.append_column(&column);
             }

@@ -818,6 +818,8 @@ struct Table {
     previous: gtk::Button,
     next: gtk::Button,
     view: gtk::ColumnView,
+    scroll: gtk::ScrolledWindow,
+    layout: Rc<crate::table_layout::Layout>,
     wrap: gtk::ToggleButton,
     menu: gtk::MenuButton,
     open: OpenLink,
@@ -845,6 +847,9 @@ impl Table {
     fn page(&self, requested: usize) {
         let count = self.state.borrow().columns.len().max(1);
         let size = (512 / count).clamp(1, 50);
+        let height = crate::table_layout::viewport_height(self.total, size);
+        self.scroll.set_height_request(height.unwrap_or(-1));
+        self.scroll.set_propagate_natural_height(height.is_none());
         let start = requested.min(self.total.saturating_sub(1));
         let end = (start + size).min(self.total);
         self.state.borrow_mut().row = start;
@@ -975,24 +980,11 @@ impl Table {
                 configure,
                 images,
             );
-            col.set_resizable(true);
-            col.set_expand(false);
-            let width = self
-                .state
-                .borrow()
-                .widths
-                .get(&column)
-                .copied()
-                .unwrap_or(220);
-            col.set_fixed_width(width);
+            let width = self.state.borrow().widths.get(&column).copied();
             let weak = Rc::downgrade(self);
-            col.connect_fixed_width_notify(move |col| {
+            self.layout.configure_column(&col, width, move |width| {
                 if let Some(table) = weak.upgrade() {
-                    table
-                        .state
-                        .borrow_mut()
-                        .widths
-                        .insert(column, col.fixed_width());
+                    table.state.borrow_mut().widths.insert(column, width);
                 }
             });
             self.view.append_column(&col);
@@ -1049,18 +1041,15 @@ fn table(
     let view = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(rows.clone()))));
     view.set_show_row_separators(true);
     view.set_show_column_separators(true);
-    widget.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&view)
-            .propagate_natural_height(true)
-            .min_content_height(if total > 8 {
-                300
-            } else {
-                ((total + 1) * 40).clamp(72, 300) as i32
-            })
-            .max_content_height(420)
-            .build(),
-    );
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .propagate_natural_height(true)
+        .max_content_height(crate::table_layout::MAX_HEIGHT)
+        .build();
+    // Like TextView anchors, virtual transcript rows may receive their minimum
+    // allocation. Reuse the reader adapter so bounded natural size is honored.
+    widget.append(&crate::anchored_text_view::NaturalHeightChild::new(&scroll));
+    let layout = crate::table_layout::Layout::new(&view, &scroll);
     if state.borrow().columns.is_empty() {
         state.borrow_mut().columns = (0..columns.min(512)).collect();
     }
@@ -1082,6 +1071,8 @@ fn table(
         previous,
         next,
         view,
+        scroll,
+        layout,
         wrap,
         menu: columns_menu,
         open,

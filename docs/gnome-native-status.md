@@ -30,6 +30,65 @@ merging the native version into main is not a deliverable or an acceptance gate.
 The current work is diagnosis, focused repairs and independent review of ordinary
 user workflows. Earlier qualification records retain only their stated scope.
 
+The user has renewed the usability rejection after the first repairs. The
+[current interaction redesign](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
+records concrete navigation and Attention-semantic differences from the Web
+reference, plus the missing representative-workflow review. These are active
+implementation tasks, so physical-desktop feedback is not the sole blocker.
+Astra owns their design and complex implementation; Sol receives only precisely
+specified small tasks. Earlier passing checks remain valid only within scope.
+
+## Navigation correction in progress — 2026-11-06
+
+The loaded workset is now independent of unread completion cues. Successful
+foreground/background history reconciliation and creation add backend-qualified
+session keys; confirmed release, archive and deletion remove the affected key.
+Reading an unread notification, switching sessions and LRU eviction do not remove
+membership. The workset is process-local and does not eagerly load catalog rows.
+The nine new filtering contract tests and existing directory-policy test pass.
+Session titles remain literal, with separate unread/working/unknown and pin cues.
+
+Actual release-window testing uses `scripts/smoke-gnome-navigation.py` and private
+Wayland/provider fixtures. All eight workflow assertions pass, including
+loaded-idle, unread-without-loading, session switching, confirmed release and
+restart rebuilding the workset from only the selected history. The final release
+run is `/tmp/studio-native-quality/navigation-workset-hjv_wc8m`; the coordinator
+inspected its screenshot. The test uses the real keyboard focus chain for scope
+selection. Native app/restart logs contain no GTK warning, critical or panic.
+This is not an overall interface acceptance result.
+
+The representative eight-turn fixture exposed chat-table clipping and unused
+horizontal space; the shared layout correction below addresses those defects.
+A wide composer still ellipsizes “Default effort”. Visible filter tabs, project
+grouping, cross-backend catalog and conversation hierarchy remain pending. No
+physical-user-feedback blocker is claimed for these implementation tasks.
+
+## Shared table layout correction — 2026-11-06
+
+Chat tables now reuse the reader's `NaturalHeightChild` adapter and a shared
+`table_layout` controller. Single-page tables use bounded measured height;
+multi-page tables retain a 440px viewport, including their short final page.
+Both surfaces share automatic-column width distribution while preserving manual
+widths. Width changes observe the real scroll viewport and coalesce through the
+existing frame scheduler; there is no periodic polling or per-frame rebuild.
+
+A first actual-window attempt exposed a second issue: expanding an initially
+210px column filled the width but retained row measurements from that narrower
+width. The shared controller supplies the actual distributed widths to GTK and
+separates automatic changes from user resizing. In the final two-row fixture,
+the 960px-wide table measures 198px high (previous attempt: 295px with stale blank
+space); in a 552px split view it reflows to 265px with all content visible.
+
+`scripts/smoke-gnome-chat-tables.py` passes eight assertions through native input
+and accessibility, including normal/maximized/split views, full-cell geometry,
+width distribution, and stable button/following-text positions across 50+1 rows.
+Evidence: `/tmp/studio-native-quality/chat-tables-l9uy_5zm`.
+The existing reader/interface fixture also passes: small-table visibility,
+paging positions, text selection/caret, draft retention and dark-mode switching.
+Evidence: `/tmp/studio-native-quality/interface-shared-tables-rgjn6x7k`.
+The coordinator inspected normal/split chat and normal/dark reader screenshots.
+These are scoped corrections; overall native UX acceptance is still failed.
+
 ## Interface redesign review
 
 A fresh visual review ran the preserved `88a9cc9f` candidate in an owned GNOME

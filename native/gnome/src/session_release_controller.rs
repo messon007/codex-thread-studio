@@ -94,6 +94,9 @@ impl Ui {
             if !state.releases.finish(&key, generation, ticket, confirmed) {
                 return;
             }
+            if confirmed {
+                state.loaded_sessions.remove(&key);
+            }
             state.cache.0.update(&key, |view| {
                 view.valid = false;
                 view.history_verified = false;
@@ -120,6 +123,7 @@ impl Ui {
                 .collect();
             self.error(&message);
         }
+        self.render_sessions();
         self.update_composer();
     }
     pub(super) fn render_release(&self) {

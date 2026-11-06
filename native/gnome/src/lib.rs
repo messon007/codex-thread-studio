@@ -272,6 +272,7 @@ pub mod table_cell;
 mod table_columns;
 #[cfg(target_os = "linux")]
 mod table_columns_ui;
+mod table_layout;
 mod tables;
 #[cfg(target_os = "linux")]
 mod tables_ui;

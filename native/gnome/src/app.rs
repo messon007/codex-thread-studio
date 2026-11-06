@@ -264,6 +264,8 @@ struct State {
     model_efforts: HashMap<String, Vec<String>>,
     efforts: Vec<String>,
     activity: HashMap<String, crate::activity::Activity>,
+    // Process-local loaded workset, independent of unread activity and LRU eviction.
+    loaded_sessions: HashSet<String>,
     backend_generations: HashMap<String, u64>,
     backend_ready: HashSet<String>,
     connection_sequence: u64,
@@ -611,22 +613,33 @@ fn build(
         let item = object.downcast_ref::<gtk::ListItem>().unwrap();
         let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
         row.add_css_class("studio-session-row");
-        row.set_margin_top(10);
-        row.set_margin_bottom(10);
+        row.set_margin_top(8);
+        row.set_margin_bottom(8);
         row.set_margin_start(12);
         row.set_margin_end(12);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let activity = gtk::Image::new();
+        activity.set_pixel_size(12);
         let title = gtk::Label::builder()
             .xalign(0.0)
+            .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         title.add_css_class("heading");
+        let pin = gtk::Image::from_icon_name("view-pin-symbolic");
+        pin.set_pixel_size(12);
+        pin.add_css_class("dim-label");
+        crate::i18n_ui::bind(&pin, "tooltip-text", "Pinned");
+        heading.append(&activity);
+        heading.append(&title);
+        heading.append(&pin);
         let cwd = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
         cwd.add_css_class("caption");
         cwd.add_css_class("dim-label");
-        row.append(&title);
+        row.append(&heading);
         row.append(&cwd);
         item.set_child(Some(&row));
     });
@@ -635,22 +648,34 @@ fn build(
         let data = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let thread = data.borrow::<Thread>();
         let row = item.child().unwrap();
-        let title = row.first_child().and_downcast::<gtk::Label>().unwrap();
-        let mut parts = Vec::new();
-        if let Some(activity) = match thread.activity.as_str() {
-            "attention" => Some("Attention"),
-            "active" => Some("Working"),
-            "unknown" => Some("Unknown"),
-            _ => None,
-        } {
-            parts.push(crate::i18n_ui::Part::message(activity, &[]));
+        let heading = row.first_child().unwrap();
+        let activity = heading.first_child().and_downcast::<gtk::Image>().unwrap();
+        let title = activity
+            .next_sibling()
+            .and_downcast::<gtk::Label>()
+            .unwrap();
+        let pin = title.next_sibling().unwrap();
+        // Session names stay literal. Status and pinning must not displace the
+        // identifying part of long names or be confused with the Attention scope.
+        crate::i18n_ui::literal(&title, "label", &thread.title);
+        pin.set_visible(thread.pinned);
+        let (icon, label, class) = match thread.activity.as_str() {
+            "attention" => ("mail-unread-symbolic", "Unread activity", "accent"),
+            "active" => ("media-playback-start-symbolic", "Working", "success"),
+            "unknown" => ("dialog-question-symbolic", "Unknown", "dim-label"),
+            _ => ("", "", ""),
+        };
+        for name in ["accent", "success", "dim-label"] {
+            activity.remove_css_class(name);
         }
-        if thread.pinned {
-            parts.push(crate::i18n_ui::Part::message("Pinned", &[]));
+        activity.set_visible(!icon.is_empty());
+        if !icon.is_empty() {
+            activity.set_icon_name(Some(icon));
+            activity.add_css_class(class);
+            crate::i18n_ui::bind(&activity, "tooltip-text", label);
+            crate::i18n_ui::accessible_label(&activity, label);
         }
-        parts.push(crate::i18n_ui::Part::literal(thread.title.clone()));
-        crate::i18n_ui::bind_parts(&title, "label", parts, " · ");
-        title
+        heading
             .next_sibling()
             .and_downcast::<gtk::Label>()
             .unwrap()
@@ -2761,6 +2786,7 @@ impl Ui {
             self.complete_manual_reply(backend, thread, payload);
         }
         let mut state = self.state.borrow_mut();
+        let mut workset_changed = false;
         match pending {
             Pending::Send {
                 thread,
@@ -2812,7 +2838,13 @@ impl Ui {
                     view.loading = false;
                     view.valid = false;
                     view.history_verified = false;
-                    if payload.get("error").is_none() {
+                    if payload.get("error").is_none()
+                        && !prepared
+                            .thread_summary
+                            .as_ref()
+                            .and_then(|summary| summary.as_ref().ok())
+                            .is_some_and(|agent| agent.thread.id != view.thread.id)
+                    {
                         let (items, lifecycle) = crate::history_state::merge(
                             prepared.history.unwrap_or_default(),
                             &view.items,
@@ -2839,6 +2871,9 @@ impl Ui {
                     }
                     None
                 });
+                if reconciled.is_some_and(|value| value.is_some()) {
+                    workset_changed = state.loaded_sessions.insert(key.clone());
+                }
                 let verified = Self::history_ready(&state, &key);
                 if let Some(entry) = state.queues.entries.get_mut(&key) {
                     match reconciled {
@@ -2858,6 +2893,10 @@ impl Ui {
                 state.queues.dirty = true;
             }
             _ => {}
+        }
+        drop(state);
+        if workset_changed {
+            self.render_sessions();
         }
     }
     fn load_options(&self) {
@@ -4045,6 +4084,9 @@ impl Ui {
                     .iter()
                     .map(|thread| crate::session_list::Row {
                         thread: thread.clone(),
+                        loaded: state
+                            .loaded_sessions
+                            .contains(&format!("{}:{}", state.backend, thread.id)),
                         status: state
                             .activity
                             .get(&format!("{}:{}", state.backend, thread.id))
@@ -5704,7 +5746,12 @@ impl Ui {
                     return;
                 }
                 if self.router_selected() {
-                    self.state.borrow_mut().history_verified = true;
+                    {
+                        let mut state = self.state.borrow_mut();
+                        state.history_verified = true;
+                        let key = format!("{}:{id}", state.backend);
+                        state.loaded_sessions.insert(key);
+                    }
                     if let Some(thread) = prepared
                         .thread_summary
                         .as_ref()
@@ -5719,6 +5766,7 @@ impl Ui {
                         state.selected = Some(thread);
                     }
                     self.router_render();
+                    self.render_sessions();
                     return;
                 }
                 if self
@@ -5797,6 +5845,7 @@ impl Ui {
                         .into();
                     let key = format!("{}:{id}", state.backend);
                     let active = state.active_turn.is_some();
+                    state.loaded_sessions.insert(key.clone());
                     state.activity.entry(key).or_default().read(active);
                     state.render_dirty = true;
                 }
@@ -5819,7 +5868,12 @@ impl Ui {
                     .and_then(|summary| summary.as_ref().ok())
                     .map(|agent| agent.thread.clone())
                 {
-                    self.state.borrow_mut().threads.insert(0, thread.clone());
+                    {
+                        let mut state = self.state.borrow_mut();
+                        let key = format!("{}:{}", state.backend, thread.id);
+                        state.loaded_sessions.insert(key);
+                        state.threads.insert(0, thread.clone());
+                    }
                     self.render_sessions();
                     // A newly started thread is already prepared in this App Server process.
                     self.stash_current();
@@ -5963,6 +6017,7 @@ impl Ui {
                     {
                         let mut state = self.state.borrow_mut();
                         if matches!(kind, "delete" | "archive") {
+                            state.loaded_sessions.remove(&key);
                             if kind == "delete" {
                                 state.queues.entries.remove(&key);
                             } else if let Some(entry) = state.queues.entries.get_mut(&key) {
@@ -6914,9 +6969,8 @@ mod smoke {
                 .iter()
                 .filter(|thread| {
                     state
-                        .activity
-                        .get(&format!("codex:{}", thread.id))
-                        .is_some_and(|activity| activity.attention)
+                        .loaded_sessions
+                        .contains(&format!("codex:{}", thread.id))
                 })
                 .count()
         };

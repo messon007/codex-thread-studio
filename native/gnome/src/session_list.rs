@@ -11,6 +11,8 @@ pub struct Status {
 pub struct Row {
     pub thread: Thread,
     pub status: Option<Status>,
+    /// History loaded in this process; not the unread completion indicator.
+    pub loaded: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -54,7 +56,7 @@ pub fn prepare(request: Request) -> Result<Vec<Thread>, String> {
         {
             continue;
         }
-        if request.scope == 4 && !row.status.as_ref().is_some_and(|s| s.attention) {
+        if request.scope == 4 && !row.loaded {
             continue;
         }
         if !query.is_empty()
@@ -122,6 +124,7 @@ mod tests {
         let row = |id: &str, cwd: &str| Row {
             thread: Thread::from_value(&json!({"id":id,"name":format!("中文 {id}"),"cwd":cwd}))
                 .unwrap(),
+            loaded: true,
             status: Some(Status {
                 active: true,
                 attention: true,
@@ -173,3 +176,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "session_list_tests.rs"]
+mod contract_tests;

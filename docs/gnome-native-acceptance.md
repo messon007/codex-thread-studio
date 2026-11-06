@@ -29,6 +29,14 @@ rectangle checks; the final evidence includes readable widths, header alignment,
 user-adjusted divider retention and restoration of Reader/chat. This is a scoped
 repair, not a replacement for the acceptance reset above.
 
+The renewed user rejection reopens interaction design and implementation.
+Source review confirms that native Attention currently means unread background
+completion, while the Web reference uses a process-local loaded workset; project
+grouping and primary filter presentation also differ. The
+[redesign contract](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
+tracks this actionable work. The earlier conclusion that only physical acceptance
+remained was not justified by the bounded visual checks.
+
 ## Functional requirements
 
 The numbers below refer to the product's functional requirements. Evidence links

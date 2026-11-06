@@ -30,9 +30,10 @@ user-adjusted divider retention and restoration of Reader/chat. This is a scoped
 repair, not a replacement for the acceptance reset above.
 
 The renewed user rejection reopens interaction design and implementation.
-Source review confirms that native Attention currently means unread background
-completion, while the Web reference uses a process-local loaded workset; project
-grouping and primary filter presentation also differ. The
+Baseline source review found that native Attention meant unread background
+completion, while the Web reference used a process-local loaded workset; project
+grouping and primary filter presentation also differed. The current navigation
+record tracks repairs and their bounded validation. The
 [redesign contract](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
 tracks this actionable work. The earlier conclusion that only physical acceptance
 remained was not justified by the bounded visual checks.
@@ -139,11 +140,11 @@ omit `workflow`, and the connected repository's permissions still report
 
 ## Remaining release gates
 
-The reading-width follow-up now passes actual GTK allocation/restart checks
-and the optimized installed workflow, with its exact package/test identity in
-the current inventory. No additional missing implementation was confirmed by
-this review. The grouped rows do not establish untested physical interactions
-or guarantee freedom from defects.
+The reading-width follow-up passed its scoped GTK allocation/restart checks
+and optimized installed workflow. The subsequent user rejection and source
+review established additional navigation and conversation-design work; those
+checks did not establish completeness or satisfactory usability. The user now
+requires review and explicit continuation at each substantial milestone.
 
 The feature branch is now published through SSH and
 [draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50) is open.

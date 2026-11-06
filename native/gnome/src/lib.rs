@@ -151,6 +151,10 @@ mod session_hydration;
 mod session_list;
 mod session_map;
 mod session_release;
+#[cfg(target_os = "linux")]
+mod session_scope_ui;
+#[cfg(target_os = "linux")]
+mod session_store;
 mod startup;
 #[cfg(test)]
 mod test_http;

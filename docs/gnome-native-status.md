@@ -38,6 +38,53 @@ implementation tasks, so physical-desktop feedback is not the sole blocker.
 Astra owns their design and complex implementation; Sol receives only precisely
 specified small tasks. Earlier passing checks remain valid only within scope.
 
+## Navigation milestone review — 2026-11-06
+
+The user requires development to stop at each substantial milestone for review.
+The current review slice adds visible All/Active/Attention counts, a labelled
+New session action, real GTK project/pinned sections, and secondary pinned/archive
+views. Attention remains the flat process-local loaded workset. The counts and
+sections are computed in the existing coalesced Rust worker after directory and
+literal-query filtering; headers are not synthetic selectable session records.
+Full project paths determine identity even when basenames match. Existing session
+selection, draft storage and backend routing are reused. The composer effort
+selector now has enough natural width for “Default effort”.
+
+All 17 session-list/projection tests pass, including the seven precisely scoped
+Sol-written tests reviewed by the coordinator. The optimized locked/offline build
+and formatting checks pass. `scripts/smoke-gnome-navigation.py` passes 15 workflow
+assertions in `/tmp/studio-native-quality/navigation-workset-suveyvya`, using
+seven sessions, four projects, eight Turns, Chinese/long titles, a failed tool,
+code and tables. The checks cover visible counts, actual section headers, search,
+pinning, unchanged drafts during filtering and returning to a session, loaded
+membership, explicit release and cold restart without eager history reads or
+model turns. The coordinator reviewed actual normal-window captures.
+
+Validation has a specific limit: the GTK accessibility selection interface uses
+model positions, whereas the exposed child order includes section headers. The
+old fixture selected the wrong session with the latter index. The final fixture
+counts only real rows and checks the resulting provider requests. Attempts to
+replace that selection step with ordinary keyboard focus/pointer input did not
+produce a fully reliable run. Partial keyboard switching/draft checks passed,
+but post-release focus and pointer automation remain unqualified. These failures
+are retained under `navigation-workset-{dfkrdswy,giyt4fs9,fn0c9yiw,mbzb5ghk}` in
+the same QA directory; this is not evidence that physical interaction works or
+that an underlying product defect has been ruled out. User review must include
+clicking grouped rows, keyboard navigation and selection after release.
+
+The same optimized build passes the eight chat-table regression checks in
+`/tmp/chat-tables-wy426gyr` and the normal/wide/dark reader/composer checks in
+`/tmp/studio-native-quality/interface-navigation-tiax2hdu` (11 captures). The
+coordinator inspected the current grouped/Attention sidebar, dark conversation
+and normal split-reader images. Existing tables still fill their viewport,
+reflow when narrowed, and keep paging controls stationary. These regressions do
+not resolve the ordinary-input qualification limits above.
+
+This is a review checkpoint, not an accepted native release. Cross-backend
+aggregation and the transcript/Turn hierarchy redesign are not implemented by
+this milestone. Native stays on its independent branch; main is unchanged.
+Development of the next milestone awaits the user's review and continuation.
+
 ## Navigation correction in progress — 2026-11-06
 
 The loaded workset is now independent of unread completion cues. Successful
@@ -59,9 +106,10 @@ This is not an overall interface acceptance result.
 
 The representative eight-turn fixture exposed chat-table clipping and unused
 horizontal space; the shared layout correction below addresses those defects.
-A wide composer still ellipsizes “Default effort”. Visible filter tabs, project
-grouping, cross-backend catalog and conversation hierarchy remain pending. No
-physical-user-feedback blocker is claimed for these implementation tasks.
+The milestone above subsequently adds visible filter tabs/project groups and
+repairs the effort selector width. Cross-backend catalog aggregation and
+conversation hierarchy remain pending. Their implementation is paused at the
+user-requested milestone review gate.
 
 ## Shared table layout correction — 2026-11-06
 

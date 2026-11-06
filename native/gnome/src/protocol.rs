@@ -367,7 +367,7 @@ pub enum Event {
     },
     SessionRows {
         serial: u64,
-        result: Result<Vec<crate::model::Thread>, String>,
+        result: Result<crate::session_list::Projection, String>,
     },
     SessionVisibility {
         dialog: u64,

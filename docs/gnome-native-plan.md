@@ -38,7 +38,20 @@ review. Sol may execute small, explicitly specified edits or test cases with a
 fixed write scope. Sol does not decide the overall design, choose parity waivers,
 or certify the application's usability. No new user prioritization is required.
 
-### Verified differences from the Web reference
+### User review gates
+
+At each substantial milestone, stop development and present the exact runnable
+bundle, changed workflows, evidence and remaining limitations to the user.
+Do not begin the next milestone until the user reviews the result and authorizes
+continuation. The user may stop the project if the experience is unacceptable.
+Automated checks and coordinator screenshot review do not replace this gate.
+
+The current review milestone is sidebar navigation and session switching:
+visible primary scopes/counts, project/pinned sections, loaded-workset semantics,
+and draft retention. Cross-backend aggregation and transcript composition are
+subsequent work and must not be represented as delivered by this milestone.
+
+### Differences verified at the redesign baseline
 
 | Area | Current native behavior | Reference and resulting requirement |
 | --- | --- | --- |

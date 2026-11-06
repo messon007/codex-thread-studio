@@ -68,7 +68,7 @@ threading.Thread(target=push_unread,daemon=True).start()
 
 def inspect(root,bundle):
     from gi.repository import GLib
-    report=dict(ok=False,assertions=[],screenshots=[],artifacts=str(root),scope='loaded workset and literal row titles; not overall interface acceptance')
+    report=dict(ok=False,assertions=[],screenshots=[],artifacts=str(root),scope='actual GTK controls and model-position selection: primary scopes, sections, counts, drafts and workset; physical pointer and ordinary keyboard row navigation are not established')
     def check(name,value):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
@@ -93,25 +93,41 @@ def inspect(root,bundle):
                             if parent.get_role_name()=='list item':result.add(node.get_name());break
                     return result
                 def choose_scope(current,index):
-                    combo=client.wait('scope control',lambda:visible(current,'combo box'))
-                    for _ in range(80):
-                        if any(n.get_state_set().contains(client.api.StateType.FOCUSED) and client.within(n,combo) for n in client.tree()):break
-                        keys([0xff09])
-                    else:raise RuntimeError('Scope control is not keyboard reachable')
-                    keys([ord(' ')])
-                    client.wait('scope popup',lambda:visible('Pinned sessions','label'))
-                    time.sleep(.15)
-                    keys([0xff50])
-                    for _ in range(index):keys([0xff54])
-                    keys([0xff0d])
-                    expected=['All sessions','Pinned sessions','Archived sessions','Active sessions','Attention'][index]
-                    client.wait('selected scope '+expected,lambda:visible(expected,'combo box'))
+                    expected=['All','Pinned sessions','Archived sessions','Active','Attention'][index]
+                    if index in (1,2):client.click('Session views')
+                    button=client.click(expected)
+                    def checked():
+                        button.clear_cache()
+                        return button.get_state_set().contains(client.api.StateType.CHECKED) or button.get_state_set().contains(client.api.StateType.PRESSED)
+                    client.wait('selected scope '+expected,checked)
+                def counts():
+                    result=[]
+                    for name in ('All','Active','Attention'):
+                        button=visible(name,'toggle button')
+                        if button is None:return None
+                        pending=[button];labels=[]
+                        while pending:
+                            n=pending.pop()
+                            if n.get_role_name()=='label' and n.get_name().isdigit():labels.append(n.get_name())
+                            pending.extend(n.get_child_at_index(i) for i in range(n.get_child_count()))
+                        if len(labels)!=1:return None
+                        result.append(int(labels[0]))
+                    return result
+                def section_labels():
+                    tree=client.tree()
+                    headings=[n for n in tree if n.get_role_name()=='heading' and client.showing(n)]
+                    return {n.get_name() for n in tree if n.get_role_name()=='label' and any(client.within(n,h) for h in headings)}
+                def composer():
+                    return client.wait('composer',lambda:client.find(lambda n:n.get_name().startswith('Write a message.') and n.get_role_name()=='text' and client.showing(n)))
                 def select(title):
                     label=client.wait('session row '+title,lambda:visible(title,'label'))
-                    parent=label
-                    while parent.get_role_name()!='list item':parent=parent.get_parent()
-                    selection=parent.get_parent().get_selection_iface()
-                    assert client.api.Selection.select_child(selection,parent.get_index_in_parent())
+                    row=label
+                    while row.get_role_name()!='list item':row=row.get_parent()
+                    parent=row.get_parent()
+                    # The GTK selection interface uses model positions. Section
+                    # headers are accessible siblings but are not model rows.
+                    index=sum(parent.get_child_at_index(i).get_role_name()=='list item' for i in range(row.get_index_in_parent()))
+                    assert client.api.Selection.select_child(parent.get_selection_iface(),index)
                 def shot(name):
                     time.sleep(.4);before=set((root/'home').rglob('*.png'));keys([0xffe9,0xff61])
                     found=client.wait('screenshot',lambda:next((p for p in (root/'home').rglob('*.png') if p not in before and p.stat().st_size>24),None))
@@ -124,6 +140,34 @@ def inspect(root,bundle):
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
+                    if not restarted:
+                        client.wait('catalog counts',lambda:counts()==[7,0,1])
+                        check('primary counts reflect visible catalog and loaded membership',True)
+                        client.wait('project headers',lambda:{'project','protocol'}.issubset(section_labels()))
+                        check('project headings are real non-session sections',True)
+                        draft='Keep this draft while filtering sessions.'
+                        client.edit(composer(),draft)
+                        shot('all-project-sections')
+                        choose_scope('All',3)
+                        client.wait('empty active list',lambda:not title_rows())
+                        check('scope changes preserve counts and draft',counts()==[7,0,1] and client.contents(composer())==draft)
+                        choose_scope('Active',0)
+                        client.wait('all restored',lambda:TITLES['other'] in title_rows())
+                        search=client.wait('session search',lambda:visible('Search sessions or paths','entry'))
+                        client.edit(search,'protocol')
+                        client.wait('search-restricted rows, counts and sections',lambda:counts()==[2,0,0] and title_rows()=={TITLES['other'],TITLES['a']} and 'protocol' in section_labels())
+                        check('search restricts counts and sections',True)
+                        client.edit(search,'')
+                        client.wait('cleared search counts',lambda:counts()==[7,0,1])
+                        client.click('Pin selected session')
+                        client.wait('pinned section',lambda:'Pinned' in section_labels())
+                        choose_scope('All',1)
+                        client.wait('pinned only',lambda:title_rows()=={TITLES['target']})
+                        check('secondary pinned view preserves catalog counts',counts()==[7,0,1])
+                        choose_scope('Pinned sessions',0)
+                        client.click('Pin selected session')
+                        client.wait('unpinned sections',lambda:'Pinned' not in section_labels())
+                        check('group and filter actions never load another history',loaded_requests()=={'target'})
                     choose_scope('All sessions',4)
                     expected={TITLES['target']} if not restarted else {TITLES['other']}
                     client.wait('loaded idle workset',lambda:title_rows()==expected)
@@ -144,10 +188,12 @@ def inspect(root,bundle):
                     client.wait('other history loaded',lambda:'other' in loaded_requests() and visible('Connected','label'))
                     choose_scope('All sessions',4)
                     client.wait('both loaded rows retained',lambda:title_rows()=={TITLES['target'],TITLES['other']})
+                    client.wait('flat loaded workset counts',lambda:counts()==[7,0,2] and not section_labels())
                     check('selection keeps previously loaded idle session',True)
                     before=sum(r.get('method')=='thread/resume' and r.get('params',{}).get('threadId')=='target' for r in outputs.runtime.requests(root))
                     select(TITLES['target'])
                     client.wait('selected target',lambda:sum(r.get('method')=='thread/resume' and r.get('params',{}).get('threadId')=='target' for r in outputs.runtime.requests(root))>before and visible('Connected','label'))
+                    check('returning to original session restores its draft',client.contents(composer())==draft)
                     client.click('Main menu');client.click('Release session to CLI')
                     client.wait('release removes source',lambda:title_rows()=={TITLES['other']})
                     check('confirmed release removes only source from Attention',True)
@@ -178,5 +224,5 @@ def main():
         if key.startswith('STUDIO_GNOME_SMOKE_') or key in ('CODEX_THREAD_STUDIO_GATEWAY_BIN','AT_SPI_BUS_ADDRESS','STUDIO_OWNED_MUTTER_INPUT'):env.pop(key)
     print('Review root:',root,flush=True)
     with fixture.isolated_environment(env,headless=True) as private:
-        subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=200)
+        subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)
 if __name__=='__main__':main()

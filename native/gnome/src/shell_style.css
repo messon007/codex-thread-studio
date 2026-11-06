@@ -133,3 +133,20 @@
     outline: 1px solid var(--accent-color);
     outline-offset: -1px;
 }
+
+/* Equal interaction weight, with counts secondary to the scope labels. */
+.studio-shell .studio-session-scopes button {
+    min-width: 0;
+    min-height: 24px;
+    padding: 4px 3px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: normal;
+}
+.studio-shell .studio-session-scopes button:checked {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+.studio-shell .studio-session-section {
+    color: var(--window-fg-color);
+}

@@ -91,8 +91,10 @@ def inspect(root,bundle):
                 client.wait('table restored after split',small_metrics)
                 # Single-click row selection, same path as ordinary navigation.
                 label=client.wait('other session',lambda:node(nav.TITLES['other'],'label'))
-                row=ancestor(label,'list item');selection=row.get_parent().get_selection_iface()
-                assert client.api.Selection.select_child(selection,row.get_index_in_parent())
+                row=ancestor(label,'list item');parent=row.get_parent();selection=parent.get_selection_iface()
+                # GTK's selection position counts model rows, not section headers.
+                index=sum(parent.get_child_at_index(i).get_role_name()=='list item' for i in range(row.get_index_in_parent()))
+                assert client.api.Selection.select_child(selection,index)
                 next_button=client.wait('first table page',lambda:node('Next table page','button') and client.sensitive(node('Next table page','button')) and node('1–50 of 51 rows','label'))
                 next_button=node('Next table page','button');time.sleep(.3)
                 before=bounds(next_button)

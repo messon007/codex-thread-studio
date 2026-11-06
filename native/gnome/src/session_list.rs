@@ -25,7 +25,31 @@ pub struct Request {
     pub query: String,
     pub filter: Arc<Filter>,
 }
-pub fn prepare(request: Request) -> Result<Vec<Thread>, String> {
+#[derive(Clone, Debug, Default)]
+pub struct Counts {
+    pub all: usize,
+    pub active: usize,
+    pub attention: usize,
+}
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub start: u32,
+    pub end: u32,
+    pub label: String,
+    pub path: String,
+    pub pinned: bool,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Projection {
+    pub rows: Vec<Thread>,
+    pub sections: Vec<Section>,
+    pub counts: Counts,
+}
+#[cfg(test)]
+fn prepare(request: Request) -> Result<Vec<Thread>, String> {
+    project(request).map(|projection| projection.rows)
+}
+pub fn project(request: Request) -> Result<Projection, String> {
     let query = request.query.to_lowercase();
     if query.len() > 4096 {
         return Err("Session search exceeds 4096 bytes".into());
@@ -36,32 +60,30 @@ pub fn prepare(request: Request) -> Result<Vec<Thread>, String> {
         .enumerate()
         .map(|(i, key)| (key, i))
         .collect::<HashMap<_, _>>();
+    let mut result = Projection::default();
     let mut rows = Vec::new();
     for row in request.rows.iter() {
         let thread = &row.thread;
-        if request.filter.hidden(&thread.cwd) {
-            continue;
-        }
-        let rank = ranks
-            .get(&format!("{}:{}", request.backend, thread.id))
-            .copied();
-        if request.pinned_only && rank.is_none() {
-            continue;
-        }
-        if request.scope == 3
-            && !row
-                .status
-                .as_ref()
-                .map_or(thread.activity == "active", |s| s.active && !s.stale)
+        if request.filter.hidden(&thread.cwd)
+            || (!query.is_empty()
+                && !thread.title.to_lowercase().contains(&query)
+                && !thread.cwd.to_lowercase().contains(&query))
         {
             continue;
         }
-        if request.scope == 4 && !row.loaded {
-            continue;
-        }
-        if !query.is_empty()
-            && !thread.title.to_lowercase().contains(&query)
-            && !thread.cwd.to_lowercase().contains(&query)
+        let active = row
+            .status
+            .as_ref()
+            .map_or(thread.activity == "active", |s| s.active && !s.stale);
+        result.counts.all += 1;
+        result.counts.active += usize::from(active);
+        result.counts.attention += usize::from(row.loaded);
+        let rank = ranks
+            .get(&format!("{}:{}", request.backend, thread.id))
+            .copied();
+        if (request.pinned_only && rank.is_none())
+            || (request.scope == 3 && !active)
+            || (request.scope == 4 && !row.loaded)
         {
             continue;
         }
@@ -82,7 +104,52 @@ pub fn prepare(request: Request) -> Result<Vec<Thread>, String> {
         rows.push((rank.unwrap_or(usize::MAX), thread));
     }
     rows.sort_by_key(|(rank, _)| *rank);
-    Ok(rows.into_iter().map(|(_, thread)| thread).collect())
+    if request.scope == 4 {
+        result.rows = rows.into_iter().map(|(_, thread)| thread).collect();
+        return Ok(result);
+    }
+    // Preserve the backend catalog's activity order within groups. The first
+    // matching occurrence determines project order; full paths are identities.
+    let mut groups: Vec<(bool, String, Vec<Thread>)> = Vec::new();
+    let mut indices = HashMap::new();
+    for (_, thread) in rows {
+        let key = (
+            thread.pinned,
+            if thread.pinned {
+                String::new()
+            } else {
+                thread.cwd.clone()
+            },
+        );
+        let index = *indices.entry(key.clone()).or_insert_with(|| {
+            groups.push((key.0, key.1, Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].2.push(thread);
+    }
+    for (pinned, path, threads) in groups {
+        let start = result.rows.len() as u32;
+        let label = if pinned {
+            "Pinned".into()
+        } else if path.is_empty() {
+            "No project".into()
+        } else {
+            std::path::Path::new(&path)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or(&path)
+                .to_owned()
+        };
+        result.rows.extend(threads);
+        result.sections.push(Section {
+            start,
+            end: result.rows.len() as u32,
+            label,
+            path,
+            pinned,
+        });
+    }
+    Ok(result)
 }
 pub async fn run(
     mut requests: tokio::sync::watch::Receiver<Option<Request>>,
@@ -98,7 +165,7 @@ pub async fn run(
                 break;
             };
             let serial = request.serial;
-            let result = crate::worker::compute(move || prepare(request)).await;
+            let result = crate::worker::compute(move || project(request)).await;
             // Finish the current bounded job, then skip superseded output. No
             // abandoned CPU jobs pile up when keys/lifecycle events arrive quickly.
             if requests.has_changed().unwrap_or(false) {
@@ -180,3 +247,7 @@ mod tests {
 #[cfg(test)]
 #[path = "session_list_tests.rs"]
 mod contract_tests;
+
+#[cfg(test)]
+#[path = "session_projection_tests.rs"]
+mod projection_tests;

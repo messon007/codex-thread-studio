@@ -373,14 +373,15 @@ struct Ui {
     fast_cue: gtk::Label,
     session_list: gtk::ListView,
     pin: gtk::ToggleButton,
-    scope: gtk::DropDown,
+    scope: Rc<crate::session_scope_ui::Scope>,
+    session_headers: gtk::SignalListItemFactory,
     window: adw::ApplicationWindow,
     split: adw::OverlaySplitView,
     title: adw::WindowTitle,
     status: gtk::Label,
     toast: adw::ToastOverlay,
     backend: gtk::DropDown,
-    sessions: gio::ListStore,
+    sessions: crate::session_store::Store,
     selection: gtk::SingleSelection,
     search: gtk::SearchEntry,
     more: gtk::Button,
@@ -604,7 +605,7 @@ fn build(
     source.enable_queries(&window, documents.clone());
     let git = crate::git_ui::Git::new(sender.clone(), &toast);
     reader.widget.set_visible(false);
-    let sessions = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let sessions = crate::session_store::Store::new();
     let selection = gtk::SingleSelection::new(Some(sessions.clone()));
     selection.set_autoselect(false);
     selection.set_can_unselect(true);
@@ -682,13 +683,23 @@ fn build(
             .set_text(&thread.cwd);
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+    let session_headers = sessions.header_factory();
+    list.set_header_factory(Some(&session_headers));
     list.add_css_class("navigation-sidebar");
     list.set_single_click_activate(true);
     let sidebar_header = adw::HeaderBar::new();
     sidebar_header.add_css_class("studio-header");
-    sidebar_header.set_title_widget(Some(&gtk::Label::new(None).ui_text("label", "Sessions")));
-    let new = icon_button("list-add-symbolic", "New session", "win.new-session");
-    sidebar_header.pack_start(&new);
+    let new = gtk::Button::builder()
+        .action_name("win.new-session")
+        .build();
+    new.add_css_class("suggested-action");
+    let new_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    new_content.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+    let new_label = gtk::Label::new(None).ui_text("label", "New session");
+    new_content.append(&new_label);
+    new.set_child(Some(&new_content));
+    crate::i18n_ui::accessible_label(&new, "New session");
+    sidebar_header.set_title_widget(Some(&new));
     sidebar_header.pack_end(&icon_button(
         "view-refresh-symbolic",
         "Refresh sessions",
@@ -702,6 +713,7 @@ fn build(
         .placeholder_text("Search sessions or paths")
         .build();
     crate::i18n_ui::bind(&search, "placeholder-text", "Search sessions or paths");
+    crate::i18n_ui::accessible_label(&search, "Search sessions or paths");
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 8);
     controls.set_margin_top(6);
     controls.set_margin_start(12);
@@ -712,17 +724,10 @@ fn build(
     filters.add_css_class("studio-sidebar-filters");
     filters.set_align(0.0);
     filters.append(&backend);
-    let scope = gtk::DropDown::from_strings(&[
-        "All sessions",
-        "Pinned sessions",
-        "Archived sessions",
-        "Active sessions",
-        "Attention",
-    ]);
-    crate::adaptive::ui_string_selector(&scope, 16, None);
-    scope.add_css_class("flat");
-    filters.append(&scope);
+    let scope = crate::session_scope_ui::Scope::new();
+    filters.append(&scope.menu);
     controls.append(&filters);
+    controls.append(&scope.widget);
     let more = gtk::Button::with_label("Load more sessions");
     crate::i18n_ui::bind(&more, "label", "Load more sessions");
     more.set_visible(false);
@@ -950,7 +955,7 @@ fn build(
     model.set_hexpand(false);
     model.add_css_class("flat");
     let effort = gtk::DropDown::from_strings(&["Default effort", "low", "medium", "high", "xhigh"]);
-    crate::adaptive::string_selector(&effort, 10);
+    crate::adaptive::string_selector(&effort, 16);
     effort.set_hexpand(false);
     effort.add_css_class("flat");
     let fast = gtk::ToggleButton::builder()
@@ -1186,7 +1191,7 @@ fn build(
     let split = adw::OverlaySplitView::builder()
         .sidebar(&sidebar)
         .content(&content)
-        .min_sidebar_width(240.0)
+        .min_sidebar_width(280.0)
         .max_sidebar_width(300.0)
         .sidebar_width_fraction(0.175)
         .build();
@@ -1242,6 +1247,7 @@ fn build(
         session_list: list,
         pin,
         scope,
+        session_headers,
         window,
         split,
         title,
@@ -4107,20 +4113,25 @@ impl Ui {
         drop(state);
         self.session_rows_sender.send_replace(Some(request));
     }
-    fn session_rows(self: &Rc<Self>, serial: u64, result: Result<Vec<Thread>, String>) {
+    fn session_rows(
+        self: &Rc<Self>,
+        serial: u64,
+        result: Result<crate::session_list::Projection, String>,
+    ) {
         let state = self.state.borrow();
         if serial != state.session_rows_serial {
             return;
         }
-        let threads = match result {
-            Ok(rows) => rows,
+        let projection = match result {
+            Ok(projection) => projection,
             Err(e) => {
                 drop(state);
                 self.error(&e);
                 return;
             }
         };
-        let rows = threads
+        let rows = projection
+            .rows
             .into_iter()
             .map(glib::BoxedAnyObject::new)
             .collect::<Vec<_>>();
@@ -4130,7 +4141,15 @@ impl Ui {
                 .position(|row| row.borrow::<Thread>().id == selected.id)
         });
         drop(state);
-        self.sessions.splice(0, self.sessions.n_items(), &rows);
+        self.scope.set_counts(&projection.counts);
+        if projection.sections.is_empty() {
+            self.session_list
+                .set_header_factory(None::<&gtk::ListItemFactory>);
+        } else {
+            self.session_list
+                .set_header_factory(Some(&self.session_headers));
+        }
+        self.sessions.replace(rows, projection.sections);
         if let Some(index) = selected {
             self.selection.set_selected(index as u32);
         }
@@ -8258,10 +8277,10 @@ mod smoke {
                     ui.render_sessions();
                     ui.event(Event::SessionRows {
                         serial: stale,
-                        result: Ok(vec![Thread::from_value(
-                            &json!({"id":"foreign-stale","cwd":"/foreign"}),
-                        )
-                        .unwrap()]),
+                        result: Ok(crate::session_list::Projection {
+                            rows: vec![Thread::from_value(&json!({"id":"foreign-stale","cwd":"/foreign"})).unwrap()],
+                            ..Default::default()
+                        }),
                     });
                     if ids().contains("foreign-stale") {
                         return Err("Stale session rows changed the current list".into());

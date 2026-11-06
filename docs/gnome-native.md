@@ -33,10 +33,11 @@ existing profile and stores. Use GNOME Wayland without an X11 override. See the
 [startup and installation guide](gnome-native-desktop-check.md) for copying the
 complete bundle to another Ubuntu 26.04 machine and installing its dependencies.
 The bundle's `INTERFACE-REVIEW.json` identifies its source, binary hash and exact
-validation scope; `SHA256SUMS` covers its contents. Its optimized frontend at
-`49342aa` includes the readable Compare focus layout over the unchanged gateway
-and engines. Earlier provider, large-document and platform checks retain their
-recorded source/package identities.
+validation scope; `SHA256SUMS` covers its contents. Its optimized frontend now
+includes the [navigation milestone](gnome-native-status.md#navigation-milestone-review--2026-11-06)
+and the earlier Compare/table layout repairs over the unchanged gateway and
+engines. This checkpoint awaits user review before further development. Earlier
+provider, large-document and platform checks retain their recorded identities.
 
 The remaining candidate sections are historical validation records. Their
 `target/gnome-native-candidate-*` paths and older archives may have been removed

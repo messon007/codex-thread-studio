@@ -1,7 +1,105 @@
 //! GFM text extensions over the existing source-offset-preserving parser.
 use linkify::{LinkFinder, LinkKind};
-use pulldown_cmark::{Event, LinkType, Tag, TagEnd, TextMergeStream};
-use std::io;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
+use std::{borrow::Cow, io, ops::Range};
+
+// Both TeX delimiter styles are two bytes. Use the display tokenizer for
+// either so we preserve every original byte offset, then restore inline mode
+// for the events that came from `\\(...\\)`.
+pub(super) fn tex_delimiters(source: &str, options: Options) -> (Cow<'_, str>, Vec<usize>) {
+    if !options.contains(Options::ENABLE_MATH) || !(source.contains("\\(") || source.contains("\\[")) {
+        return (Cow::Borrowed(source), Vec::new());
+    }
+    let mut normalized = None;
+    let mut inline = Vec::new();
+    let mut scope = None;
+    let mut protected = Vec::new();
+    let mut raw_code = false;
+    for (event, span) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::TableCell) => {
+                scope = Some(span.start);
+                protected.clear();
+                raw_code = false;
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell) => {
+                if let Some(start) = scope.take() {
+                    normalize_tex_scope(source, start..span.end, &protected, &mut normalized, &mut inline);
+                }
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. })
+            | Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) if scope.is_some() => {
+                protected.push(span);
+            }
+            Event::Html(value) | Event::InlineHtml(value) if scope.is_some() => {
+                protected.push(span);
+                for (kind, opening) in super::markdown_html::scopes(&value) {
+                    if matches!(kind, super::markdown_html::Scope::Code | super::markdown_html::Scope::Pre) {
+                        raw_code = opening;
+                    }
+                }
+            }
+            _ if raw_code && scope.is_some() => protected.push(span),
+            _ => {}
+        }
+    }
+    (normalized.map_or(Cow::Borrowed(source), |bytes| Cow::Owned(String::from_utf8(bytes).unwrap())), inline)
+}
+
+fn normalize_tex_scope(
+    source: &str,
+    span: Range<usize>,
+    protected: &[Range<usize>],
+    normalized: &mut Option<Vec<u8>>,
+    inline: &mut Vec<usize>,
+) {
+    let bytes = source.as_bytes();
+    let mut protected = protected.iter().peekable();
+    let mut opening = None;
+    let mut at = span.start;
+    while at + 1 < span.end {
+        while protected.peek().is_some_and(|range| range.end <= at) {
+            protected.next();
+        }
+        if let Some(range) = protected.peek().filter(|range| range.start <= at) {
+            at = range.end;
+            opening = None;
+            continue;
+        }
+        if bytes[at] == b'\n' && opening.is_some_and(|(_, inline)| inline) {
+            opening = None;
+        }
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        match bytes[at + 1] {
+            b'(' | b'[' if opening.is_none() => opening = Some((at, bytes[at + 1] == b'(')),
+            b')' | b']' => {
+                if let Some((start, is_inline)) = opening
+                    && is_inline == (bytes[at + 1] == b')')
+                {
+                    opening = None;
+                    if !source[start + 2..at].trim().is_empty() {
+                        let output = normalized.get_or_insert_with(|| bytes.to_vec());
+                        output[start..start + 2].copy_from_slice(b"$$");
+                        output[at..at + 2].copy_from_slice(b"$$");
+                        if is_inline { inline.push(start); }
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 2;
+    }
+}
+
+pub(super) fn restore_inline_math<'a>(event: Event<'a>, start: usize, inline: &[usize]) -> Event<'a> {
+    match event {
+        Event::DisplayMath(value) if inline.binary_search(&start).is_ok() => Event::InlineMath(value),
+        event => event,
+    }
+}
 
 /// Linkify scans linearly. Work is limited by the existing indivisible page and
 /// event budgets; source ranges are deliberately not rewritten by this renderer.
@@ -100,7 +198,38 @@ fn autolinks_bounded<'a>(events: Vec<Event<'a>>, budget: usize) -> io::Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulldown_cmark::{Options, Parser, html};
+    use pulldown_cmark::html;
+    #[test]
+    fn tex_delimiters_preserve_offsets_and_literal_code() {
+        let source = r#"设 \(x\) 是提示，\(r_\phi\) 是评分。 `\(literal\)` <code>\(raw\)</code>
+
+\[
+J(\theta)=\mathbb E_x\left[ r_\phi(x) \right].
+\]
+
+\\(escaped\\) and \(unmatched.
+
+```tex
+\[literal\]
+```"#;
+        let options = super::super::markdown_options(true);
+        let (normalized, inline) = tex_delimiters(source, options);
+        assert_eq!(normalized.len(), source.len());
+        assert!(normalized.contains(r"`\(literal\)` <code>\(raw\)</code>"));
+        assert!(normalized.contains(r"\\(escaped\\) and \(unmatched."));
+        assert!(normalized.contains(r"\[literal\]"));
+        let math: Vec<_> = Parser::new_ext(&normalized, options).into_offset_iter()
+            .filter_map(|(event, span)| match restore_inline_math(event, span.start, &inline) {
+                Event::InlineMath(value) => Some((true, value.into_string(), &source[span])),
+                Event::DisplayMath(value) => Some((false, value.into_string(), &source[span])),
+                _ => None,
+            }).collect();
+        assert_eq!(math.len(), 3, "{math:?}");
+        assert_eq!(math[0], (true, "x".into(), r"\(x\)"));
+        assert_eq!(math[1], (true, r"r_\phi".into(), r"\(r_\phi\)"));
+        assert!(math[2].2.starts_with("\\[\n") && math[2].2.ends_with("\\]") && !math[2].0);
+    }
+
     #[test]
     fn extended_links_preserve_literals_and_never_nest() {
         let source = "URL https://example.org/a_(b). www.example.org/x, me@example.org.\n\n`www.code.org` [www.label.org](https://target.org) ![www.alt.org](image.png)\n\n```txt\nhttps://code.example.org\n```\n\nexample.org javascript:alert(1) <span>www.raw.org</span>";

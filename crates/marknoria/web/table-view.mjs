@@ -272,6 +272,12 @@ export function mountTableView(article, options) {
       tools.columns(columns)
       tools.labels.clear(content)
       content.replaceChildren(fragment)
+      if (content.querySelector('span.math-inline,span.math-display')) {
+        void import('./projection-html.mjs').then(({ renderMath }) => {
+          if (generation === ticket && !stopped)
+            renderMath(content, () => { layout.update(); retainHeight(); changed(article) })
+        }).catch(() => {}) // The table retains its TeX text if typesetting is unavailable.
+      }
       layout.update()
       cells.update()
       for (const link of content.querySelectorAll('a')) {

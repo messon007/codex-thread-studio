@@ -55,6 +55,7 @@
 }
 .notes-status[data-marknoria-notes]:not(:empty) {
   position: fixed;
+  pointer-events: none;
   bottom: 30px;
   left: 20px;
   z-index: 100;
@@ -159,26 +160,80 @@ html[data-theme='dark']
 }
 .notes-dialog[data-marknoria-notes] .notes-filters {
   display: flex;
-  gap: 4px;
-  padding: 10px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--reader-border, #d5dee2);
 }
-.notes-dialog[data-marknoria-notes] .notes-filters button {
+.notes-dialog[data-marknoria-notes] .notes-filter-tabs {
+  display: flex;
+  gap: 4px;
+}
+.notes-dialog[data-marknoria-notes] .notes-filter-tabs button {
   border: 0;
   background: transparent;
   padding: 6px 12px;
 }
-.notes-dialog[data-marknoria-notes] .notes-filters button[aria-pressed='true'] {
+.notes-dialog[data-marknoria-notes] .notes-filter-tabs button[aria-pressed='true'] {
   background: var(--notes-brand-soft);
   color: var(--notes-brand);
   font-weight: 600;
 }
-.notes-dialog[data-marknoria-notes] .notes-filters {
-  flex-wrap: wrap;
-  align-items: center;
+.notes-dialog[data-marknoria-notes] .notes-batch-actions {
+  display: flex;
+  flex: none;
+  margin-inline-start: auto;
+  border: 1px solid var(--notes-border, #d5dee2);
+  border-radius: 7px;
 }
-.notes-dialog[data-marknoria-notes] .notes-filters .notes-clear {
-  margin-left: auto;
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--notes-muted, #536873);
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button + button {
+  border-inline-start: 1px solid var(--notes-border, #d5dee2);
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button:first-child {
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button:last-child {
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button:not(:disabled):hover {
+  background: var(--notes-soft, #eef2f4);
+  color: var(--notes-text, #111a1f);
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions button:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions .notes-clear:not(:disabled) {
+  color: var(--notes-danger-color, #a72e42);
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions .notes-clear:not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+html[data-theme='dark'] .notes-dialog[data-marknoria-notes] {
+  --notes-danger-color: #ff9ba7;
+}
+.notes-dialog[data-marknoria-notes] .notes-batch-actions svg {
+  inline-size: 17px;
+  block-size: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .notes-dialog[data-marknoria-notes].notes-confirm {
   height: fit-content;
@@ -315,6 +370,7 @@ html[data-theme='dark']
 }
 .notes-dialog[data-marknoria-notes] .notes-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;

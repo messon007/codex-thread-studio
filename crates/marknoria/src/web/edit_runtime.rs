@@ -115,11 +115,7 @@ pub(super) async fn page(
             let id = if query.reload {
                 let next = app
                     .documents
-                    .open_named(
-                        document.source.clone(),
-                        document.selected_path.clone(),
-                        crate::runtime::cache::cache_directory().map_err(failure)?,
-                    )
+                    .reopen(&document, crate::runtime::cache::cache_directory().map_err(failure)?)
                     .map_err(failure)?;
                 app.comparisons.cancel();
                 next.id.clone()
@@ -180,7 +176,7 @@ pub(super) async fn save(
         session.snapshot = commit.snapshot;
         app.comparisons.cancel();
         let mut warning = commit.warning;
-        match app.documents.open_named(session.path.clone(), document.selected_path.clone(), reader_cache) {
+        match app.documents.reopen(&document, reader_cache) {
             Ok(document) => session.document = document.id.clone(),
             Err(error) => {
                 warning = Some(format!(

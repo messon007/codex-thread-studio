@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as _,
     io,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -84,6 +85,24 @@ pub enum Request {
     Copy {
         id: String,
     },
+    ExportNotes { kind: ExportKind },
+}
+pub const NOTE_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportKind {
+    Comment,
+    Favorite,
+}
+
+impl ExportKind {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Comment => "comments.md",
+            Self::Favorite => "favorites.md",
+        }
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +190,51 @@ fn note(row: &rusqlite::Row<'_>, index: &Index) -> rusqlite::Result<Note> {
     })
 }
 const SELECT: &str = "SELECT id,kind,quote,comment,anchor,created,revision FROM notes";
+
+fn export_notes(db: &Connection, document: &str, name: &str, index: &Index, kind: ExportKind) -> io::Result<Value> {
+    let (category, heading, item) = match kind {
+        ExportKind::Comment => ("comment", "Comments", "Comment"),
+        ExportKind::Favorite => ("favorite", "Favorites", "Favorite"),
+    };
+    let mut statement = db.prepare(&format!(
+        "{SELECT} WHERE document=? AND kind=? ORDER BY created ASC,id"
+    )).map_err(sql_error)?;
+    let records = statement.query_map([document, category], |row| note(row, index)).map_err(sql_error)?;
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut markdown = format!("# {heading} on {name}\n");
+    let mut count = 0;
+    for record in records {
+        let record = record.map_err(sql_error)?;
+        count += 1;
+        write!(markdown, "\n## {item} {count}").unwrap();
+        if let Some(line) = record.anchor.line {
+            write!(markdown, " · line {line}").unwrap();
+        } else if let Some(label) = &record.anchor.label {
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            write!(markdown, " · {label}").unwrap();
+        } else if let Some(page) = record.anchor.page {
+            write!(markdown, " · page {}", page + 1).unwrap();
+        }
+        if record.stale {
+            markdown.push_str(" · earlier revision");
+        }
+        markdown.push_str("\n\n");
+        if record.anchor.quote_truncated {
+            markdown.push_str("Selected text excerpt (truncated)\n\n");
+        }
+        for line in record.quote.lines() {
+            writeln!(markdown, "> {line}").unwrap();
+        }
+        if !record.comment.is_empty() {
+            writeln!(markdown, "\n{}", record.comment).unwrap();
+        }
+        if markdown.len() > NOTE_EXPORT_BYTES {
+            return Err(error("Note export exceeds 4 MiB"));
+        }
+    }
+    Ok(json!({ "kind": "notesExport", "count": count, "text": markdown }))
+}
+
 pub fn execute(
     directory: &Path,
     path: &Path,
@@ -198,6 +262,7 @@ fn execute_named(directory: &Path, document_key: &str, display_name: &str, index
     let document: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(document_key);
     let db = db(directory)?;
     match request {
+        Request::ExportNotes { kind } => export_notes(&db, document.as_ref(), display_name, index, kind),
         Request::Marks { revision, scopes, offset } => marks::read(&db, document.as_ref(), index, &revision, scopes, offset),
         Request::Get { id } => {
             identity(&id)?;
@@ -468,6 +533,41 @@ fn execute_named(directory: &Path, document_key: &str, display_name: &str, index
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_includes_all_pages_but_only_the_owning_document_and_category() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index { revision: "current".into(), ..Default::default() };
+        let mut connection = db(dir.path()).unwrap();
+        let transaction = connection.transaction().unwrap();
+        for n in 0..70 {
+            let id = uuid::Uuid::new_v4().to_string();
+            let revision = if n == 0 { "earlier" } else { "current" };
+            transaction.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?)", params![
+                id, "one.md", revision, "comment", format!("中文 {n}\n> detail"), format!("Body {n}"),
+                r#"{"line":7}"#, n, id,
+            ]).unwrap();
+        }
+        for (document, kind, quote) in [
+            ("one.md", "favorite", "Saved favorite"),
+            ("two.md", "comment", "Other comment"),
+            ("two.md", "favorite", "Other favorite"),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            transaction.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?)",
+                params![id, document, "current", kind, quote, "", "{}", 100, id]).unwrap();
+        }
+        transaction.commit().unwrap();
+        let export = execute(dir.path(), Path::new("one.md"), &index, Request::ExportNotes { kind: ExportKind::Comment }).unwrap();
+        assert_eq!(export["count"], 70);
+        let text = export["text"].as_str().unwrap();
+        assert!(text.starts_with("# Comments on one.md\n\n## Comment 1 · line 7 · earlier revision"));
+        assert!(text.contains("> 中文 69\n> > detail\n\nBody 69"));
+        assert!(!text.contains("Saved favorite") && !text.contains("Other comment"));
+        let export = execute(dir.path(), Path::new("one.md"), &index, Request::ExportNotes { kind: ExportKind::Favorite }).unwrap();
+        assert_eq!(export["count"], 1);
+        assert_eq!(export["text"], "# Favorites on one.md\n\n## Favorite 1\n\n> Saved favorite\n");
+    }
+
     #[test]
     fn clear_removes_all_kinds_and_pages_only_for_current_document() {
         let dir = tempfile::tempdir().unwrap();

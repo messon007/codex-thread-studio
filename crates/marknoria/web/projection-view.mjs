@@ -1,5 +1,5 @@
 import { captureProjectionComment } from './comment-ranges.mjs'
-import { projectionHtml } from './projection-html.mjs'
+import { projectionHtml, renderMath } from './projection-html.mjs'
 import { mountTableView, readerTableProvider } from './table-view.mjs'
 import { componentStyles } from './component-styles.mjs'
 
@@ -243,6 +243,7 @@ export function mountProjectionView(container, options) {
       }
       close(mounted)
       root.replaceChildren(fragment)
+      for (const article of root.children) renderMath(article, notify)
       mounted = candidates
       lastSelection = null
       current = {

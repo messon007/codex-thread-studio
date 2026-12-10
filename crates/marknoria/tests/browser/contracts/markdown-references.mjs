@@ -56,13 +56,13 @@ export async function markdownReferencesContract(urls) {
     viewport.append(root); document.body.prepend(viewport); containers.push(viewport)
     const projection = await clients[1].request('projectionWindow', { start: 0, count: 5 })
     for (const page of projection.pages) root.append(projectionHtml(page.html))
-    let link, busy = 0
+    let link, copied, busy = 0
     const provider = readerReferenceProvider(clients[1], owners[1])
     const view = mountReferences(root, { owner: owners[1], viewport,
       provider: {...provider,imageInfo: request => {
         if (!busy++) return Promise.reject(Object.assign(Error('Owned worker is busy'),{code:'BUSY'}))
         return provider.imageInfo(request)
-      }}, onLink: value => { link = value } })
+      }}, onLink: value => { link = value }, copyLink: target => { copied = target } })
     views.push(view)
     await wait(() => root.querySelector('[data-image-reference="0"] [data-asset-state="ready"] img') && root.querySelector('[data-image-reference="1"] [data-asset-state="ready"] img'))
     check(root.querySelector('[data-image-reference="0"] img').naturalWidth === 2, 'Ordinary host image did not render')
@@ -74,6 +74,24 @@ export async function markdownReferencesContract(urls) {
     root.querySelector('[data-link-reference="2"]').click()
     await wait(() => link)
     check(link.documentId === owners[1].documentId && link.precision === 'exact' && link.reference.startByte === refs[2].reference.startByte, 'Host link callback lost source identity')
+    link = null
+    await wait(() => [...document.styleSheets].some(sheet => sheet.href?.endsWith('/reference-actions.css')))
+    root.style.cssText = '--reader-panel:#102030;--reader-text:#f1f2f3;--ui-font-size:20px;--ui-font-family:monospace'
+    for (const [id, target] of [[4, 'https://example.invalid/reference'], [2, 'sibling.md'], [3, '#section-two']]) {
+      const anchor = root.querySelector(`[data-link-reference="${id}"]`)
+      check(!anchor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+        'Reference would expose the browser placeholder to the context menu')
+      const popup = document.querySelector('.reference-link-copy'), style = getComputedStyle(popup)
+      check(style.backgroundColor === 'rgb(16, 32, 48)' && style.color === 'rgb(241, 242, 243)',
+        'Link action lost the owning host palette')
+      check(style.fontSize === '18px' && style.fontFamily === 'monospace',
+        'Link action ignored the owning host interface font')
+      popup.click()
+      await wait(() => copied === target)
+      document.querySelector('.reference-link-copy').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }
+    check(!link && document.querySelector('.reference-link-copy').hidden,
+      'Copy navigated to the link or left the popup open')
     const old = root.querySelector('[data-image-reference="0"]')
     old.remove()
     await wait(() => !old.querySelector('img'))

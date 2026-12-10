@@ -6,6 +6,8 @@ All notable changes to Codex Thread Studio are recorded here. The project follow
 
 ### Added
 
+- Update the shared Web reader with offline LaTeX formula rendering, right-click link-address copying, and Linux Brave discovery for diagrams.
+
 - Add four-entry Back navigation for linked documents, retaining each visit’s reading position and original workspace entry (#82).
 
 - Add document settings for bounded matching-word highlights and automatic code sizing, with reading/code font sizes up to 32 px.
@@ -20,6 +22,10 @@ All notable changes to Codex Thread Studio are recorded here. The project follow
 - Update the fixed MarkNoria Web SDK to `18d122e`: share bounded continuous Source and contextual line jumps, restore exact saved comment passages through the public protocol, and retire the local layout/comment compatibility assets.
 
 - Update the fixed MarkNoria Web SDK to `0a60f69`, including bounded large Markdown table indexing and original-row access while retaining Studio-owned comments, selection actions and reader lease recovery.
+
+### Security
+
+- Update DOMPurify to 3.5.1 in the host and shared reader; refresh the existing glob, minimatch and unzipper overrides to patched versions without weakening dependency audits.
 
 ### Fixed
 

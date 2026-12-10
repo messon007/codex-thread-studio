@@ -30,6 +30,7 @@ pub struct Document {
     pub resource_id: String,
     pub(super) note_identity: Option<String>,
     pub selected_path: Option<String>,
+    pub(super) selected_on_desktop: bool,
     pub source: PathBuf,
     pub directory: PathBuf,
     pub progress: Mutex<Progress>,
@@ -176,10 +177,25 @@ impl Documents {
 
     pub fn open(&self, source: PathBuf, cache: tempfile::TempDir) -> io::Result<Arc<Document>> {
         let selected = source.strip_prefix(&self.root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
-        self.open_named(source, selected, cache)
+        self.open_named(source, selected, self.selected_directory.is_some(), cache)
     }
 
-    pub fn open_named(&self, source: PathBuf, selected_path: Option<String>, cache: tempfile::TempDir) -> io::Result<Arc<Document>> {
+    pub(super) fn reopen(&self, document: &Document, cache: tempfile::TempDir) -> io::Result<Arc<Document>> {
+        self.open_named(
+            document.source.clone(),
+            document.selected_path.clone(),
+            document.selected_on_desktop,
+            cache,
+        )
+    }
+
+    fn open_named(
+        &self,
+        source: PathBuf,
+        selected_path: Option<String>,
+        selected_on_desktop: bool,
+        cache: tempfile::TempDir,
+    ) -> io::Result<Arc<Document>> {
         let document = Arc::new(Document {
             projection: self.projection,
             content_token: uuid::Uuid::new_v4().to_string(),
@@ -187,6 +203,7 @@ impl Documents {
             resource_id: self.resource_id.clone().unwrap_or_else(|| crate::core::reader::file_identity(&source)),
             note_identity: self.resource_id.clone(),
             selected_path,
+            selected_on_desktop,
             source: source.clone(),
             directory: cache.path().to_owned(),
             progress: Mutex::new(Progress {
@@ -371,9 +388,12 @@ pub async fn open_server(
         if !metadata.is_file() || metadata.len() > MAX_SOURCE {
             return Err(bad("Choose a regular supported file of at most 128 MiB"));
         }
+        // A desktop handle only reaches this point after resolving through
+        // the trusted picker records. Plain HTTP paths keep the server root.
+        let selected_on_desktop = super::selected_files::is_handle(&query.path);
         let document = app
             .documents
-            .open_named(path, Some(query.path), cache_directory().map_err(failure)?)
+            .open_named(path, Some(query.path), selected_on_desktop, cache_directory().map_err(failure)?)
             .map_err(failure)?;
         app.comparisons.cancel();
         app.editor.clear();

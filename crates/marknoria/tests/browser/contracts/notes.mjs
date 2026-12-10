@@ -37,7 +37,8 @@ export async function notesContract(moduleUrl) {
     navigated = [],
     selectionSignal,
     actionReference,
-    copy = []
+    copy = [],
+    exported = []
   const records = new Map([
       [owner.documentId, []],
       [ownerB.documentId, []]
@@ -109,6 +110,10 @@ export async function notesContract(moduleUrl) {
       return { cleared: true }
     }
     if (request.operation === 'copy') return { text: 'Copied reference 中文😀' }
+    if (request.operation === 'exportNotes') {
+      const batch = items.filter(item => item.kind === request.kind)
+      return { count: batch.length, text: batch.map(item => item.kind === 'comment' ? item.comment : item.quote).join('\n\n') }
+    }
     if (request.operation === 'delete') {
       records.set(
         owner.documentId,
@@ -123,7 +128,11 @@ export async function notesContract(moduleUrl) {
     throw Error('Unexpected storage action')
   }
   const button = (root, label) =>
-    [...root.querySelectorAll('button')].find((node) => node.textContent === label)
+    [...root.querySelectorAll('button')].find((node) => (node.getAttribute('aria-label') || node.textContent) === label)
+  const pressEnter = (input, modifiers = {}) =>
+    input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', bubbles: true, cancelable: true, ...modifiers
+    }))
   const mount = (queryNotes = false, translate) =>
     mountNotes({
       ...left,
@@ -149,6 +158,7 @@ export async function notesContract(moduleUrl) {
         return value
       },
       copy: async (text) => copy.push(text),
+      exportMarkdown: async (text, kind) => exported.push({ text, kind }),
       actions: [
         {
           id: 'host-action',
@@ -240,9 +250,17 @@ export async function notesContract(moduleUrl) {
         !editor.querySelector('script'),
       'Comment preview changed or executed quote text'
     )
-    editor.querySelector('textarea').value = 'Comment 中文😀'
-    button(editor, 'Save comment').click()
+    const commentInput = editor.querySelector('textarea')
+    commentInput.value = 'Comment 中文😀'
+    const beforeShortcut = calls.length
+    check(pressEnter(commentInput), 'Plain Enter was intercepted instead of inserting a newline')
+    check(pressEnter(commentInput, { ctrlKey: true, isComposing: true }), 'The shortcut intercepted IME Enter')
+    await tick()
+    check(calls.length === beforeShortcut && editor.open, 'Enter unexpectedly submitted a comment')
+    check(!pressEnter(commentInput, { ctrlKey: true }), 'Ctrl+Enter did not handle the save')
     await wait(() => !left.root.querySelector('.notes-dialog'))
+    check(calls.slice(beforeShortcut).map(call => call.request.operation).join() === 'add',
+      'Ctrl+Enter did not submit exactly one comment')
     check(!left.root.querySelector('.notes-library'),'Saving a comment unexpectedly opened Notes')
     await notes.open()
     check(
@@ -314,7 +332,7 @@ export async function notesContract(moduleUrl) {
     await wait(()=>left.root.querySelector('.notes-editor [role=status]')?.textContent.includes('Write failed'))
     check(draft.value==='Draft retained after failure'&&!library(),'Failed save discarded draft or opened manager')
     mode='update-pending'
-    button(left.root.querySelector('.notes-editor'),'Save comment').click()
+    check(!pressEnter(draft, { metaKey: true }), 'Command+Enter did not handle the update')
     await wait(()=>finishUpdate)
     check(left.root.querySelector('.notes-editor textarea').readOnly,'Pending save allowed draft edits that would be discarded')
     button(left.root.querySelector('.notes-editor'),'Cancel').click()
@@ -338,6 +356,16 @@ export async function notesContract(moduleUrl) {
     await notes.open()
     button(library(), 'Comments').click()
     await wait(() => library()?.querySelector('.notes-footer')?.textContent.includes('1 saved'))
+    button(library(), 'Copy all comments').click()
+    await wait(() => copy.at(-1) === 'Draft retained after failure')
+    button(library(), 'Export comments as Markdown').click()
+    await wait(() => exported.length === 1)
+    check(exported[0].text === copy.at(-1) && exported[0].kind === 'comment', 'Copy and file export used different batches')
+    const batch = library().querySelector('.notes-batch-actions')
+    check(batch.parentElement === library().querySelector('.notes-filters') &&
+      batch.children.length === 3 && [...batch.children].every(control =>
+        control.querySelector('svg[aria-hidden=true]') && control.title === control.getAttribute('aria-label')
+      ), 'Batch actions are not grouped with labeled SVG controls')
     button(library(), 'Clear comments').click()
     let confirm = left.root.querySelector('.notes-confirm')
     check(
@@ -356,6 +384,12 @@ export async function notesContract(moduleUrl) {
     )
     button(library(), 'Favorites').click()
     await wait(() => library()?.querySelector('.notes-footer')?.textContent.includes('1 saved'))
+    const favoriteText = records.get(owner.documentId).find(note => note.kind === 'favorite').quote
+    button(library(), 'Copy all favorites').click()
+    await wait(() => copy.at(-1) === favoriteText)
+    button(library(), 'Export favorites as Markdown').click()
+    await wait(() => exported.length === 2)
+    check(exported[1].text === favoriteText && exported[1].kind === 'favorite', 'Favorites export crossed categories')
     button(library(), 'Copy reference').click()
     await tick()
     check(copy.at(-1) === 'Copied reference 中文😀', 'Stored reference copy bypassed adapter')

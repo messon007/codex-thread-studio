@@ -167,15 +167,18 @@ try {
       const after = [...child.querySelectorAll('p')].find(n => n.textContent.includes('AFTER_TABLE'));
       if (after.getBoundingClientRect().top < table.getBoundingClientRect().bottom - 1) throw Error('WebKit table overlap');
       if (child.querySelector('p code').textContent !== '$x$' || child.querySelector('.math-inline a,.math-display a')) throw Error('Unsafe or incorrect math');
+      await client.request('settings',{fontSize:20,fontFamily:'monospace',palette:{panel:'#102030',text:'#f1f2f3'}});
       const link = [...child.querySelectorAll('a')].find(n => n.textContent === 'External URL');
       link.dispatchEvent(new frame.contentWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
       const popup = child.querySelector('.reference-link-copy');
       if (!popup || popup.hidden || popup.textContent !== 'Copy link address') throw Error('WebKit link action missing');
+      const menuStyle=frame.contentWindow.getComputedStyle(popup);
+      if(menuStyle.backgroundColor!=='rgb(16, 32, 48)'||menuStyle.color!=='rgb(241, 242, 243)'||menuStyle.fontSize!=='18px'||menuStyle.fontFamily!=='monospace')throw Error('WebKit link menu lost host presentation');
       child.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       if (!popup.hidden) throw Error('WebKit menu dismissal failed');
       if ((await client.request('sourceWindow',{line:1})).result.text !== ${JSON.stringify(source)}) throw Error('WebKit source mismatch');
       client.disconnect();
-      return {ok:true,math:6,tableGeometry:true,sourceUnchanged:true,contextMenu:true,pointerInput:'DOM-dispatched'};
+      return {ok:true,math:6,tableGeometry:true,sourceUnchanged:true,contextMenu:true,hostPresentation:true,pointerInput:'DOM-dispatched'};
     }`)
     const native = await promisify(execFile)('/usr/bin/python3',
       [join(root, 'crates/marknoria/tests/browser/contract-webkit.py'), url, '1500', '1100', '--run-script', runScript],

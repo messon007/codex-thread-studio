@@ -476,6 +476,7 @@ async fn source_window(State(app): State<App>, Query(query): Query<SourceQuery>,
 
 fn assets() -> Router {
     Router::new()
+        .route("/reference-actions.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("../../web/reference-actions.css")) }))
         .route("/document-prose.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("../../web/document-prose.css")) }))
         .route("/projection-html.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/projection-html.mjs")) }))
         .route("/projection-view.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/projection-view.mjs")) }))

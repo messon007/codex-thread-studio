@@ -88,20 +88,6 @@
 .markdown-reference-image { display:inline-block; position:relative; max-width:100%; min-height:1.5em; vertical-align:middle; }
 .markdown-reference-image[data-reference-state=error] { border-bottom:1px dotted var(--reader-muted,#536873); }
 
-.reference-link-copy {
-  position: fixed;
-  z-index: 90;
-  max-inline-size: calc(100vw - 16px);
-  padding: 7px 11px;
-  border: 1px solid var(--reader-border, #d5dee2);
-  border-radius: 7px;
-  background: var(--reader-panel, #fff);
-  color: var(--reader-text, #111a1f);
-  box-shadow: 0 4px 16px #0002;
-  font: 500 max(12px, calc(var(--ui-font-size, 14px) - 2px))/1.4 var(--ui-font-family, system-ui, sans-serif);
-  cursor: pointer;
-}
-.reference-link-copy:hover { background: var(--reader-soft, #eef2f4); }
 
 span.math-display {
   display: block;

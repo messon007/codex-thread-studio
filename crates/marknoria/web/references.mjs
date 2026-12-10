@@ -5,7 +5,7 @@ export const REFERENCE_VIEW_PROFILE = Object.freeze({ concurrent: 2, mountedImag
 
 function mountLinkCopy(root, { resolveLink, copyLink, translate, signal }) {
   const document = root.ownerDocument
-  const releaseStyles = componentStyles(document, new URL('./document-prose.css', import.meta.url))
+  const releaseStyles = componentStyles(document, new URL('./reference-actions.css', import.meta.url))
   const popup = document.createElement('button')
   popup.type = 'button'
   popup.className = 'reference-link-copy'

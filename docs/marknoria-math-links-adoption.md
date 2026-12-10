@@ -2,15 +2,16 @@
 
 Studio imports MarkNoria main `969d3a87ffd73037d9332dbced684b0978077ea4`
 plus the public-package and embedded menu fixes in
-[`7302d14`](https://github.com/messon007/marknoria/pull/43).
+[`60f9701`](https://github.com/messon007/marknoria/pull/43).
 The unmodified exporter rejected main with `Export npm dependency drift` because
 KaTeX was absent from `distribution/public-package.json`. The correction declares
 the same `katex: 0.18.10` already present in the upstream root manifest and lock.
 The same upstream PR fixes link menus losing host theme/font tokens and loads
-their shared stylesheet in ordinary DOM hosts. The adopted commit is fixed and
+their dedicated stylesheet in ordinary DOM hosts without affecting image layout.
+Both SDK and host pin DOMPurify 3.5.1 to resolve the sanitizer audit findings. The adopted commit is fixed and
 available remotely; this does not imply that the upstream PR has merged.
 
-The clean Web SDK export has 868 inventory files. The archive and inventory hashes
+The clean Web SDK export has 869 inventory files. The archive and inventory hashes
 are pinned in `scripts/marknoria-release.json`; source mappings and licenses remain
 in the imported manifest. The package was built from committed Git objects and
 locked public dependencies, not a sibling checkout's generated assets. Studio's

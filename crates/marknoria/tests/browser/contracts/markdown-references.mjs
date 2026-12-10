@@ -75,7 +75,7 @@ export async function markdownReferencesContract(urls) {
     await wait(() => link)
     check(link.documentId === owners[1].documentId && link.precision === 'exact' && link.reference.startByte === refs[2].reference.startByte, 'Host link callback lost source identity')
     link = null
-    await wait(() => [...document.styleSheets].some(sheet => sheet.href?.endsWith('/document-prose.css')))
+    await wait(() => [...document.styleSheets].some(sheet => sheet.href?.endsWith('/reference-actions.css')))
     root.style.cssText = '--reader-panel:#102030;--reader-text:#f1f2f3;--ui-font-size:20px;--ui-font-family:monospace'
     for (const [id, target] of [[4, 'https://example.invalid/reference'], [2, 'sibling.md'], [3, '#section-two']]) {
       const anchor = root.querySelector(`[data-link-reference="${id}"]`)

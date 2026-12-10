@@ -23,6 +23,10 @@ All notable changes to Codex Thread Studio are recorded here. The project follow
 
 - Update the fixed MarkNoria Web SDK to `0a60f69`, including bounded large Markdown table indexing and original-row access while retaining Studio-owned comments, selection actions and reader lease recovery.
 
+### Security
+
+- Update DOMPurify to 3.5.1 in the host and shared reader; refresh the existing glob, minimatch and unzipper overrides to patched versions without weakening dependency audits.
+
 ### Fixed
 
 - Restore immediate mouse-wheel scrolling after opening documents from Files in Linux WebKit, while preserving the loading cover and keyboard gating.

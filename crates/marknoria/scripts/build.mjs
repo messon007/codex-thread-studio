@@ -35,6 +35,13 @@ async function webAssets() {
   await buildPdfAssets(root)
   await build({ stdin: { contents: "export { default as ePub } from 'epubjs'; export { replaceBase } from 'epubjs/src/utils/replacements.js'", resolveDir: fileURLToPath(root) }, bundle: true, format: 'esm', minify: true, outfile: fileURLToPath(new URL('web/vendor/epub.mjs', root)) })
   await copyFile(new URL('node_modules/epubjs/license', root), new URL('web/vendor/epub-BSD-2-Clause.txt', root))
+  await build({
+    entryPoints: [fileURLToPath(new URL('node_modules/katex/dist/katex.mjs', root))],
+    minify: true,
+    format: 'esm',
+    outfile: fileURLToPath(new URL('web/vendor/katex.mjs', root))
+  })
+  await copyFile(new URL('node_modules/katex/LICENSE', root), new URL('web/vendor/katex-MIT.txt', root))
   await build({ entryPoints: [fileURLToPath(new URL('web/code-view.mjs', root))], bundle: true, format: 'esm', minify: true, outfile: fileURLToPath(new URL('web/vendor/editor.mjs', root)) })
   await build({
     stdin: { contents: "export * from '@tanstack/virtual-core'", resolveDir: fileURLToPath(root) },

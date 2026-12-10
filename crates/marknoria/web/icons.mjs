@@ -44,3 +44,18 @@ export function pagerIcon(direction) {
   icon.append(path)
   return icon
 }
+
+export function noteActionIcon(action) {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('viewBox', '0 0 24 24')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.setAttribute('focusable', 'false')
+  const path = document.createElementNS(icon.namespaceURI, 'path')
+  path.setAttribute('d', {
+    copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+    export: 'M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4',
+    clear: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5'
+  }[action])
+  icon.append(path)
+  return icon
+}

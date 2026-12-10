@@ -241,7 +241,8 @@ fn executable() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("READER_CHROMIUM") {
         return Ok(path.into());
     }
-    for directory in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+    let search_path = env::var_os("PATH").unwrap_or_default();
+    for directory in env::split_paths(&search_path) {
         for name in [
             "chromium",
             "chromium-browser",
@@ -283,8 +284,15 @@ fn executable() -> io::Result<PathBuf> {
     if let Some(path) = candidates.into_iter().find(|path: &PathBuf| path.is_file()) {
         return Ok(path);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(path) = env::split_paths(&search_path)
+        .map(|directory| directory.join("brave-browser"))
+        .find(|path| path.is_file())
+    {
+        return Ok(path);
+    }
     Err(failure(
-        "Set READER_CHROMIUM to an installed Chromium/Chrome executable; no frontend fallback is used",
+        "Install Chromium or Chrome (Brave also works on Linux), or set READER_CHROMIUM to its executable",
     ))
 }
 

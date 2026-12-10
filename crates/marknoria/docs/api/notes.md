@@ -2,9 +2,8 @@
 
 `web/notes.mjs` exports `mountNotes(options)`. The main reader delegates to this
 same component; the UI owns selection controls, comment/favorite dialogs, category
-filters, confirmation, copying and presentation. Storage and additional actions
-are explicit host adapters. There is no AI account, gateway, file picker or file
-path capability in the component.
+filters, confirmation, copying, Markdown export and presentation. Storage and
+additional actions are explicit host adapters. Hosts own any native save picker.
 
 ```js
 import { mountNotes, readerNoteStorage } from './marknoria/notes.mjs'
@@ -78,7 +77,7 @@ when that record remains available; editing from the manager uses the same
 return-to-reading behavior.
 
 `storage(request,{owner,signal})` implements the existing public core Notes
-requests: list/add/update/delete/clear/copy. The owner is captured at mount, not
+requests: list/add/update/delete/clear/copy/exportNotes. The owner is captured at mount, not
 read from a later active pane. Add includes the immutable revision and typed
 anchor. List returns items, total and limit; each item has id, kind, quote, comment,
 anchor, revision, created and stale. Copy returns `{text}`. Filters/clear use
@@ -86,6 +85,14 @@ anchor, revision, created and stale. Copy returns `{text}`. Filters/clear use
 favorites clear does not delete comments. Custom storage must enforce its own
 scope and persist the same typed anchors. The shared Rust Notes implementation
 remains available through `Reader::notes` and the HTTP/public command adapter.
+
+`{ operation: 'exportNotes', kind: 'comment' | 'favorite' }` returns
+`{ kind: 'notesExport', count, text }`. It reads the requested category for
+the owning document in creation order, including
+older revisions marked as such. The response contains up to 4 MiB of UTF-8
+Markdown, and exceeding that limit fails the entire export. Both batch actions
+use this response. An optional `exportMarkdown(text, kind)` adapter replaces the
+default browser download and may return `false` to report user cancellation.
 
 `readerNoteStorage` calls the public `notes` command with explicit document/revision
 and a nested request. This command is denied unless the service was configured
@@ -95,8 +102,8 @@ and invalid typed locations continue to fail in the Rust request parser/validato
 The component never receives database paths or another application's credentials.
 
 UI storage calls have a four-request limit. Mutations are ordered, and subsequent
-list/clear operations wait for earlier writes. Requests and copied text are
-bounded at 128 KiB; displayed quotes/comments retain the core's 32/16 KiB UTF-8
+list/clear/export operations wait for earlier writes. Requests and single-note
+copies are bounded at 128 KiB. Displayed quotes/comments retain the core's 32/16 KiB UTF-8
 limits, and a list page has at most 64 records. Only compact row summaries and one
 full detail card are mounted. The Rust list can return full bounded records; its
 transport is distinct from the 128 KiB table window profile. Providers must honor

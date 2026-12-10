@@ -82,7 +82,7 @@ impl<'a> Row<'a> {
                 _ => {
                     if let Some(cell) = &mut cell {
                         match &event {
-                            Event::Text(value) => cell.push_text(value),
+                            Event::Text(value) | Event::InlineMath(value) | Event::DisplayMath(value) => cell.push_text(value),
                             Event::Code(value) => cell.push_code(value),
                             Event::SoftBreak | Event::HardBreak => cell.push_break(),
                             Event::Html(value) | Event::InlineHtml(value) => cell.push_html(value),
@@ -404,15 +404,16 @@ pub(super) fn audit(directory: &Path, index: &Index) -> io::Result<TableAudit> {
     let starts = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(at, _)| at + 1))
         .collect::<Vec<_>>();
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
-    let bom = usize::from(source.starts_with('\u{feff}')) * 3;
-    let (parse_source, _) = bare_plantuml(&source[bom..], options);
     let web = index.web_markdown || !index.references.is_empty() || !index.anchors.is_empty();
+    let options = super::markdown_options(web);
+    let bom = usize::from(source.starts_with('\u{feff}')) * 3;
+    let (math_source, inline_math) = markdown::tex_delimiters(&source[bom..], options);
+    let (parse_source, _) = bare_plantuml(&math_source, options);
     let mut references = web.then(|| references::Auditor::new(directory, index));
     let mut events = Parser::new_ext(&parse_source, options)
         .into_offset_iter()
         .map(|(event, span)| {
+            let event = markdown::restore_inline_math(event, span.start, &inline_math);
             let span = span.start + bom..span.end + bom;
             let event = match &mut references {
                 Some(audit) => audit.event(event, &span)?,

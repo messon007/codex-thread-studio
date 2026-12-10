@@ -1,8 +1,22 @@
-import { dialogClose, favoriteIcon } from './icons.mjs'
+import { dialogClose, favoriteIcon, noteActionIcon } from './icons.mjs'
 import { componentStyles } from './component-styles.mjs'
 import { uiLabels } from './translation.mjs'
 import { copyText as copyToClipboard } from './clipboard.mjs'
 const noteError = (error) => String(error?.message ?? error ?? 'Notes action failed').slice(0, 800)
+const NOTE_EXPORT_BYTES = 4 * 1024 * 1024
+
+function downloadNotes(markdown, kind) {
+  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = kind === 'favorite' ? 'favorites.md' : 'comments.md'
+  document.body.append(link)
+  try { link.click() }
+  finally {
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+}
 // DOM selection, dialogs and clipboard only. Rust owns durable local records.
 export function mountNotes({
   owner,
@@ -18,6 +32,7 @@ export function mountNotes({
   headerIconOnly = false,
   translate,
   copy = copyToClipboard,
+  exportMarkdown = downloadNotes,
   actions = [],
   eventRoot = root,
   presentationRoot = root,
@@ -126,7 +141,7 @@ export function mountNotes({
     activeRequests++
     const task = (async () => {
       try {
-        if (mutation || request.operation === 'list' || request.operation === 'get') await prior
+        if (mutation || ['list', 'get', 'exportNotes'].includes(request.operation)) await prior
         lifetime.signal.throwIfAborted()
         if (new TextEncoder().encode(JSON.stringify(request)).length > 131072)
           throw Error('Note request exceeds its transport budget')
@@ -200,6 +215,14 @@ export function mountNotes({
       { signal: lifetime.signal }
     )
     return b
+  }
+  const noteAction = (icon, label, run) => {
+    const control = button('', run)
+    labels.set(control, label, {}, 'aria-label')
+    labels.set(control, label, {}, 'title')
+    control.append(noteActionIcon(icon))
+    control.disabled = true
+    return control
   }
   controls.append(
     button('Copy', () => copyText(captured.quote)),
@@ -466,6 +489,14 @@ export function mountNotes({
       )
     })
     save.className = 'notes-primary'
+    save.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter')
+    input.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) ||
+          event.altKey || event.shiftKey) return
+      event.preventDefault()
+      if (!event.repeat) save.click()
+    })
     if (note) {
       remove = button('Delete', () => mutate({ operation: 'delete', id: note.id }))
       remove.className = 'notes-danger'
@@ -511,9 +542,15 @@ export function mountNotes({
     listOffset = offset
     filterKind = kind
     const target = shell('Notes'),
-      filters = document.createElement('nav')
+      filters = document.createElement('div'),
+      tabs = document.createElement('nav'),
+      batch = document.createElement('div')
     filters.className = 'notes-filters'
-    labels.set(filters, 'Note type', {}, 'aria-label')
+    tabs.className = 'notes-filter-tabs'
+    batch.className = 'notes-batch-actions'
+    batch.setAttribute('role', 'group')
+    labels.set(tabs, 'Note type', {}, 'aria-label')
+    labels.set(batch, 'Note actions', {}, 'aria-label')
     for (const [label, value] of [
       ['All', null],
       ['Comments', 'comment'],
@@ -521,15 +558,52 @@ export function mountNotes({
     ]) {
       const b = button(label, () => list(0, value))
       b.setAttribute('aria-pressed', String(value === kind))
-      filters.append(b)
+      tabs.append(b)
     }
-    const erase = button(
+    const erase = noteAction('clear',
       kind === 'comment' ? 'Clear comments' : kind === 'favorite' ? 'Clear favorites' : 'Clear all',
       clearAll
     )
-    erase.className = 'notes-danger notes-clear'
-    erase.disabled = true
-    filters.append(erase)
+    erase.className = 'notes-clear'
+    const setBatchDisabled = (disabled) => {
+      for (const control of batch.children) control.disabled = disabled
+    }
+    if (kind) {
+      const favorites = kind === 'favorite'
+      const exportBatch = async (saveFile) => {
+        setBatchDisabled(true)
+        let empty = false
+        try {
+          const result = await noteApi({ operation: 'exportNotes', kind })
+          if (stopped || dialog !== target) return
+          if (!Number.isSafeInteger(result?.count) || result.count < 0 || result.count > 10000 ||
+              typeof result.text !== 'string' || result.text.length > NOTE_EXPORT_BYTES ||
+              new TextEncoder().encode(result.text).length > NOTE_EXPORT_BYTES)
+            throw Error('Invalid note export')
+          empty = result.count === 0
+          if (empty) {
+            feedback(favorites ? 'No favorites to export' : 'No comments to export')
+          } else if (saveFile) {
+            const saved = await exportMarkdown(result.text, kind)
+            if (dialog === target && saved !== false)
+              feedback(favorites ? 'Exported favorites' : 'Exported comments')
+          } else {
+            await copy(result.text)
+            if (dialog === target) feedback(favorites ? 'Copied favorites' : 'Copied comments')
+          }
+        } catch (error) {
+          if (dialog === target) feedback(noteError(error), true)
+        } finally {
+          setBatchDisabled(empty)
+        }
+      }
+      batch.append(
+        noteAction('copy', favorites ? 'Copy all favorites' : 'Copy all comments', () => exportBatch(false)),
+        noteAction('export', favorites ? 'Export favorites as Markdown' : 'Export comments as Markdown', () => exportBatch(true))
+      )
+    }
+    batch.append(erase)
+    filters.append(tabs, batch)
     const workspace = document.createElement('div')
     workspace.className = 'notes-workspace'
     const sidebar = document.createElement('section')
@@ -576,7 +650,7 @@ export function mountNotes({
         (preferred && (typeof preferred.id !== 'string' || preferred.id !== preferredId || !['comment','favorite'].includes(preferred.kind) || typeof preferred.quote !== 'string' || new TextEncoder().encode(preferred.quote).length > 32768 || typeof preferred.comment !== 'string' || new TextEncoder().encode(preferred.comment).length > 16384 || !Number.isSafeInteger(preferred.created) || preferred.created < 0))
       )
         throw Error('Invalid bounded note storage page')
-      erase.disabled = result.total === 0
+      setBatchDisabled(result.total === 0)
       labels.set(message, result.total === 1 ? '{count} saved item' : '{count} saved items', {
         count: result.total
       })
@@ -889,6 +963,8 @@ export function mountNotes({
 
 export function notesController(index, api, canSave = () => true, selectionProvider, options = {}) {
   const root = document.querySelector('.reader-shell')
+  let desktop
+  try { desktop = window.marknoriaDesktop || window.top.marknoriaDesktop } catch {}
   return mountNotes({
     owner: { documentId: options.documentId, revision: index.revision, name: index.name },
     root,
@@ -905,6 +981,7 @@ export function notesController(index, api, canSave = () => true, selectionProvi
     headerIconOnly: true,
     selectionMenu: options.selectionMenu !== 'host',
     translate: options.translate,
+    exportMarkdown: desktop?.saveNotes ? (text, kind) => desktop.saveNotes(text, kind) : undefined,
     navigate: options.navigate,
     onMutation: options.onMutation
   })

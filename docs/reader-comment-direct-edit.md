@@ -16,7 +16,9 @@ line-only references, transient SQL snapshots, and unproven cross-view mappings
 are not merged. Existing records are never automatically deleted. Clicking a
 legacy duplicate or distinct overlapping marks opens the host Comments list.
 
-The immutable MarkNoria SDK stays at `18d122e`. Its public presentation API has
+The immutable MarkNoria SDK is pinned to `7302d14` (see the
+[formula/link-copy adoption](marknoria-math-links-adoption.md)); the reviewed
+comment-mark source and derived hashes are unchanged. Its public presentation API has
 no hover-chooser switch yet. `src-tauri/build/comment_policy.rs` temporarily
 derives only `comment-marks.mjs`, guarded by revision, source SHA-256, exact
 replacement counts and output SHA-256. The two changes remove hover scheduling

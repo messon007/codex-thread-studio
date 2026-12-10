@@ -483,6 +483,7 @@ fn assets() -> Router {
         .route("/theme.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/theme.js")) }))
         .route("/editor.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/editor.mjs")) }))
         .route("/vendor/editor.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/vendor/editor.mjs")) }))
+        .route("/vendor/katex.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/vendor/katex.mjs")) }))
         .route("/syntax-light.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], crate::core::highlight::css(false)) }))
         .route("/syntax-dark.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], crate::core::highlight::css(true)) }))
         .route("/reader-tools.mjs", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../web/reader-tools.mjs")) }))

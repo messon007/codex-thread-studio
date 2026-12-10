@@ -116,7 +116,24 @@ impl Resources {
     }
     fn local(&self, source: &Path, target: &str) -> io::Result<PathBuf> {
         // One host-policy snapshot per resolution, also on image-cache hits.
-        let roots = self.current_roots()?;
+        Self::resolve_local(source, target, &self.current_roots()?)
+    }
+
+    fn local_image(&self, document: &files::Document, target: &str) -> io::Result<PathBuf> {
+        let mut roots = self.current_roots()?;
+        if document.selected_on_desktop && let Some(parent) = document.source.parent() {
+            let normalized = target.trim_start_matches(' ').replace('\\', "/");
+            if !normalized.starts_with('/')
+                && matches!(url::Url::parse(&normalized), Err(url::ParseError::RelativeUrlWithoutBase))
+                && !roots.iter().any(|root| parent.starts_with(root))
+            {
+                roots.push(parent.to_owned());
+            }
+        }
+        Self::resolve_local(&document.source, target, &roots)
+    }
+
+    fn resolve_local(source: &Path, target: &str, roots: &[PathBuf]) -> io::Result<PathBuf> {
         let denied = || {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -163,7 +180,7 @@ impl Resources {
         let requested = requested
             .parent().ok_or_else(denied)?.canonicalize().map_err(|_| denied())?
             .join(requested.file_name().ok_or_else(denied)?);
-        if !requested_in_roots(&requested, &roots) {
+        if !requested_in_roots(&requested, roots) {
             return Err(denied());
         }
         let path = requested.canonicalize()?;
@@ -218,7 +235,7 @@ impl Resources {
         } else {
             let target = references::target(&parent.directory, index, id).map_err(failure)?;
             Some(
-                self.local(&parent.source, &target)
+                self.local_image(parent, &target)
                     .map_err(|error| (StatusCode::FORBIDDEN, error.to_string()))?,
             )
         };

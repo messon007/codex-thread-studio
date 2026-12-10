@@ -28,10 +28,10 @@
     "assets/vendor/purify.mjs": "60c5d5ccbb466de3de3ba863461a92bf134f8c156cef7992da43e0f659bc5cbd",
     "crates/syntax/Cargo.toml": "7dfce69c70dbe0c218395650fcba692e7777c5e301f49958ba961c18caba6af1",
     "crates/syntax/src/lib.rs": "a000a659afd9d21a1ee708d92a1030371f061b1d3714452aa03be20afe6a7521",
-    "docs/api/documents.md": "fbd3aea646ef5ff8b8c8d172ad606813a61266e7d89b183667da42ad6e2c71c0",
+    "docs/api/documents.md": "6de7c3870a43b2d8e9567f5f817e4853c58130eab90b6aeca31c359435a5e6a5",
     "docs/api/embedding.md": "e7c3f23b59e6c23928db9e2eb6fed35e7dc565f3217154dbdc00a2966e37ee10",
     "docs/api/json-queries.md": "9bdc28fc3e13eafae7de5c81829fe875c75794fa4575643c7e61a0ff738f9fb4",
-    "docs/api/notes.md": "506caea3229dee4e66ae3c989481e19bbb257b79871e8fdc20d3da4ed70abee1",
+    "docs/api/notes.md": "e78079037153abc130cc5e7732a458b10750cce3cda6f6ad768f589cce7a0fa4",
     "docs/api/reader.md": "bc887109dda8f660ce33b541ecd1ebf116ddf5d473f6e54b01b5913963991e50",
     "docs/api/tables.md": "56adb5f9921fbebe97bbc972fb0f17f34f1298a3e57490472f135e4aadc4748c",
     "docs/api/translation.md": "ff109188de4c6d147a7012259ce57785a242620c3c244b324fa72a1ee15caad0",
@@ -420,9 +420,9 @@
     "licenses/npm/uuid/README.md": "7916cc8c955d5a11f806e0550b2591cb8198717d6c9ad948f33ed4098dff326d",
     "licenses/npm/w3c-keyname/LICENSE": "869c30f368eb08735e779027b9f4bc9fea2f39624351856aebe42741f0bc0884",
     "licenses/npm/w3c-keyname/README.md": "59c6a9d986798d0b7e96a6fe8fc5381aa48f0512950d7edcb59c8a96baf338c3",
-    "package-lock.json": "dae41cbd5a726314fdebf6a7927ec7049d69aaa517e776ba46b7473808db3ead",
-    "package.json": "ecdea2b74e845dfb1f4810a1287f7b66c314a543d979e55022e085191d6a1bc5",
-    "scripts/build.mjs": "e008efcee31c7083be0bd72bcb86e222ee8b584700eaedac2495d6df423ed6dd",
+    "package-lock.json": "afa43f88084ed23dc71d6325eaf111c6be45dd5d9a2adf67a9cd68ae4cb4cfdd",
+    "package.json": "e76a154a0ed4469bd921cdda5c193578669e70063151e0059715755ebf2ab6c9",
+    "scripts/build.mjs": "282c8e3e0e87774952acfffe72dda09baad8b82ca5ba52aaf59526a44b5feb85",
     "scripts/d2-resource.mjs": "e405beea6e162a9fe6d4cf844f8c34cea1b2f369c1b07152abc88b832e8001bd",
     "scripts/pdf-assets.mjs": "4a5fddd06eb6a40c663edd19ae98e7e148ab6188a45791179285694e13681a34",
     "scripts/verify-reader-package.py": "7e3d5b1eedc2410d58aceca38f35d1381e3431819c1d6cde15a639e06a765cc7",
@@ -448,11 +448,11 @@
     "src/core/highlight/budget.rs": "25e8ea50f54d90892b0a5a1ad5155c26fdf4509ccaf25dcea980b24c1816da4c",
     "src/core/highlight/engine.rs": "202f08ad94593975bfa635e12717172462dced70786cbff851eeac3509ec50e9",
     "src/core/jq_query.rs": "01a18bbca2cde364c77400614c85d75602788ff02b76f0f58da343d1b0df42fb",
-    "src/core/markdown.rs": "eb494833b02cd6cc9c8a09f5a8b19e0ea11ff38fc44afb0bc479dade906d88e3",
+    "src/core/markdown.rs": "56c72f6bc6ae571bff8de4c755720db5f0bf7080a2f5d33098fa689d1b1c54c4",
     "src/core/markdown_html.rs": "f4c6c272d74d70aa405af0ce62fb10d04c90dd3924d1bc7b76720da5cc6a5e5c",
-    "src/core/markdown_tables.rs": "f05130154615c8b0017abc1da36ac751af05c62b51fbb804b124b60ad503cddd",
-    "src/core/mod.rs": "1165d996510c64d7b53a4d99310af8dccb14ed9fb52a4b8f9de2d391ac0b5d31",
-    "src/core/notes.rs": "8cbff389502d4a93d85a78be699ef48f73213969387c484d337168d886e1661d",
+    "src/core/markdown_tables.rs": "ca2f2ebf1c209c571753a0104510de164914ebbb1d48d9d5a399b7175e2dca46",
+    "src/core/mod.rs": "1ef5e03871a9e8057c147107e771ac2332489624bd9afe45514f7bf66ae3d87c",
+    "src/core/notes.rs": "0930cb9838035bc0f8d81bd08e7702149f7b7a016c2d401f39fbac64586f55e1",
     "src/core/notes/marks.rs": "ad1067edd5a015a91284ada7ea8a6a6455347f7a0de65bdd29cadfb2cf78ad94",
     "src/core/reader/assets.rs": "c07fb0cf08a6a2b4d940bd53880e798a8ab4821c86ddcb4cfea2c501fabb526a",
     "src/core/reader/mod.rs": "04894dad5df8b8ca0f5dfabfd51629b6a2ad2349117f6a5a857c51b78b8aaf1e",
@@ -469,17 +469,17 @@
     "src/runtime/diagram_origin.rs": "0ce58adf39bffd51dcaf3a0b801212967c88372c062a7d7b1747cbd4eae132d2",
     "src/runtime/mod.rs": "584b9eff014acec9a149eaa356487dddc2923dae181e6a2cfedef6828a851da8",
     "src/runtime/process.rs": "9da4473e9dd5a44cb32e7a75190cade7154a7a6b1fb69fc9abd7c5692ec69d6a",
-    "src/runtime/renderer.rs": "0e1b27760351de7f6a3563705ed781c30a1ad7e94750f378ff352bbcf18f98df",
-    "src/web/compare_runtime.rs": "ce03cfc847ae2e2f87e60a8b142aadc0ec437e289152e708efcef1e83a7decfc",
+    "src/runtime/renderer.rs": "2dfcbc7ac5234e1cb530811d86f09137a7899cae0d10ce2a924b7109dddf085d",
+    "src/web/compare_runtime.rs": "701432a5423275fbeab35845198cd1dd9424829f7abb3e9768d7910a39da72dd",
     "src/web/document_runtime.rs": "04d398e03c23fc6d838960459d56ee9d9d881dff3f56ccf87ae85ac5a5c26d24",
-    "src/web/edit_runtime.rs": "50af343c073096f0e5a7189fa7e8ecb3d321f28baa95d9853661b191cf29afbe",
+    "src/web/edit_runtime.rs": "1a85015fd057b01d8254f1ad58c63679c350aef1cb72ed12898c2f0b2f4f06fa",
     "src/web/epub_runtime.rs": "94aab795b88ea06bf951177f05c8616224e3e5e3727dd313f393f998092f1ab8",
-    "src/web/files.rs": "f5bbb371818e28e18efaafc1825ba8e9a274464bdcf79ba7c1a870bf9bacd769",
+    "src/web/files.rs": "7811d217db1796ae57d6aa9e9962ad1605a11f0909422dc562529dbfac91a3f4",
     "src/web/main.rs": "1dab474f624af823c775e442b2ece90bf2b92ce14fa8add440956980e4d7816d",
-    "src/web/mod.rs": "69935bb0619f95585b8e804ebaff1aa3b8c32ef120a21ba45aa27bab39bd1eb3",
+    "src/web/mod.rs": "002769d5b49bf79cc36319759e6e9227daf9cd94cdb17db1f989f39cdb440b21",
     "src/web/panes.rs": "c62485fded7de18b45aeb19c736de637d0b74e2f147177c998caf44a9b995b90",
     "src/web/pdf_runtime.rs": "053e9a4a2b96a85ebdae6340a91067b2454df63357b2af52c190495652b0ea7f",
-    "src/web/references.rs": "2fe69806ec4bfe839c1f43704667841ad4cf2038753441b4c965424d7c94eba4",
+    "src/web/references.rs": "26adb44cd5db12bef9167054109a85667920c7a750b992487fd90c0861d24870",
     "src/web/selected_files.rs": "c97007129c17010fee6417c2dcb3f86a05439a702b3e2ec33564b3b8f3b2ce23",
     "src/web/service.rs": "a5cbe73a6c6f60fc82fece18c3448aa0c084cd7b58705fb2926cd6a21d0dab7a",
     "src/web/table_chart_runtime.rs": "1d8365d7176d4d9b67326c2ad1534515bddeafa5bf217b4eb6a5c80656d3b3ca",
@@ -506,9 +506,9 @@
     "tests/browser/contracts/host-client.mjs": "dbcca0c0d613a5cf9d85e07d975423e8ad00043727bb37b8a0b87ffaabaf518b",
     "tests/browser/contracts/image-view.mjs": "004c55ad7a2ded807b0869dbc1c38fc6c3b18522835072e3fc4e52ae5dac3f1b",
     "tests/browser/contracts/jq-query.mjs": "cb7bd83fc79ed4853b815a1b7399f03c64c409f53201917a1e28f4a789916873",
-    "tests/browser/contracts/markdown-references.mjs": "fddb7703f617c1cf9e85a280add960825ddc26ff093eebd35754b9634350b2c0",
-    "tests/browser/contracts/markdown.mjs": "3ab756e98e07efe5bc1dca52feb565945e8c9fbf8c0fd7a12a6df6902ff7a8be",
-    "tests/browser/contracts/notes.mjs": "a33858c3f4df774fdf45fad6f99d5a995ad0c51d820cc5f72a0e3afe7dc47930",
+    "tests/browser/contracts/markdown-references.mjs": "6a3c148cca3eb5c82a3ef6ac39e49d3cb297357331333b17f4a7a42c4ce3186c",
+    "tests/browser/contracts/markdown.mjs": "8c205c7ff5aaf439a0558d80304c6f9809f7d51e21e8e387bd01b0ff5f5ecc9a",
+    "tests/browser/contracts/notes.mjs": "89fed63c1f26a96c8be17aecb1639e1cf9566154d8ceb94867d506a8b26ef1ff",
     "tests/browser/contracts/outline.mjs": "8f7fab27d41e2543b3fa437151f076116a53ea24e8cc74be3229ace97bbf00a8",
     "tests/browser/contracts/pdf-reader.mjs": "79c2c564e11d1ae8522a34c2c4acccd4d73392fa178c2054713424fec68a09e7",
     "tests/browser/contracts/presentation.mjs": "7089e7bea4af13ac95498975801ce3354050b2cc8093fdf844afb3320f081ea5",
@@ -581,7 +581,7 @@
     "tests/server/syntax-feature-check.py": "6509d93e9d6fa81bf2c1d6a6cd16f4acd9a5b2bdadaf3d36036e4f1f4a1e1f4e",
     "tests/server/syntax-profile-timing.py": "814ebc8a4cee40ed9f0c103f75bee65cbd6042390716513d8a48a6018968d452",
     "tests/server/web-imports-check.mjs": "8c41b68d2f89b8c51a83d092c052ed2c6b14cd2a1c360a63c3db7092a8d88928",
-    "tests/support/markdown.rs": "13d2d954bc646f19eb2fab6510658de0eb04cbc45edc01a33634821bfd025296",
+    "tests/support/markdown.rs": "edd0ebafa015fb86282f1383b03c06c0948c9f1f52f70cf86ea1166a70e902b5",
     "tests/support/markdown_tables.rs": "6ada91d2b9a38a061d01bc79c4629f07e83b7111ed27d549c624af9dd8c86884",
     "tests/support/references.rs": "0a21f1bddde836e377562eed53abba9155cd2cacca9a0a1622e7fbd59e041e52",
     "tests/syntax_profiles.rs": "d8e5ec431111167a80836c1c5a55568a6ae3c7ee5651f78ce4a3faa0e04a300a",
@@ -608,14 +608,14 @@
     "web/compare.mjs": "6154cadfcc912a7220dbdb6570a62de6b1a17af732804813232c82da93de9e70",
     "web/component-styles.mjs": "1d903be91d7dcf9d07fc2e0ec3d2de6b746d21db0066a00e608c2adb6aec5c1b",
     "web/diagrams.mjs": "2af5abd48d73e574059c230105898b45eebfec4be6d0a9b3528c27ebefc59d2d",
-    "web/document-prose.css": "1c048c9bc96e4e3c19f6f1824f249aa4f9984086bbfc8e6902aa6272434b7408",
+    "web/document-prose.css": "3537fe6a632c55757932b2003dbca031b1cfc3effae1c9c18ca3bcc1e93202ff",
     "web/editor.mjs": "da4c4c1cbb16c415424f2a3d3f0ca71166f617bc31c2619dec599266662a12cc",
     "web/epub-reader.css": "b99f1082c1cde9e81829557a8f0a81847bc73893fa734657cee5a546d9241751",
     "web/epub-reader.mjs": "be4859fac0d83ad0466b1e1d9b3232864e57007f7d5e31716f3c57c89c8ed545",
     "web/files.mjs": "923effc231ba4d2fcd451c83a6cb861d8e44ff26e91ec0211f7886c437d4b0be",
     "web/go-to-line.mjs": "228ab4305d2512d6b7327c3650d3dacd169e39509c2f9f056d54bf6491f07dfd",
     "web/host-client.mjs": "daaa5b6335938847870fb279aef68e7373a6a91ad4322ecad4aa49f9e283e40d",
-    "web/icons.mjs": "f8f9acb2c9804204c80fc4b9b36f7625a10bf84a29cf50505374cd69d468db26",
+    "web/icons.mjs": "b544746634b2bde35158cf63be8e16904fc3445bbb8645ce74cf5bffd09cf45e",
     "web/image-frames.mjs": "898099ddf70f21dab43c61496565b6ef122d36ac1d14d530bcd053b022c2feef",
     "web/image-view.css": "172e8815853169b9f7ab269613bda2014016f989a1a5e8b81148f6cf3e04844d",
     "web/image-view.mjs": "263b514d6672eeff6805745f1d0c6f15de33747d51693d9ee656e4a033c5ae21",
@@ -623,25 +623,25 @@
     "web/jq-query.css": "4750a13bf007aaa42bf5c8bcbd9677c9dec60e0807722c35b7932f9a7c2a721c",
     "web/jq-query.mjs": "2faa863801625a48b9a9738045cd92e560894aceae48333add3b71d4b904774f",
     "web/note-passage.mjs": "deac4423e3cef5c24bd08e488b23dd7463c0e372b96cefa231b69b46691fdeaf",
-    "web/notes.css": "b8c735775416a8137abc26a841d32c9d4f552aca16a59300a7d1ae09e76196f6",
-    "web/notes.mjs": "59f551d9c851c13c99fc4948aa52ee860146fc64b1de332df7ee3919eb50f60f",
+    "web/notes.css": "cd8ff74738452563dfc81bab5800c3148182fe134e69e22c2c587ceafcdcef18",
+    "web/notes.mjs": "8e0cf7e65521d5d6d2b1892156fc9ed7ef290c199f8a083d9f1641c8488da434",
     "web/outline.mjs": "848fbf1864f06ca97abbc339c262e5ff9ab98565df32fa5c31464c87e5077c0f",
     "web/pdf-outline.mjs": "b510f59e713f9e32219959781bd41c24daadc5bb89936346941188059dba3ec6",
     "web/pdf-reader.css": "248ab29ddc59a7972d474c94225d8f21b5d8240189453591d5ffe5639e101500",
     "web/pdf-reader.mjs": "c582e6462a18b2324bdeb56dd75217fa7685c13aa3434f82c14204179479a63c",
     "web/position.mjs": "c676745fa36c76f9f8412c6b3cd94368ccd378edf39dcd74ebd4a813ec615bc0",
     "web/presentation.mjs": "b3061575632cd429be1f9cfdc5110465923ab44363e6a7bb69427304acd32e9b",
-    "web/projection-html.mjs": "f85c95dad8a57cd65e074f8e208421a4eef268c2941dbf93ada02bad53532176",
+    "web/projection-html.mjs": "e64c60c86ddeecc0ec195e9fadb9156505e92396655e8f1658d6d53fd51b2235",
     "web/projection-view.css": "f5ddc9a12a5d5e61f22c1815de98bb56ccceabe3598e0b5fbbaae2a22fda10d3",
-    "web/projection-view.mjs": "971dfe122d84ea45a97f62d206f97d2e0e9bf1f052d998b4a5069749b06f6682",
+    "web/projection-view.mjs": "983229eee685f6d002fa396682275508d6a672d909777b87c6c32f71987a683a",
     "web/public-reader.mjs": "90d5479dc5ce40b5e34200134360282144c77a709241600e1b52f9cfaabde341",
     "web/query-help.mjs": "0e567fe30f593bb17ed451b844963e9f6224afe2e6e433a7d08a87ef20a47b29",
     "web/query-operation.mjs": "057e41d900c5d96e4049ba03bcb3b3b2ac359195bff723e10a4d66a6445d900f",
     "web/reader-bridge.mjs": "6148f9962eb51d93ac6e6266e563f5a174ff2052f71fef7c99b45ac8d3004df3",
     "web/reader-tools.mjs": "d5e5b1f7432dc137389573730971e855cdf7ce8febe08b0b7510953b2cf272ed",
     "web/reader-ui.mjs": "aec540949c72c7992c1caa869d8c658f86e8478b31aec7a67930c97d1133f241",
-    "web/reader.mjs": "6cd7e4b3854a0650b30d8e61cba728b681bda310f70d5ca139c497ffee31d34b",
-    "web/references.mjs": "6ff76fa1609f876390d028ddf80e535d087e07d88bd8dc2528039059c476ddfc",
+    "web/reader.mjs": "83a5216d5753358bee910da2e91cc33974218d77c810192b15a176de10cc9026",
+    "web/references.mjs": "4e67a7aeaf3b2103b654b8bde366ec9bdbf3a91c0a4be9d71f5721d9984e1838",
     "web/search-controller.mjs": "ce417af70bf5a8b8f8c1b6ca04ec16fffe35d90f3c8a68ff0c0285c7b1eeca60",
     "web/search-marker.mjs": "35f327d3e8cbe88f1cf92d9dc798631f7ecb7b9bc1338f497a2dd75e427d09af",
     "web/search-position.mjs": "4c03b52e341d16d9afff8189c24ab25045e00ad385f48f8cd73e28667033d532",
@@ -657,7 +657,7 @@
     "web/table-query.css": "74695c24a5b499ba1fda239e333b0b0f2bd8ae5d7e8c935ecd9024ea63847bf6",
     "web/table-query.mjs": "089af9c37060f83658092816165612a4f393e87ef8481798eca85fa3321260b7",
     "web/table-view.css": "99822e43a4b885770700d2655de240c36216dd11d545bd568afe93bb476dcee5",
-    "web/table-view.mjs": "c121e96a380855df477d2685d4d5bd6840e60180b925b849ff07f6fed9268c6f",
+    "web/table-view.mjs": "d50cc7e66af3d32185805d562f1d7b3605f3cca530d3f801e28ead6f47689b19",
     "web/tables.mjs": "c8643949de9fa1d8ac920dd7b69d7e72f1fb5b277a310998601ed36e9d8571c8",
     "web/theme.js": "97bbb1ff814b706f96fec950ef64808879ae97736be0a4124a87e87157fef5ba",
     "web/translation.mjs": "1fa3835794ab920721930ef66431e0fc7e71d771e95256c7552a695a5bb23165",
@@ -666,6 +666,8 @@
     "web/vendor/editor.mjs": "070dd71427640668d1b5c060fd0ef71ab87aaef342ec381573f53f63465a3261",
     "web/vendor/epub-BSD-2-Clause.txt": "8663e726f4194e1a34913b223c2e4745ed06f3ec645a66a41ab70b735070b692",
     "web/vendor/epub.mjs": "4797f3f0674059248e8251ba1ffb6799bc4094a3e938b9f6ad9a49b558560b61",
+    "web/vendor/katex-MIT.txt": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
+    "web/vendor/katex.mjs": "b0f6b1327b10c678c6c8ef4b9af90dcf4b5318b9ef216f393cab43d3ea872d27",
     "web/vendor/pdf-assets.rs": "f24bcebb38f604a7422e7c3310aa4a561686f8a927c525c4d419a785eaf0c7a7",
     "web/vendor/pdf/LICENSE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
     "web/vendor/pdf/cmaps/78-EUC-H.bcmap": "d92a261336dc18b8c03a46eb4d462382d33f4338fa195d303256b2031434c874",
@@ -882,7 +884,7 @@
   "locks": {
     "cargoSha256": "769de7b653605f9c4595f4ea89335865fe94fe4ddd64ed4178f878535b83e46b",
     "derivation": "Web-only root; Cargo canonical subset; original versions/checksums verified",
-    "npmSha256": "dae41cbd5a726314fdebf6a7927ec7049d69aaa517e776ba46b7473808db3ead",
+    "npmSha256": "afa43f88084ed23dc71d6325eaf111c6be45dd5d9a2adf67a9cd68ae4cb4cfdd",
     "upstreamCargoSha256": "993b5374641c1147cc96911d117016b07c2e71500575c0e250f1f7461116f506"
   },
   "resources": {
@@ -906,6 +908,7 @@
     "dompurify": "3.4.17",
     "epubjs": "0.3.93",
     "esbuild": "0.28.2",
+    "katex": "0.18.10",
     "mermaid": "12.2.0",
     "overrides": {
       "@xmldom/xmldom": "0.8.15",
@@ -913,7 +916,7 @@
     },
     "pdfjs-dist": "6.4.299"
   },
-  "revision": "18d122e5ea37cfc754b2d79b58d91334176c87e3",
+  "revision": "7302d1467fa5331826cbcf587c491af262a8e07b",
   "sourceFiles": {
     ".cargo/config.toml": {
       "sha256": "21dcca0383c3d1208eb87a4191be20b580d75150504f611e1ed5c702544633c8",
@@ -964,7 +967,7 @@
       "source": "crates/syntax/src/lib.rs"
     },
     "docs/api/documents.md": {
-      "sha256": "fbd3aea646ef5ff8b8c8d172ad606813a61266e7d89b183667da42ad6e2c71c0",
+      "sha256": "6de7c3870a43b2d8e9567f5f817e4853c58130eab90b6aeca31c359435a5e6a5",
       "source": "docs/api/documents.md"
     },
     "docs/api/embedding.md": {
@@ -976,7 +979,7 @@
       "source": "docs/api/json-queries.md"
     },
     "docs/api/notes.md": {
-      "sha256": "506caea3229dee4e66ae3c989481e19bbb257b79871e8fdc20d3da4ed70abee1",
+      "sha256": "e78079037153abc130cc5e7732a458b10750cce3cda6f6ad768f589cce7a0fa4",
       "source": "docs/api/notes.md"
     },
     "docs/api/reader.md": {
@@ -1032,15 +1035,15 @@
       "source": "examples/syntax-profile-probe.rs"
     },
     "package-lock.json": {
-      "sha256": "dae41cbd5a726314fdebf6a7927ec7049d69aaa517e776ba46b7473808db3ead",
+      "sha256": "afa43f88084ed23dc71d6325eaf111c6be45dd5d9a2adf67a9cd68ae4cb4cfdd",
       "source": "package-lock.json"
     },
     "package.json": {
-      "sha256": "ecdea2b74e845dfb1f4810a1287f7b66c314a543d979e55022e085191d6a1bc5",
+      "sha256": "e76a154a0ed4469bd921cdda5c193578669e70063151e0059715755ebf2ab6c9",
       "source": "distribution/public-package.json"
     },
     "scripts/build.mjs": {
-      "sha256": "e008efcee31c7083be0bd72bcb86e222ee8b584700eaedac2495d6df423ed6dd",
+      "sha256": "282c8e3e0e87774952acfffe72dda09baad8b82ca5ba52aaf59526a44b5feb85",
       "source": "scripts/build.mjs"
     },
     "scripts/d2-resource.mjs": {
@@ -1144,7 +1147,7 @@
       "source": "src/core/jq_query.rs"
     },
     "src/core/markdown.rs": {
-      "sha256": "eb494833b02cd6cc9c8a09f5a8b19e0ea11ff38fc44afb0bc479dade906d88e3",
+      "sha256": "56c72f6bc6ae571bff8de4c755720db5f0bf7080a2f5d33098fa689d1b1c54c4",
       "source": "src/core/markdown.rs"
     },
     "src/core/markdown_html.rs": {
@@ -1152,15 +1155,15 @@
       "source": "src/core/markdown_html.rs"
     },
     "src/core/markdown_tables.rs": {
-      "sha256": "f05130154615c8b0017abc1da36ac751af05c62b51fbb804b124b60ad503cddd",
+      "sha256": "ca2f2ebf1c209c571753a0104510de164914ebbb1d48d9d5a399b7175e2dca46",
       "source": "src/core/markdown_tables.rs"
     },
     "src/core/mod.rs": {
-      "sha256": "1165d996510c64d7b53a4d99310af8dccb14ed9fb52a4b8f9de2d391ac0b5d31",
+      "sha256": "1ef5e03871a9e8057c147107e771ac2332489624bd9afe45514f7bf66ae3d87c",
       "source": "src/core/mod.rs"
     },
     "src/core/notes.rs": {
-      "sha256": "8cbff389502d4a93d85a78be699ef48f73213969387c484d337168d886e1661d",
+      "sha256": "0930cb9838035bc0f8d81bd08e7702149f7b7a016c2d401f39fbac64586f55e1",
       "source": "src/core/notes.rs"
     },
     "src/core/notes/marks.rs": {
@@ -1228,11 +1231,11 @@
       "source": "src/runtime/process.rs"
     },
     "src/runtime/renderer.rs": {
-      "sha256": "0e1b27760351de7f6a3563705ed781c30a1ad7e94750f378ff352bbcf18f98df",
+      "sha256": "2dfcbc7ac5234e1cb530811d86f09137a7899cae0d10ce2a924b7109dddf085d",
       "source": "src/runtime/renderer.rs"
     },
     "src/web/compare_runtime.rs": {
-      "sha256": "ce03cfc847ae2e2f87e60a8b142aadc0ec437e289152e708efcef1e83a7decfc",
+      "sha256": "701432a5423275fbeab35845198cd1dd9424829f7abb3e9768d7910a39da72dd",
       "source": "src/web/compare_runtime.rs"
     },
     "src/web/document_runtime.rs": {
@@ -1240,7 +1243,7 @@
       "source": "src/web/document_runtime.rs"
     },
     "src/web/edit_runtime.rs": {
-      "sha256": "50af343c073096f0e5a7189fa7e8ecb3d321f28baa95d9853661b191cf29afbe",
+      "sha256": "1a85015fd057b01d8254f1ad58c63679c350aef1cb72ed12898c2f0b2f4f06fa",
       "source": "src/web/edit_runtime.rs"
     },
     "src/web/epub_runtime.rs": {
@@ -1248,7 +1251,7 @@
       "source": "src/web/epub_runtime.rs"
     },
     "src/web/files.rs": {
-      "sha256": "f5bbb371818e28e18efaafc1825ba8e9a274464bdcf79ba7c1a870bf9bacd769",
+      "sha256": "7811d217db1796ae57d6aa9e9962ad1605a11f0909422dc562529dbfac91a3f4",
       "source": "src/web/files.rs"
     },
     "src/web/main.rs": {
@@ -1256,7 +1259,7 @@
       "source": "src/web/main.rs"
     },
     "src/web/mod.rs": {
-      "sha256": "69935bb0619f95585b8e804ebaff1aa3b8c32ef120a21ba45aa27bab39bd1eb3",
+      "sha256": "002769d5b49bf79cc36319759e6e9227daf9cd94cdb17db1f989f39cdb440b21",
       "source": "src/web/mod.rs"
     },
     "src/web/panes.rs": {
@@ -1268,7 +1271,7 @@
       "source": "src/web/pdf_runtime.rs"
     },
     "src/web/references.rs": {
-      "sha256": "2fe69806ec4bfe839c1f43704667841ad4cf2038753441b4c965424d7c94eba4",
+      "sha256": "26adb44cd5db12bef9167054109a85667920c7a750b992487fd90c0861d24870",
       "source": "src/web/references.rs"
     },
     "src/web/selected_files.rs": {
@@ -1376,15 +1379,15 @@
       "source": "tests/browser/contracts/jq-query.mjs"
     },
     "tests/browser/contracts/markdown-references.mjs": {
-      "sha256": "fddb7703f617c1cf9e85a280add960825ddc26ff093eebd35754b9634350b2c0",
+      "sha256": "6a3c148cca3eb5c82a3ef6ac39e49d3cb297357331333b17f4a7a42c4ce3186c",
       "source": "tests/browser/contracts/markdown-references.mjs"
     },
     "tests/browser/contracts/markdown.mjs": {
-      "sha256": "3ab756e98e07efe5bc1dca52feb565945e8c9fbf8c0fd7a12a6df6902ff7a8be",
+      "sha256": "8c205c7ff5aaf439a0558d80304c6f9809f7d51e21e8e387bd01b0ff5f5ecc9a",
       "source": "tests/browser/contracts/markdown.mjs"
     },
     "tests/browser/contracts/notes.mjs": {
-      "sha256": "a33858c3f4df774fdf45fad6f99d5a995ad0c51d820cc5f72a0e3afe7dc47930",
+      "sha256": "89fed63c1f26a96c8be17aecb1639e1cf9566154d8ceb94867d506a8b26ef1ff",
       "source": "tests/browser/contracts/notes.mjs"
     },
     "tests/browser/contracts/outline.mjs": {
@@ -1676,7 +1679,7 @@
       "source": "tests/server/web-imports-check.mjs"
     },
     "tests/support/markdown.rs": {
-      "sha256": "13d2d954bc646f19eb2fab6510658de0eb04cbc45edc01a33634821bfd025296",
+      "sha256": "edd0ebafa015fb86282f1383b03c06c0948c9f1f52f70cf86ea1166a70e902b5",
       "source": "tests/support/markdown.rs"
     },
     "tests/support/markdown_tables.rs": {
@@ -1784,7 +1787,7 @@
       "source": "web/diagrams.mjs"
     },
     "web/document-prose.css": {
-      "sha256": "1c048c9bc96e4e3c19f6f1824f249aa4f9984086bbfc8e6902aa6272434b7408",
+      "sha256": "3537fe6a632c55757932b2003dbca031b1cfc3effae1c9c18ca3bcc1e93202ff",
       "source": "web/document-prose.css"
     },
     "web/editor.mjs": {
@@ -1812,7 +1815,7 @@
       "source": "web/host-client.mjs"
     },
     "web/icons.mjs": {
-      "sha256": "f8f9acb2c9804204c80fc4b9b36f7625a10bf84a29cf50505374cd69d468db26",
+      "sha256": "b544746634b2bde35158cf63be8e16904fc3445bbb8645ce74cf5bffd09cf45e",
       "source": "web/icons.mjs"
     },
     "web/image-frames.mjs": {
@@ -1844,11 +1847,11 @@
       "source": "web/note-passage.mjs"
     },
     "web/notes.css": {
-      "sha256": "b8c735775416a8137abc26a841d32c9d4f552aca16a59300a7d1ae09e76196f6",
+      "sha256": "cd8ff74738452563dfc81bab5800c3148182fe134e69e22c2c587ceafcdcef18",
       "source": "web/notes.css"
     },
     "web/notes.mjs": {
-      "sha256": "59f551d9c851c13c99fc4948aa52ee860146fc64b1de332df7ee3919eb50f60f",
+      "sha256": "8e0cf7e65521d5d6d2b1892156fc9ed7ef290c199f8a083d9f1641c8488da434",
       "source": "web/notes.mjs"
     },
     "web/outline.mjs": {
@@ -1876,7 +1879,7 @@
       "source": "web/presentation.mjs"
     },
     "web/projection-html.mjs": {
-      "sha256": "f85c95dad8a57cd65e074f8e208421a4eef268c2941dbf93ada02bad53532176",
+      "sha256": "e64c60c86ddeecc0ec195e9fadb9156505e92396655e8f1658d6d53fd51b2235",
       "source": "web/projection-html.mjs"
     },
     "web/projection-view.css": {
@@ -1884,7 +1887,7 @@
       "source": "web/projection-view.css"
     },
     "web/projection-view.mjs": {
-      "sha256": "971dfe122d84ea45a97f62d206f97d2e0e9bf1f052d998b4a5069749b06f6682",
+      "sha256": "983229eee685f6d002fa396682275508d6a672d909777b87c6c32f71987a683a",
       "source": "web/projection-view.mjs"
     },
     "web/public-reader.mjs": {
@@ -1912,11 +1915,11 @@
       "source": "web/reader-ui.mjs"
     },
     "web/reader.mjs": {
-      "sha256": "6cd7e4b3854a0650b30d8e61cba728b681bda310f70d5ca139c497ffee31d34b",
+      "sha256": "83a5216d5753358bee910da2e91cc33974218d77c810192b15a176de10cc9026",
       "source": "web/reader.mjs"
     },
     "web/references.mjs": {
-      "sha256": "6ff76fa1609f876390d028ddf80e535d087e07d88bd8dc2528039059c476ddfc",
+      "sha256": "4e67a7aeaf3b2103b654b8bde366ec9bdbf3a91c0a4be9d71f5721d9984e1838",
       "source": "web/references.mjs"
     },
     "web/search-controller.mjs": {
@@ -1980,7 +1983,7 @@
       "source": "web/table-view.css"
     },
     "web/table-view.mjs": {
-      "sha256": "c121e96a380855df477d2685d4d5bd6840e60180b925b849ff07f6fed9268c6f",
+      "sha256": "d50cc7e66af3d32185805d562f1d7b3605f3cca530d3f801e28ead6f47689b19",
       "source": "web/table-view.mjs"
     },
     "web/tables.mjs": {
@@ -2053,6 +2056,6 @@
     "python": "3.14.4",
     "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)"
   },
-  "treeSha256": "543fd4feda3fac692e214097eae30dd48e5e5cd5f455c52b242b1d8d0472a24c",
+  "treeSha256": "606bce467f9d1162d65e8b48403ee55238ecd86488c561f8ebdefcbbf92b2fb8",
   "version": 1
 }

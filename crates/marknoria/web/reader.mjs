@@ -8,12 +8,13 @@ import { readerPresentation } from './presentation.mjs'
 import { readerUiLabels } from './reader-ui.mjs'
 import { publicReader } from './public-reader.mjs'
 import { Virtualizer, observeElementRect, observeElementOffset, elementScroll, defaultRangeExtractor } from './vendor/virtual-core.mjs'
-import { projectionHtml } from './projection-html.mjs'
+import { projectionHtml, renderMath } from './projection-html.mjs'
 import { diagramController, diagramMetrics } from './diagrams.mjs'
 import { assetController } from './assets.mjs'
 import { imageFrameResponse } from './image-frames.mjs'
 import { notesController } from './notes.mjs'
 import { mountReferences } from './references.mjs'
+import { copyText } from './clipboard.mjs'
 import { jqController } from './jq-query.mjs'
 import { tableController } from './tables.mjs'
 import { fileController } from './files.mjs'
@@ -486,6 +487,7 @@ function reconcile() {
       mount.node.classList.remove('placeholder')
       diagrams.mount(mount.node)
       assets?.mount(mount.node)
+      renderMath(mount.node, () => { measurePage(mount.node); schedule() })
       measurePage(mount.node)
       if (metrics.firstContentMs == null && !['image','pdf'].includes(index.format)) metrics.firstContentMs = performance.now() - started
       report()
@@ -659,6 +661,7 @@ function setup() {
   syncNotesOwner()
   documentReferences = index.format === 'markdown' ? mountReferences(space, {
     owner: { documentId, revision: index.revision }, viewport, translate,
+    copyLink: copyText,
     provider: {
       info: ({id,signal}) => api(`/api/reference?id=${id}&revision=${encodeURIComponent(index.revision)}`,signal),
       imageInfo: ({id,signal}) => api(`/api/reference-image?id=${id}&revision=${encodeURIComponent(index.revision)}`,signal),

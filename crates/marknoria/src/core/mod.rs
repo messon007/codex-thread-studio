@@ -177,6 +177,13 @@ fn plantuml_marker(line: &str, prefix: &str) -> Option<String> {
     .then(|| marker.to_owned())
 }
 
+fn markdown_options(web: bool) -> Options {
+    let mut options =
+        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    options.set(Options::ENABLE_MATH, web);
+    options
+}
+
 fn bare_plantuml(source: &str, options: Options) -> (Cow<'_, str>, Vec<Range<usize>>) {
     if !source.contains("@start") {
         return (Cow::Borrowed(source), Vec::new());
@@ -187,6 +194,7 @@ fn bare_plantuml(source: &str, options: Options) -> (Cow<'_, str>, Vec<Range<usi
             matches!(
                 event,
                 Event::Start(Tag::CodeBlock(_)) | Event::Code(_) | Event::Html(_)
+                    | Event::InlineMath(_) | Event::DisplayMath(_)
             )
             .then_some(span)
         })
@@ -668,17 +676,18 @@ fn build_index_inner(path: &Path, directory: &Path, profile: ProjectionProfile) 
         web_references: profile == ProjectionProfile::Web,
         table_data_bytes: 0,
     };
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let options = markdown_options(writer.web_references);
     // UTF-8 BOM is a transport marker, not Markdown text. Parser offsets are
     // shifted back into the untouched snapshot so all source anchors stay exact.
     let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
-    let (parse_source, bare) = bare_plantuml(&source[bom..], options);
+    let (math_source, inline_math) = markdown::tex_delimiters(&source[bom..], options);
+    let (parse_source, bare) = bare_plantuml(&math_source, options);
     let bare: Vec<_> = bare.into_iter().map(|span| span.start + bom..span.end + bom).collect();
     let mut references = if profile == ProjectionProfile::Web { Some(references::Collector::new(directory)?) } else { None };
     let mut events = Parser::new_ext(&parse_source, options)
         .into_offset_iter()
         .map(|(event, span)| {
+            let event = markdown::restore_inline_math(event, span.start, &inline_math);
             let span = span.start + bom..span.end + bom;
             match &mut references { Some(references) => references.capture(event,span), None => Ok((event,span)) }
         })
@@ -780,7 +789,7 @@ fn build_index_inner(path: &Path, directory: &Path, profile: ProjectionProfile) 
         }
         if let Some(index) = active_heading {
             match &event {
-                Event::Text(text) | Event::Code(text) => {
+                Event::Text(text) | Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                     let remaining = 512usize.saturating_sub(toc[index].label.chars().count());
                     toc[index].label.extend(text.chars().take(remaining));
                 }
@@ -798,7 +807,7 @@ fn build_index_inner(path: &Path, directory: &Path, profile: ProjectionProfile) 
         pending_weight = pending_weight.saturating_add(references::event_weight(&event));
         if matches!(event, Event::Start(Tag::CodeBlock(_))) { in_code = true; }
         if matches!(event, Event::End(TagEnd::CodeBlock)) { in_code = false; }
-        if writer.web_references && !in_code && matches!(event, Event::Text(_) | Event::Code(_)) {
+        if writer.web_references && !in_code && matches!(event, Event::Text(_) | Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_)) {
             pending_weight = pending_weight.saturating_add(160);
             writer.text_spans.insert(pending.len(), span.clone());
         }
@@ -1128,8 +1137,7 @@ pub fn audit_tables(directory: &Path, index: &Index) -> io::Result<TableAudit> {
     }
     if index.format!=document_format::DocumentFormat::Markdown && index.format.delimiter().is_none(){return documents::audit(directory,index);}
     let source = fs::read_to_string(directory.join("source.md"))?;
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let options = markdown_options(index.web_markdown);
     let mut depth = 0usize;
     let mut table = Vec::new();
     let mut expected = Vec::new();
@@ -1210,11 +1218,12 @@ pub fn audit_tables(directory: &Path, index: &Index) -> io::Result<TableAudit> {
         expected.push((digest.finalize(), header));
     } else {
         let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
-        let (parse_source, _) = bare_plantuml(&source[bom..], options);
+        let (math_source, inline_math) = markdown::tex_delimiters(&source[bom..], options);
+        let (parse_source, _) = bare_plantuml(&math_source, options);
         let web_references=index.web_markdown || !index.references.is_empty() || !index.anchors.is_empty();
         let mut references = web_references.then(|| references::Auditor::new(directory,index));
         for (event, span) in Parser::new_ext(&parse_source, options).into_offset_iter()
-            .map(|(event, span)| (event, span.start + bom..span.end + bom)) {
+            .map(|(event, span)| (markdown::restore_inline_math(event, span.start, &inline_math), span.start + bom..span.end + bom)) {
             let event = match &mut references { Some(references) => references.event(event,&span)?, None => event };
             if depth == 0 && matches!(event, Event::Start(Tag::Table(_))) {
                 active = true;

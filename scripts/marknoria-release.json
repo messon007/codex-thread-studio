@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "revision": "18d122e5ea37cfc754b2d79b58d91334176c87e3",
-  "treeSha256": "543fd4feda3fac692e214097eae30dd48e5e5cd5f455c52b242b1d8d0472a24c",
+  "revision": "7302d1467fa5331826cbcf587c491af262a8e07b",
+  "treeSha256": "606bce467f9d1162d65e8b48403ee55238ecd86488c561f8ebdefcbbf92b2fb8",
   "apiVersion": 1,
   "bridgeVersion": 1,
-  "archiveSha256": "944178511e2f950681c274079355ecdbad765dee14e37f6c54b1b02da70f0f6c"
+  "archiveSha256": "ad60d543ae9ec43c999710e590f581d040efdf8b3113ab7f1c76ef94c6d55e7e"
 }

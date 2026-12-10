@@ -236,8 +236,9 @@ Raw table structure remains literal inside a parser-owned Markdown table cell.
 The default indexed/native Markdown projection retains its existing inert image
 fallback and does not collect these Web references.
 
-Opening a single file grants no sibling access. An embedding host must explicitly
-authorize each read-only resource directory before starting its service:
+An embedding host must explicitly authorize each read-only resource directory
+before starting its service. Opening an embedded document grants access to that
+file alone:
 
 ```rust,ignore
 let options = marknoria::web::ServiceOptions::default()
@@ -256,6 +257,10 @@ HTTP images are not fetched. Inline PNG,
 JPEG, GIF, WebP and SVG images need no folder grant; SVG is decoded to inert PNG
 by the existing supervised image worker, with external SVG resources disabled.
 Standalone browser/server mode uses its existing authorized server root.
+The WebView desktop app additionally allows document-relative images within the
+parent directory of a document opened through its native chooser or passed on
+its command line. This extra grant belongs to the open document, including each
+Compare pane, and applies only to image references.
 Root-relative `/image.png` resolves under the document's authorized root, and
 local backslashes normalize to path separators, matching the frozen Studio
 resource adapter. An explicit `file:` URL retains filesystem-absolute semantics;
@@ -310,6 +315,10 @@ const references = mountReferences(projectionContainer, {
 // Mount only sanitized Rust projections. Dispose before replacing the owner.
 references.dispose()
 ```
+
+Hosts can also provide `copyLink(target)` to enable **Copy link address** on
+reference links. The clipboard adapter receives the stored target, including a
+relative path or fragment, without requesting link navigation.
 
 Images reuse `mountImageView` in compact mode. Focus/hover shows the common zoom
 and animation controls within the reading viewport. Offscreen/unmounted images

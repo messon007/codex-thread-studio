@@ -1,6 +1,6 @@
 //! Studio's direct-edit policy; fixed SDK bytes remain immutable.
 use sha2::{Digest, Sha256};
-pub const REVISION: &str = "18d122e5ea37cfc754b2d79b58d91334176c87e3";
+pub const REVISION: &str = "7302d1467fa5331826cbcf587c491af262a8e07b";
 pub const SOURCE_SHA256: &str = "a58d7527296da985c9ed589f3c7a7338b9d0728e690183655e4e7a8c8a2ff546";
 pub const DERIVED_SHA256: &str = "662d3c703bbcd80a114efb72a745ac9c61a91ad7c3a57cf4133f14364fe52733";
 fn hash(bytes: &[u8]) -> String {

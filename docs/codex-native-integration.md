@@ -13,6 +13,19 @@ Implemented protocol surface:
 
 The implementation intentionally uses the stable stdio JSONL transport rather than App Server's experimental WebSocket listener. See [Architecture](architecture.md) and [Product specification](product.md) for boundaries and acceptance criteria.
 
+## Fast mode
+
+The Composer badge, `/status` and `/fast` use the effective service tier for the
+session. Codex returns `serviceTier` alongside `thread` on start, fork and resume.
+Studio also listens for `thread/settings/updated`. Both `priority` and `fast`
+identify Fast mode. A null tier clears the previous value. Catalog and history
+responses that omit the tier leave the last observation intact.
+
+Only an explicit Studio selection is saved as a session override and sent on
+future turns. It takes precedence over the observed tier. Studio does not
+rewrite the CLI profile. The badge describes the selected tier for the next
+turn, not the processing speed of an individual request.
+
 ## Blocked deletion
 
 Studio sends a single delete request for the confirmed session. If Codex reports a

@@ -534,6 +534,21 @@ impl CodexAppServer {
         let _ = self.events.send(payload.clone());
         if lifecycle {
             let _ = self.lifecycle_events.send(payload);
+        } else if value["method"] == "thread/settings/updated" {
+            // Keep inactive sessions current without broadcasting full settings.
+            let params = &value["params"];
+            if let (Some(id), Some(tier)) = (
+                params["threadId"].as_str(),
+                params["threadSettings"].get("serviceTier"),
+            ) {
+                if tier.is_null() || tier.is_string() {
+                    let event = json!({
+                        "method": "thread/settings/updated",
+                        "params": { "threadId": id, "threadSettings": { "serviceTier": tier } }
+                    });
+                    let _ = self.lifecycle_events.send(event.to_string());
+                }
+            }
         }
     }
 
@@ -934,6 +949,31 @@ esac
                 &json!({ "method": method, "params": {} })
             ));
         }
+    }
+
+    #[test]
+    fn shares_only_service_tier_updates_with_inactive_backends() {
+        let server = CodexAppServer::new(
+            "codex".to_string(),
+            BackendRuntime::new(std::ffi::OsString::new(), Default::default()),
+        );
+        let mut events = server.subscribe_lifecycle();
+        for tier in [json!("priority"), Value::Null] {
+            server.emit(json!({
+                "method": "thread/settings/updated",
+                "params": { "threadId": "one", "threadSettings": { "serviceTier": tier, "cwd": "/private" } }
+            }));
+            let actual: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+            assert_eq!(
+                actual["params"],
+                json!({"threadId": "one", "threadSettings": {"serviceTier": tier}})
+            );
+        }
+        server.emit(json!({
+            "method": "thread/settings/updated",
+            "params": { "threadId": "one", "threadSettings": {} }
+        }));
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

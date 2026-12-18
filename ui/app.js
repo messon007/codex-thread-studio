@@ -25,7 +25,7 @@ import {
 } from './codex-native.mjs'
 import { createOpenCodeLoopGuard, mergeOpenCodeThreadTail, normalizeOpenCodeStatus, replayOpenCodeEventsAfterHistory } from './opencode-native.mjs'
 import { resolveModelDisplay } from './model-display.mjs'
-import { modelSupportsFast, resolveFastMode } from './service-tier.mjs'
+import { isFastTier, modelSupportsFast, resolveFastMode, SessionServiceTiers } from './service-tier.mjs'
 import { createTranscriptDom } from './transcript-dom.mjs'
 import {
   catalogListParams,
@@ -419,6 +419,7 @@ let environmentDialogProfile = null
 const environmentSecretRemovals = new Set()
 const appliedEnvironmentProfiles = new Set()
 const environmentApplyRequests = new Map()
+const sessionServiceTiers = new SessionServiceTiers()
 const environmentApplication = createEnvironmentApplication({
   applied: appliedEnvironmentProfiles,
   requests: environmentApplyRequests,
@@ -429,6 +430,7 @@ const environmentApplication = createEnvironmentApplication({
     })
     const result = await response.json().catch(() => null)
     if (!response.ok) throw new Error(result?.error?.message || `HTTP ${response.status}`)
+    sessionServiceTiers.observeResponse(params.backend, result)
     return result
   },
   compatibilityError: isHistoryPaginationCompatibilityError,
@@ -2069,11 +2071,25 @@ function claimCodexLifecycleNotification(backend, message) {
 }
 
 function handleCodexLifecycleNotification(backend, message) {
+  if (message.method === 'thread/settings/updated') {
+    // The selected backend has its own ordered stream of responses and updates.
+    if (backend !== state.backend || !state.ready) updateSessionTier(backend, message.params)
+    return
+  }
   return backgroundSessions.handleCodexLifecycleNotification(backend, message)
 }
 
-function handleAppServerMessage(...args) {
-  return activeCodexConnection.handleAppServerMessage(...args)
+function updateSessionTier(backend, params) {
+  const key = sessionServiceTiers.observe(backend, params?.threadId, params?.threadSettings?.serviceTier)
+  if (key && key === composerModelContext().key) renderComposerState()
+}
+
+function handleAppServerMessage(message) {
+  if (message.method === 'thread/settings/updated') {
+    updateSessionTier(state.backend, message.params)
+    return
+  }
+  return activeCodexConnection.handleAppServerMessage(message)
 }
 
 async function resynchronizeSelectedThreadAfterLag(...args) {
@@ -2249,13 +2265,23 @@ function rpc(method, params = {}, timeoutMs = 30_000, supervised = false) {
   if (state.backend === 'opencode') return openCodeRpc(method, params, timeoutMs)
   if (!state.ready || state.socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error(t('{backend} App Server is not ready', { backend: currentBackend().name })))
   const id = ++state.requestId
-  return pendingRpcRequests.request(id, method, () => sendRaw({ id, method, params }), timeoutMs, t('{method} request timed out', { method }))
+  const request = pendingRpcRequests.request(id, method, () => sendRaw({ id, method, params }), timeoutMs, t('{method} request timed out', { method }))
+  return observeThreadResponse(state.backend, method, request)
+}
+
+function observeThreadResponse(backend, method, request) {
+  if (!['thread/start', 'thread/fork', 'thread/resume'].includes(method)) return request
+  return request.then(result => {
+    const key = sessionServiceTiers.observeResponse(backend, result)
+    if (key && key === composerModelContext().key) renderComposerState()
+    return result
+  })
 }
 
 async function dispatchBackendRpc(backend, method, params = {}, timeoutMs = 30_000, supervised = false) {
   if (!supervised && params.threadId) turnSupervision.humanAction({ backend, id: params.threadId }, method, params)
   if (backend === state.backend && state.ready) return rpc(method, params, timeoutMs, true)
-  if (isCodexBackend(backend)) return codexBackgroundRpc(backend, method, params, timeoutMs)
+  if (isCodexBackend(backend)) return observeThreadResponse(backend, method, codexBackgroundRpc(backend, method, params, timeoutMs))
   if (backend === 'opencode') {
     await ensureOpenCodeAvailable()
     return openCodeRpc(method, params, timeoutMs, { allowInactive: true })
@@ -2594,6 +2620,7 @@ function scheduleStartedThreadCatalogConfirmation(backend, threadId, delay = 800
 }
 
 function clearStartedThreadsForBackend(backend, reason) {
+  sessionServiceTiers.clearBackend(backend)
   startedSessionCatalog.clearBackend(backend, reason)
 }
 
@@ -5942,7 +5969,7 @@ async function openModelCommand() {
       else delete options.effort
     }
     const selectedModel = models.find((model) => String(model.model || model.id || '') === options.model)
-    if (options.serviceTier === 'fast' && !modelSupportsFast(selectedModel)) options.serviceTier = 'default'
+    if (isFastTier(options.serviceTier) && !modelSupportsFast(selectedModel)) options.serviceTier = 'default'
     persistSessionTurnOptions(key).catch(showError)
     $('#command-dialog').close()
     renderComposerState()
@@ -5957,14 +5984,8 @@ async function toggleFastMode() {
   if (!isCodexBackend(context.ref.backend)) {
     throw new Error(t('Fast mode is available only for Codex App Server sessions.'))
   }
-  const models = await loadBackendModels({ refresh: true, backend: context.ref.backend })
-  const mode = resolveFastMode({
-    models,
-    overrideModel: context.options.model,
-    sessionModel: context.thread?.model,
-    overrideServiceTier: context.options.serviceTier,
-    sessionServiceTier: context.thread?.serviceTier,
-  })
+  await loadBackendModels({ refresh: true, backend: context.ref.backend })
+  const mode = sessionFastMode(context)
   if (!mode.supported) {
     throw new Error(t('Fast mode is not available for {model}.', { model: mode.model || context.descriptor.name }))
   }
@@ -6016,16 +6037,20 @@ function openPermissionsCommand() {
   }
 }
 
-function openStatusCommand() {
-  const thread = selectedThread()
-  const options = currentTurnOptions()
-  const fastMode = resolveFastMode({
-    models: state.backendModels[state.backend] || [],
+function sessionFastMode({ ref, key, thread, options }) {
+  return resolveFastMode({
+    models: state.backendModels[ref.backend] || [],
     overrideModel: options.model,
     sessionModel: thread?.model,
     overrideServiceTier: options.serviceTier,
-    sessionServiceTier: thread?.serviceTier,
+    sessionServiceTier: sessionServiceTiers.get(key) ?? thread?.serviceTier,
   })
+}
+
+function openStatusCommand() {
+  const thread = selectedThread()
+  const options = currentTurnOptions()
+  const fastMode = sessionFastMode({ ref: { backend: state.backend }, key: selectedStateKey(), thread, options })
   const rows = [
     ['Thread', thread?.name || thread?.id || '—'],
     ['Status', statusLabel(state.model.status)],
@@ -6234,13 +6259,7 @@ function renderComposerState() {
     models: state.backendModels[context.ref.backend] || [],
     fallback: `${descriptor.name} default`,
   })
-  const fastMode = resolveFastMode({
-    models: state.backendModels[context.ref.backend] || [],
-    overrideModel: options.model,
-    sessionModel: context.thread?.model,
-    overrideServiceTier: options.serviceTier,
-    sessionServiceTier: context.thread?.serviceTier,
-  })
+  const fastMode = sessionFastMode(context)
   $('#composer-model-backend').textContent = descriptor.tag
   $('#composer-model-name').textContent = display.label
   $('#composer-model-fast').classList.toggle('hidden', !fastMode.enabled)
@@ -6708,6 +6727,7 @@ function persistMessageQueue(key) {
 }
 
 function deletePersistedSessionState(key) {
+  sessionServiceTiers.delete(key)
   return sessionPersistence.remove(key)
 }
 

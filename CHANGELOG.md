@@ -6,6 +6,8 @@ All notable changes to Codex Thread Studio are recorded here. The project follow
 
 ### Added
 
+- Render fenced `svg` blocks as diagrams in Markdown Preview, with Fit and zoom controls. Source retains the original SVG.
+
 - Update the shared Web reader with offline LaTeX formula rendering, right-click link-address copying, and Linux Brave discovery for diagrams.
 
 - Add four-entry Back navigation for linked documents, retaining each visit’s reading position and original workspace entry (#82).

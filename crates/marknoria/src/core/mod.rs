@@ -684,11 +684,15 @@ fn build_index_inner(path: &Path, directory: &Path, profile: ProjectionProfile) 
     let (parse_source, bare) = bare_plantuml(&math_source, options);
     let bare: Vec<_> = bare.into_iter().map(|span| span.start + bom..span.end + bom).collect();
     let mut references = if profile == ProjectionProfile::Web { Some(references::Collector::new(directory)?) } else { None };
-    let mut events = Parser::new_ext(&parse_source, options)
+    let events = Parser::new_ext(&parse_source, options)
         .into_offset_iter()
         .map(|(event, span)| {
             let event = markdown::restore_inline_math(event, span.start, &inline_math);
-            let span = span.start + bom..span.end + bom;
+            (event, span.start + bom..span.end + bom)
+        });
+    let mut events = references::svg_fences(events, |_| profile == ProjectionProfile::Web)
+        .map(|item| {
+            let (event, span) = item?;
             match &mut references { Some(references) => references.capture(event,span), None => Ok((event,span)) }
         })
         .peekable();
@@ -1222,8 +1226,10 @@ pub fn audit_tables(directory: &Path, index: &Index) -> io::Result<TableAudit> {
         let (parse_source, _) = bare_plantuml(&math_source, options);
         let web_references=index.web_markdown || !index.references.is_empty() || !index.anchors.is_empty();
         let mut references = web_references.then(|| references::Auditor::new(directory,index));
-        for (event, span) in Parser::new_ext(&parse_source, options).into_offset_iter()
-            .map(|(event, span)| (markdown::restore_inline_math(event, span.start, &inline_math), span.start + bom..span.end + bom)) {
+        let events = Parser::new_ext(&parse_source, options).into_offset_iter()
+            .map(|(event, span)| (markdown::restore_inline_math(event, span.start, &inline_math), span.start + bom..span.end + bom));
+        for item in references::audited_svg_fences(events, index) {
+            let (event, span) = item?;
             let event = match &mut references { Some(references) => references.event(event,&span)?, None => event };
             if depth == 0 && matches!(event, Event::Start(Tag::Table(_))) {
                 active = true;

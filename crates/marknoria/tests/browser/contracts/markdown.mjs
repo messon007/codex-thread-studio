@@ -60,5 +60,26 @@ export async function run() {
   check(root.querySelector('p code') && [...root.querySelectorAll('p code')].some(node => node.textContent === '$x$'),
     'Inline code was rendered as math')
   check(!root.querySelector('.math-inline a,.math-display a'), 'Untrusted TeX gained link authority')
-  return { assertions, gfm: true, bomCrLfUnicode: true, sourceAnchors: true, safeHtml: true, codeLiterals: true, latex: true, navigationToUsefulMs: performance.now() }
+  let svg
+  while (!(svg = root.querySelector('.markdown-reference-image[data-reference-state="ready"] img[alt="SVG diagram"]'))) {
+    if (performance.now() > deadline) throw Error('Fenced SVG image did not become ready')
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  check(svg.naturalWidth === 24 && svg.naturalHeight === 16 && svg.src.startsWith('blob:'),
+    'Fenced SVG did not render through the image snapshot path')
+  const figure = svg.closest('figure')
+  const controls = figure.querySelector('.asset-controls')
+  const [fit, , zoomIn] = controls.querySelectorAll('button')
+  figure.scrollIntoView({ block: 'start' })
+  fit.focus({ preventScroll: true })
+  const toolbar = controls.getBoundingClientRect(), artwork = svg.getBoundingClientRect()
+  check(getComputedStyle(controls).visibility === 'visible' && toolbar.height > 0 && toolbar.bottom <= artwork.top &&
+    zoomIn.getBoundingClientRect().bottom < artwork.top && Math.abs(toolbar.left - artwork.left) < 1 &&
+    artwork.width === svg.naturalWidth,
+    'Fenced SVG toolbar overlapped or resized the artwork')
+  zoomIn.click()
+  check(svg.getBoundingClientRect().width > artwork.width, 'Fenced SVG toolbar could not zoom the diagram')
+  fit.click()
+  check(svg.getBoundingClientRect().width === artwork.width, 'Fenced SVG Fit did not restore the diagram size')
+  return { assertions, gfm: true, bomCrLfUnicode: true, sourceAnchors: true, safeHtml: true, codeLiterals: true, latex: true, fencedSvg: true, navigationToUsefulMs: performance.now() }
 }

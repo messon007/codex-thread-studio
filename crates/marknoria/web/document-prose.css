@@ -87,6 +87,12 @@
 /* Markdown image slots retain their box while a supervised snapshot loads. */
 .markdown-reference-image { display:inline-block; position:relative; max-width:100%; min-height:1.5em; vertical-align:middle; }
 .markdown-reference-image[data-reference-state=error] { border-bottom:1px dotted var(--reader-muted,#536873); }
+.markdown-reference-svg { display:block; }
+.markdown-reference-svg > .markdown-reference-alt {
+  display:block;
+  width:min(100%, var(--reference-asset-width, 100%));
+  aspect-ratio:var(--reference-asset-ratio, auto);
+}
 
 
 span.math-display {

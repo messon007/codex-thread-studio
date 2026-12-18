@@ -12,3 +12,16 @@
 [data-marknoria-image][data-controls-compact] figcaption { display:none; }
 [data-marknoria-image][data-controls-compact] .asset-controls { position:absolute; z-index:8; width:max-content; visibility:hidden; padding:4px; background:var(--reader-panel,#fff); border:1px solid var(--reader-border,#d1dde2); border-radius:7px; }
 [data-marknoria-image][data-controls-compact]:hover .asset-controls, [data-marknoria-image][data-controls-compact]:focus-within .asset-controls { visibility:visible; }
+
+.markdown-reference-svg > [data-marknoria-image] {
+  margin:0;
+  border:0;
+  padding:0;
+}
+.markdown-reference-svg .document-image { min-height:0; overflow-x:auto; }
+.markdown-reference-svg .document-image:empty {
+  width:min(100%, var(--reference-asset-width, 100%));
+  aspect-ratio:var(--reference-asset-ratio, auto);
+}
+.markdown-reference-svg .document-image img { margin-inline:0; }
+.markdown-reference-svg figcaption { display:none; }

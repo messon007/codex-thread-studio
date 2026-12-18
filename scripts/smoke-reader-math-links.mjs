@@ -37,6 +37,12 @@ Untrusted command: $\href{https://example.invalid/unsafe}{blocked}$.
 
 ![Relative image](pixel.png)
 
+~~~svg
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80">
+  <rect width="240" height="80" fill="#0c7669"/>
+</svg>
+~~~
+
 ## Destination
 
 END_SENTINEL
@@ -90,7 +96,20 @@ try {
   assert.equal(await frame.locator('p code').innerText(), '$x$')
   assert.equal(await frame.locator('.math-inline a, .math-display a').count(), 0)
   assert.match(await frame.locator('.math-display').allTextContents().then(text => text.join(' ')), /同步/)
-  await frame.locator('[data-image-reference] [data-asset-state="ready"] img').waitFor()
+  await frame.locator('[data-image-reference]:not(.markdown-reference-svg) [data-asset-state="ready"] img').waitFor()
+  const diagram = frame.locator('.markdown-reference-svg')
+  await diagram.scrollIntoViewIfNeeded()
+  const picture = diagram.locator('img[alt="SVG diagram"]')
+  await picture.waitFor()
+  const size = await picture.evaluate(img => [img.naturalWidth, img.naturalHeight, img.src.startsWith('blob:')])
+  assert.deepEqual(size, [240, 80, true])
+  const controls = diagram.locator('.asset-controls')
+  const toolbar = await controls.boundingBox(), artwork = await picture.boundingBox()
+  assert.ok(toolbar.height > 0 && toolbar.y + toolbar.height <= artwork.y + 1)
+  await controls.locator('button').nth(2).click()
+  assert.ok((await picture.boundingBox()).width > artwork.width)
+  await controls.locator('button').first().click()
+  assert.equal((await picture.boundingBox()).width, artwork.width)
   assert.equal((await command('sourceWindow', { line: 1 })).result.text, source)
   const layouts = []
   for (const [theme, width] of [['light', 1500], ['dark', 1500], ['light', 1100]]) {
@@ -163,6 +182,17 @@ try {
       const client = createReaderClient(frame); await client.ready();
       const child = frame.contentDocument;
       await wait(() => child.querySelectorAll('[data-math-state="ready"] math').length === 6);
+      const diagram = child.querySelector('.markdown-reference-svg');
+      diagram.scrollIntoView({block:'center'});
+      await wait(() => diagram.querySelector('img')?.naturalWidth === 240);
+      const svg = diagram.querySelector('img'), controls = diagram.querySelector('.asset-controls');
+      const size = svg.getBoundingClientRect(), toolbar = controls.getBoundingClientRect();
+      if (!svg.src.startsWith('blob:') || toolbar.height <= 0 || toolbar.bottom > size.top + 1) throw Error('WebKit SVG layout');
+      const [fit, , zoomIn] = controls.querySelectorAll('button');
+      zoomIn.click();
+      if (svg.getBoundingClientRect().width <= size.width) throw Error('WebKit SVG zoom');
+      fit.click();
+      if (svg.getBoundingClientRect().width !== size.width) throw Error('WebKit SVG Fit');
       const table = child.querySelector('[data-marknoria-table-view]') || child.querySelector('table');
       const after = [...child.querySelectorAll('p')].find(n => n.textContent.includes('AFTER_TABLE'));
       if (after.getBoundingClientRect().top < table.getBoundingClientRect().bottom - 1) throw Error('WebKit table overlap');
@@ -178,7 +208,7 @@ try {
       if (!popup.hidden) throw Error('WebKit menu dismissal failed');
       if ((await client.request('sourceWindow',{line:1})).result.text !== ${JSON.stringify(source)}) throw Error('WebKit source mismatch');
       client.disconnect();
-      return {ok:true,math:6,tableGeometry:true,sourceUnchanged:true,contextMenu:true,hostPresentation:true,pointerInput:'DOM-dispatched'};
+      return {ok:true,math:6,fencedSvg:true,tableGeometry:true,sourceUnchanged:true,contextMenu:true,hostPresentation:true,pointerInput:'DOM-dispatched'};
     }`)
     const native = await promisify(execFile)('/usr/bin/python3',
       [join(root, 'crates/marknoria/tests/browser/contract-webkit.py'), url, '1500', '1100', '--run-script', runScript],
@@ -186,7 +216,7 @@ try {
     webkit = JSON.parse(native.stdout)
     assert.equal(webkit.ok, true)
   }
-  const report = { ok: true, directory, math: 6, offlineAssets: true, safeTeXFallback: true,
+  const report = { ok: true, directory, math: 6, fencedSvg: true, offlineAssets: true, safeTeXFallback: true,
     sourceUnchanged: true, relativeImage: true, clipboard: ['external', 'relative', 'heading'],
     copyWithoutNavigation: true, keyboardMenu: true, previewRemount: true, layouts, webkit }
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2) + '\n')

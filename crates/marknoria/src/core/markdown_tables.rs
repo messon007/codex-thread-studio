@@ -410,11 +410,15 @@ pub(super) fn audit(directory: &Path, index: &Index) -> io::Result<TableAudit> {
     let (math_source, inline_math) = markdown::tex_delimiters(&source[bom..], options);
     let (parse_source, _) = bare_plantuml(&math_source, options);
     let mut references = web.then(|| references::Auditor::new(directory, index));
-    let mut events = Parser::new_ext(&parse_source, options)
+    let events = Parser::new_ext(&parse_source, options)
         .into_offset_iter()
         .map(|(event, span)| {
             let event = markdown::restore_inline_math(event, span.start, &inline_math);
-            let span = span.start + bom..span.end + bom;
+            (event, span.start + bom..span.end + bom)
+        });
+    let mut events = references::audited_svg_fences(events, index)
+        .map(|item| {
+            let (event, span) = item?;
             let event = match &mut references {
                 Some(audit) => audit.event(event, &span)?,
                 None => event,

@@ -563,6 +563,7 @@ const chinese = {
   'Routed': '已路由',
   'Request sent to the target session': '请求已发送到目标会话',
   'The target response is complete': '目标响应已完成',
+  'Retry preview': '重试预览',
   'Open session': '打开会话',
   'Open response': '打开响应',
   'Routing failed': '路由失败',

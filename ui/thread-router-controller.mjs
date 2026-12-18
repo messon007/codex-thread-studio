@@ -36,6 +36,7 @@ export function createThreadRouterRuntimeState() {
     historyLoads: new Map(),
     targetModels: new Map(),
     targetLoads: new Map(),
+    targetLoadErrors: new Map(),
   }
 }
 
@@ -287,14 +288,22 @@ export function createThreadRouterController({
     runtime.historyLoads.set(controller, loading)
   }
 
-  function loadVisibleTarget(ref) {
+  function loadVisibleTarget(ref, retry = false) {
     if (!ref || runtime.targetModels.has(ref.key) || state.threadModels?.get(ref.key)?.model || runtime.targetLoads.has(ref.key)) return
-    // Only read targets actually displayed in the Router window, once per session.
+    // A saved dispatch can outlive its target. A preview failure belongs to
+    // the historical turn, and rerendering must not start a retry loop.
+    if (!retry && runtime.targetLoadErrors.has(ref.key)) return
     const loading = ensureSessionModel(ref).then(targetModel => {
+      runtime.targetLoadErrors.delete(ref.key)
       runtime.targetModels.set(ref.key, targetModel)
+    }, error => {
+      runtime.targetLoadErrors.set(ref.key, String(error?.message || error).slice(0, 512))
+    }).finally(() => {
+      runtime.targetLoads.delete(ref.key)
       if (isThread()) renderTranscript()
-    }).catch(error => notify(error.message, 'error'))
+    })
     runtime.targetLoads.set(ref.key, loading)
+    return loading
   }
 
   function sourceContext(node) {
@@ -305,6 +314,17 @@ export function createThreadRouterController({
   }
 
   async function handleAction(node) {
+    const retry = node.closest?.('[data-router-retry-preview]')
+    if (retry) {
+      const source = parseSessionRefKey(retry.dataset.routerRetryPreview)
+      if (!source || !isThread()) return false
+      const loading = loadVisibleTarget(source, true)
+      if (loading) {
+        renderTranscript()
+        await loading
+      }
+      return true
+    }
     const reply = node.closest?.('[data-router-reply]')
     if (reply) { chooseTarget(reply.dataset.routerReply); element('composer-input').focus(); return true }
     const tool = node.closest?.('[data-router-tool]')
@@ -544,16 +564,22 @@ export function createThreadRouterController({
         dispatching: 'Dispatching', running: 'Target running', completed: 'Target completed', failed: 'Dispatch failed', routed: 'Routed',
       }
       const targetLabel = target ? threadTitle(target) : decision.targetSessionKey
-      const footerLabel = status === 'completed' ? t('The target response is complete') : t('Request sent to the target session')
-      const linkLabel = status === 'completed' ? t('Open response') : t('Open session')
-      card = `<article class="router-card ${escapeHtml(status)}"><header><span class="router-card-mark">→</span><div><strong title="${escapeHtml(targetLabel)}">${escapeHtml(targetLabel)}</strong><small>${escapeHtml(decision.reason || '')}</small></div><span class="router-card-status">${t(labels[status] || labels.routed)}</span></header>${dispatchState?.error ? `<p class="router-card-error">${escapeHtml(dispatchState.error)}</p>` : ''}<footer><span>${footerLabel}</span><button type="button" data-router-target="${escapeHtml(targetRef?.id || '')}" data-router-backend="${escapeHtml(targetRef?.backend || '')}" data-router-turn="${escapeHtml(dispatchState?.targetTurnId || '')}">${linkLabel}</button></footer></article>`
-      if (!dispatchState?.error && status !== 'failed') {
-        card = `<div class="router-route-line"><span class="router-route-mark" aria-hidden="true"><svg class="track-icon" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span><button type="button" data-router-target="${escapeHtml(targetRef?.id || '')}" data-router-backend="${escapeHtml(targetRef?.backend || '')}" data-router-turn="${escapeHtml(dispatchState?.targetTurnId || '')}" title="${escapeHtml(targetLabel)} · ${t(linkLabel)}">${escapeHtml(targetLabel)}</button><span class="router-card-status">${t(labels[status] || labels.routed)}</span></div>`
-      }
       const targetModel = targetRef && (state.threadModels?.get(targetRef.key)?.model || runtime.targetModels.get(targetRef.key))
       if (dispatchState?.targetTurnId && !targetModel) loadVisibleTarget(targetRef)
       const targetTurn = targetModel?.turns?.find(item => String(item.id) === dispatchState?.targetTurnId)
       const response = targetTurn ? renderTargetTurn(targetTurn, targetRef) : ''
+      let retry = ''
+      if (dispatchState?.targetTurnId && targetRef && !targetModel && runtime.targetLoadErrors.has(targetRef.key)) {
+        const reason = runtime.targetLoadErrors.get(targetRef.key)
+        const pending = runtime.targetLoads.has(targetRef.key)
+        retry = `<button type="button" data-router-retry-preview="${escapeHtml(targetRef.key)}" title="${escapeHtml(reason)}"${pending ? ' disabled' : ''}>${pending ? t('Loading…') : t('Retry preview')}</button>`
+      }
+      const footerLabel = status === 'completed' ? t('The target response is complete') : t('Request sent to the target session')
+      const linkLabel = status === 'completed' ? t('Open response') : t('Open session')
+      card = `<article class="router-card ${escapeHtml(status)}"><header><span class="router-card-mark">→</span><div><strong title="${escapeHtml(targetLabel)}">${escapeHtml(targetLabel)}</strong><small>${escapeHtml(decision.reason || '')}</small></div><span class="router-card-status">${t(labels[status] || labels.routed)}</span></header>${dispatchState?.error ? `<p class="router-card-error">${escapeHtml(dispatchState.error)}</p>` : ''}<footer><span>${footerLabel}</span>${retry}<button type="button" data-router-target="${escapeHtml(targetRef?.id || '')}" data-router-backend="${escapeHtml(targetRef?.backend || '')}" data-router-turn="${escapeHtml(dispatchState?.targetTurnId || '')}">${linkLabel}</button></footer></article>`
+      if (!dispatchState?.error && status !== 'failed') {
+        card = `<div class="router-route-line"><span class="router-route-mark" aria-hidden="true"><svg class="track-icon" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span><button type="button" data-router-target="${escapeHtml(targetRef?.id || '')}" data-router-backend="${escapeHtml(targetRef?.backend || '')}" data-router-turn="${escapeHtml(dispatchState?.targetTurnId || '')}" title="${escapeHtml(targetLabel)} · ${t(linkLabel)}">${escapeHtml(targetLabel)}</button><span class="router-card-status">${t(labels[status] || labels.routed)}</span>${retry}</div>`
+      }
       const runningActions = targetTurn?.status === 'inProgress' ? '<div class="message-actions router-running-actions">' + renderSourceActions(targetRef) + (view.renderSupervisionAction?.(targetTurn.id, targetRef) || '') + '</div>' : ''
       card += `<div class="router-target-response" data-router-source="${escapeHtml(targetRef?.key || '')}">${response}${runningActions}</div>`
 

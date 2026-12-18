@@ -86,6 +86,70 @@ test('Router runtime factories do not share mutable coordination state', () => {
   assert.equal(second.editor, null)
 })
 
+test('restoring Router previews keeps stale Codex and OpenCode errors local and retries only on request', async () => {
+  const reads = []
+  const notifications = []
+  let recover
+  const { controller, state, calls } = controllerFixture({
+    model: { ensureSessionModel: async ref => {
+      reads.push(ref.key)
+      if (ref.backend === 'opencode') throw new Error('GET /session/ses_old failed: HTTP 404')
+      if (reads.length < 3) throw new Error('thread not loaded: <hidden>"')
+      return new Promise(resolve => { recover = resolve })
+    } },
+    view: { renderTargetTurn: turn => turn.text },
+    notify: (...args) => notifications.push(args),
+  })
+  const runtime = state.routerRuntime
+  for (const [id, key] of [['a', 'codex:worker'], ['b', 'opencode:ses_old'], ['c', 'codex:worker']]) {
+    runtime.dispatches.set('codex:' + id, {
+      status: 'completed', decision: { action: 'dispatch', targetSessionKey: key }, targetTurnId: id,
+    })
+  }
+  const render = id => controller.renderTurn({ id, items: [] }, 0)
+  for (const id of ['a', 'b', 'c']) render(id)
+  await Promise.all(runtime.targetLoads.values())
+  assert.match(render('a'), /thread not loaded: &lt;hidden&gt;&quot;/)
+  assert.match(render('b'), /Retry preview/)
+  assert.match(render('c'), /data-router-retry-preview/)
+  assert.deepEqual(reads, ['codex:worker', 'opencode:ses_old'])
+  const retry = { closest: () => ({ dataset: { routerRetryPreview: 'codex:worker' } }) }
+  const pending = controller.handleAction(retry)
+  await controller.handleAction(retry)
+  assert.match(render('a'), /data-router-retry-preview="codex:worker"[^>]* disabled/)
+  recover({ turns: [{ id: 'a', text: 'Recovered A' }, { id: 'c', text: 'Recovered C' }] })
+  await pending
+  assert.match(render('a'), /Recovered A/)
+  assert.match(render('c'), /Recovered C/)
+  assert.doesNotMatch(render('c'), /data-router-retry-preview/)
+  assert.match(render('b'), /HTTP 404/)
+  assert.deepEqual(reads, ['codex:worker', 'opencode:ses_old', 'codex:worker'])
+  assert.equal(runtime.dispatches.get('codex:b').status, 'completed')
+  assert.deepEqual(notifications, [])
+  assert.deepEqual(calls, [])
+})
+
+test('Router preview failures after leaving the Router do not disturb the next session', async () => {
+  const events = []
+  const { controller, state } = controllerFixture({
+    model: { ensureSessionModel: async () => { throw new Error('thread not loaded') } },
+    view: { renderTranscript: () => events.push('render') },
+    notify: () => events.push('toast'),
+  })
+  state.routerRuntime.dispatches.set('codex:saved', {
+    status: 'failed', error: 'Original turn failed', targetTurnId: 'old',
+    decision: { action: 'dispatch', targetSessionKey: 'codex:worker' },
+  })
+  const render = () => controller.renderTurn({ id: 'saved', items: [] }, 0)
+  render()
+  state.selectedId = 'worker'
+  await Promise.all(state.routerRuntime.targetLoads.values())
+  assert.deepEqual(events, [])
+  state.selectedId = 'router'
+  assert.match(render(), /Original turn failed/)
+  assert.match(render(), /data-router-retry-preview/)
+})
+
 test('Router controller refreshes candidates before starting a structured routing turn', async () => {
   const { activity, calls, controller, state } = controllerFixture()
   await controller.startTurn('Please prepare a design')

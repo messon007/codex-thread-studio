@@ -5280,7 +5280,7 @@ async function handleTranscriptClick(event) {
     } catch (error) { showError(error) }
     return
   }
-  if (event.target.closest?.('[data-router-reply], [data-router-tool]')) {
+  if (event.target.closest?.('[data-router-reply], [data-router-tool], [data-router-retry-preview]')) {
     event.preventDefault()
     await threadRouter.handleAction(event.target)
     return

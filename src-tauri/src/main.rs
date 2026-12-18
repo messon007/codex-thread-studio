@@ -42,6 +42,7 @@ mod ollama;
 mod opencode_server;
 mod reader_assets;
 mod router_history;
+mod session_dependencies;
 mod session_map;
 mod session_state;
 mod speech;
@@ -886,6 +887,10 @@ fn gateway_router(state: GatewayState) -> Router {
         .route("/studio/codex", get(codex_info))
         .route("/studio/backends", get(backend_registry_info))
         .route("/studio/backend/{backend}", get(codex_instance_info))
+        .route(
+            "/studio/session-dependencies/{backend}/{id}",
+            get(session_dependencies::lookup),
+        )
         .route("/studio/opencode", get(opencode_info))
         .route("/studio/browser", get(browser_info))
         .route(

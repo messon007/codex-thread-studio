@@ -23,6 +23,46 @@ export interface ManagementState {
   pausedMessageQueues: Set<string>; messageQueueErrors: Map<string, string>
 }
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+interface DependencySources {
+  local: () => Promise<{ ids: string[]; partial: boolean } | null>
+  attached: (cursor: string | null) => Promise<{
+    data: { id: string; name?: string; attachedToThreadId?: string }[]
+    nextCursor?: string | null
+  }>
+}
+
+// The regular sidebar omits empty forks and attached side chats. A server
+// without the attached filter may silently return its ordinary catalog.
+export async function findDeleteDependencies(threadId: string, sources: DependencySources, signal: AbortSignal) {
+  const attached = async () => {
+    const names = new Map<string, string>()
+    let cursor: string | null = null
+    for (let i = 0; i < 5 && !signal.aborted; i++) {
+      const page = await sources.attached(cursor)
+      for (const thread of page.data) {
+        if (thread.attachedToThreadId === threadId && thread.id && thread.id !== threadId) {
+          names.set(thread.id, thread.name || '')
+        }
+      }
+      if (!page.nextCursor || cursor === page.nextCursor || !names.size) break
+      cursor = page.nextCursor
+    }
+    return names
+  }
+  const [local, chats] = await Promise.all([
+    sources.local().catch(() => null),
+    attached().catch(() => new Map<string, string>()),
+  ])
+  const rows = new Map<string, string>()
+  for (const id of local?.ids || []) rows.set(id, chats.get(id) || '')
+  // Attachment alone does not prove a history reference. Only supplement
+  // incomplete results, with a separate label and no suggested deletion order.
+  const partial = !local || local.partial || !rows.size
+  if (partial) for (const [id, name] of chats) rows.set(id, name)
+  return { rows, partial }
+}
+
 export interface ManagementServices {
   $: (selector: string) => ManagementElement
   t: (text: string, variables?: Record<string, string>) => string
@@ -60,6 +100,7 @@ export interface ManagementServices {
   loadThreads: () => Promise<unknown>
   renderThreadList: () => void; renderWorkspace: () => void; renderTranscript: () => void
   toast: (message: string) => void; showError: (error: unknown) => void
+  showDeleteError: (backend: string, threadId: string, error: unknown) => void
 }
 export function createSessionOperations(state: ManagementState, services: ManagementServices) {
   const { $, t, confirm, rpc, selectedStateKey, selectedThread, currentBackend, backendDescriptor, isCodexBackend, isArchivedPreview, defaultTurnOptions, switchBackend, waitFor, rememberStartedThread, forgetStartedThread, hydrateOpenCodeModelMetadata, cacheThreadModel, sessionDispatch, selectThread, connectionReady, freshThreadModel, reportSessionLifecycle, scheduleStartedThreadCatalogConfirmation, threadForRef, closeNewThreadDialog, closeRenameThreadDialog, persistSessionTurnOptions, persistSessionPin, deletePersistedSessionState, discardComposerSessionState, invalidateThreadModel, sessionManagement, persistPreferences, loadThreads, renderThreadList, renderWorkspace, renderTranscript, toast, showError } = services
@@ -269,12 +310,18 @@ async function archiveSelectedThread() {
 async function deleteSelectedThread() {
   if (!state.selectedId || !confirm(t('Permanently delete this Codex session and its stored history? This cannot be undone.'))) return
   const threadId = state.selectedId
+  const backend = state.backend
   const archived = isArchivedPreview()
   try {
     await rpc('thread/delete', { threadId })
-    forgetStartedThread(state.backend, threadId, 'deleted')
-    invalidateThreadModel(state.backend, threadId)
-    const deletedKey = `${state.backend}:${threadId}`
+  } catch (error) {
+    services.showDeleteError(backend, threadId, error)
+    return
+  }
+  try {
+    forgetStartedThread(backend, threadId, 'deleted')
+    invalidateThreadModel(backend, threadId)
+    const deletedKey = `${backend}:${threadId}`
     state.pinnedSessions.delete(deletedKey)
     delete state.annotationDrafts[deletedKey]
     delete state.annotationAdditional[deletedKey]
@@ -284,12 +331,14 @@ async function deleteSelectedThread() {
     state.pausedMessageQueues.delete(deletedKey)
     state.messageQueueErrors.delete(deletedKey)
     deletePersistedSessionState(deletedKey)
-    discardComposerSessionState(state.backend, threadId)
-    state.selectedId = null
-    if (!archived) state.selectedByBackend[state.backend] = null
-    state.model = createCodexViewModel()
+    discardComposerSessionState(backend, threadId)
+    if (state.backend === backend && state.selectedId === threadId) {
+      state.selectedId = null
+      state.model = createCodexViewModel()
+    }
+    if (!archived && state.selectedByBackend[backend] === threadId) state.selectedByBackend[backend] = null
     if (archived) {
-      sessionManagement.archive.remove(state.backend, threadId)
+      sessionManagement.archive.remove(backend, threadId)
     }
     persistPreferences()
     if (archived) {

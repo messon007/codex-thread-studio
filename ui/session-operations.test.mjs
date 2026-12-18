@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSessionOperations } from './session-operations.mjs'
+import { createSessionOperations, findDeleteDependencies } from './session-operations.mjs'
 import { createCodexViewModel } from './codex-native.mjs'
 
 function fixture() {
@@ -28,6 +28,35 @@ function fixture() {
   services.$('#new-thread-cwd').value = '/project'
   return { state, calls, services, operations: createSessionOperations(state, services) }
 }
+
+test('dependency lookup preserves leaf-first IDs and excludes unrelated attachments and catalog rows', async () => {
+  const result = await findDeleteDependencies('root', {
+    local: async () => ({ ids: ['leaf', 'parent'], partial: false }),
+    attached: async cursor => cursor
+      ? { data: [{ id: 'parent', attachedToThreadId: 'root', name: 'Side chat' }] }
+      : { data: [{ id: 'independent', attachedToThreadId: 'root' }, { id: 'unrelated' }], nextCursor: 'page2' },
+  }, new AbortController().signal)
+  assert.deepEqual([...result.rows], [['leaf', ''], ['parent', 'Side chat']])
+  assert.equal(result.partial, false)
+})
+
+test('when local metadata is unavailable only verified attachments are offered as related sessions', async () => {
+  const result = await findDeleteDependencies('root', {
+    local: async () => { throw new Error('unavailable') },
+    attached: async () => ({ data: [{ id: 'other' }, { id: 'chat', attachedToThreadId: 'root' }] }),
+  }, new AbortController().signal)
+  assert.deepEqual([...result.rows.keys()], ['chat'])
+  assert.equal(result.partial, true)
+})
+
+test('an empty scan after a blocked deletion does not establish a deletion order for side chats', async () => {
+  const result = await findDeleteDependencies('root', {
+    local: async () => ({ ids: [], partial: false }),
+    attached: async () => ({ data: [{ id: 'chat', attachedToThreadId: 'root', name: 'Question' }] }),
+  }, new AbortController().signal)
+  assert.deepEqual([...result.rows], [['chat', 'Question']])
+  assert.equal(result.partial, true)
+})
 
 test('creation activates and prepares before closing, without a redundant resume', async () => {
   const f = fixture()
@@ -81,4 +110,24 @@ test('delete removes per-session state and archived preview avoids a live catalo
   assert.ok(f.calls.includes('archive-remove'))
   assert.equal(f.calls.includes('load'), false)
   assert.equal(f.state.selectedByBackend.codex, 'old')
+})
+
+test('rejected delete reports the original backend and ID without discarding drafts or a new selection', async () => {
+  const f = fixture()
+  const error = new Error('cannot delete thread old: forked history still references it')
+  f.state.annotationDrafts['codex:old'] = ['draft']
+  f.state.messageQueues['codex:old'] = ['queued']
+  f.services.rpc = async (method, params) => {
+    assert.equal(method, 'thread/delete')
+    assert.deepEqual(params, { threadId: 'old' })
+    f.state.backend = 'other'
+    f.state.selectedId = 'new'
+    throw error
+  }
+  f.services.showDeleteError = (...args) => f.calls.push(args)
+  await createSessionOperations(f.state, f.services).deleteSelectedThread()
+  assert.deepEqual(f.calls, [['codex', 'old', error]])
+  assert.equal(f.state.selectedId, 'new')
+  assert.deepEqual(f.state.annotationDrafts['codex:old'], ['draft'])
+  assert.deepEqual(f.state.messageQueues['codex:old'], ['queued'])
 })

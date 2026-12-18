@@ -79,6 +79,12 @@ test('validates backend-tagged lifecycle stream envelopes', () => {
     method: 'studio/codexLifecycle/event',
     params: { backend: 'ept-codex', message },
   }), { type: 'event', backend: 'ept-codex', message })
+  const settings = { method: 'thread/settings/updated', params: { threadId: 'a', threadSettings: { serviceTier: null } } }
+  assert.deepEqual(codexLifecycleStreamMessage({
+    method: 'studio/codexLifecycle/event',
+    params: { backend: 'codex', message: settings },
+  }), { type: 'event', backend: 'codex', message: settings })
+  assert.equal(codexLifecycleEvent(settings), null)
   assert.equal(codexLifecycleStreamMessage({
     method: 'studio/codexLifecycle/event',
     params: { backend: 'ept-codex', message: { method: 'item/agentMessage/delta' } },

@@ -45,9 +45,11 @@ Router is a specialized protocol session rather than an ordinary transcript. Whi
 
 The forwarded request is a normal user message in the target's native history. Opening the link switches to the correct backend and session and scrolls toward that Turn; the target window therefore contains the full request, response, tools, file changes, approvals, and stop reason.
 
-Runtime completion links are best-effort UI state and are not separately persisted. After restart, routing decisions remain reconstructable from controller history and appear as routed cards.
+Studio saves the dispatch status and the target session and turn IDs in its local Router history. After restart it uses those links to read response previews for visible turns. Older turns without a saved link can still show the routing decision from controller history.
 
 ## Failure behavior
+
+Restoring a historical response is a read-only preview. If the target cannot be read, keep the saved dispatch status and show **Retry preview** beside the route. Shared targets use one preview request. Rerendering does not repeat a failed read or show a global error. A manual retry only reads the selected target and never resends the original prompt.
 
 - No targets: do not start a controller Turn; report that no routable session exists.
 - Invalid or out-of-catalog key: show failure and do not dispatch.

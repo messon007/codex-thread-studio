@@ -10,6 +10,18 @@ export const annotationPromptDefaults = Object.freeze({
 })
 
 const chinese = {
+  'Could not delete session': '无法删除会话',
+  'Copy error': '复制错误信息',
+  'Copy session ID': '复制会话 ID',
+  'Select the text to copy it manually.': '请选中文字后手动复制。',
+  'Dependent sessions': '依赖当前历史的会话',
+  'Related sessions': '相关会话',
+  'Looking for dependent sessions…': '正在查找依赖此会话的分支…',
+  'Codex reported a dependency but Studio could not identify it.': 'Codex 报告存在依赖，Studio 未能定位相关会话。',
+  'If you want to delete these sessions, start at the top.': '如需删除，请从上到下依次操作。',
+  'For a hidden session, use codex delete <ID> in the same Codex profile.': '对于隐藏会话，请在同一 Codex 配置下使用 codex delete <ID>。',
+  'Only some relationships could be checked. Verify these sessions before deleting anything.': '仅能确认部分关联关系。删除前请先核对相关会话。',
+  'Forked session': '分支会话',
   "Copy preview": "复制预览",
   "View original row": "查看原始行",
   "View original row (Enter on a focused cell)": "查看原始行（聚焦单元格后按 Enter）",
@@ -551,6 +563,7 @@ const chinese = {
   'Routed': '已路由',
   'Request sent to the target session': '请求已发送到目标会话',
   'The target response is complete': '目标响应已完成',
+  'Retry preview': '重试预览',
   'Open session': '打开会话',
   'Open response': '打开响应',
   'Routing failed': '路由失败',

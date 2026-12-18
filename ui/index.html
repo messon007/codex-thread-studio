@@ -472,6 +472,23 @@
       <footer class="dialog-footer"><button id="done-selection-translation" class="subtle-button" type="button">Close</button><button id="copy-selection-translation" class="primary-button" type="button" disabled>Copy translation</button></footer>
     </dialog>
 
+    <dialog id="delete-error-dialog" class="dialog delete-error-dialog" aria-labelledby="delete-error-title">
+      <header class="dialog-header"><h2 id="delete-error-title">Could not delete session</h2></header>
+      <div class="dialog-body">
+        <div id="delete-error-message" class="form-error" data-no-i18n></div>
+        <div id="delete-error-target"></div>
+        <section id="delete-dependencies" hidden>
+          <h3>Dependent sessions</h3>
+          <p id="delete-dependency-status" role="status"></p>
+          <div id="delete-dependency-list"></div>
+        </section>
+      </div>
+      <form method="dialog" class="dialog-footer">
+        <span role="status" id="delete-copy-status"></span>
+        <button type="button" class="subtle-button" id="copy-delete-error">Copy error</button>
+        <button class="primary-button" autofocus>Close</button>
+      </form>
+    </dialog>
     <dialog id="thread-info-dialog" class="dialog thread-info-dialog">
       <header class="dialog-header"><div><span class="eyebrow">SESSION</span><h2>Session information</h2><p>The opening question and session responsibility are saved independently and are not overwritten by renaming.</p></div><button id="close-thread-info" class="icon-button" type="button">×</button></header>
       <div id="thread-info-content" class="dialog-body"></div>

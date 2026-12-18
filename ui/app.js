@@ -4,7 +4,7 @@ import { createActiveCodexConnection } from './active-codex-connection.mjs'
 import { createOpenCodeProtocol } from './opencode-protocol.mjs'
 import { createSubmissionController } from './submission-controller.mjs'
 import { createBackgroundSessions } from './background-sessions.mjs'
-import { createSessionOperations } from './session-operations.mjs'
+import { createSessionOperations, findDeleteDependencies } from './session-operations.mjs'
 import { preferencesSnapshot as createPreferencesSnapshot } from './preferences-snapshot.mjs'
 import { createEnvironmentApplication } from './environment-application.mjs'
 import { installSelectedHistory, hydrateOpenCodeHistoryMetadata } from './history-installation.mjs'
@@ -611,7 +611,7 @@ const sessionOperations = createSessionOperations(state, {
   scheduleStartedThreadCatalogConfirmation, threadForRef, closeNewThreadDialog, closeRenameThreadDialog,
   persistSessionTurnOptions, persistSessionPin, deletePersistedSessionState, discardComposerSessionState,
   invalidateThreadModel, sessionManagement, persistPreferences, loadThreads,
-  renderThreadList, renderWorkspace, renderTranscript, toast, showError,
+  renderThreadList, renderWorkspace, renderTranscript, toast, showError, showDeleteError,
   connectionReady: () => { $('#native-connection').textContent = t('Connected') },
 })
 const submissionController = createSubmissionController(state, {
@@ -7336,11 +7336,123 @@ function normalizeAnnotationDrafts(value) {
   })
 }
 
+function copyIconButton(label, copy) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'icon-button error-copy'
+  button.title = label
+  button.setAttribute('aria-label', label)
+  button.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.75" y="2.75" width="8.5" height="10" rx="1.5"/><rect x="6.75" y="5.25" width="8.5" height="10" rx="1.5"/></svg>'
+  button.onclick = copy
+  return button
+}
+
+let deleteLookup
+function showDeleteError(backend, threadId, error) {
+  console.error(error)
+  reportClientError(error)
+  const dialog = $('#delete-error-dialog')
+  const message = error?.message || String(error)
+  const status = $('#delete-dependency-status')
+  const list = $('#delete-dependency-list')
+  deleteLookup?.abort()
+  const controller = deleteLookup = new AbortController()
+  const { signal } = controller
+  dialog.addEventListener('close', () => controller.abort(), { once: true, signal })
+  const copy = async text => {
+    let feedback
+    try {
+      await navigator.clipboard.writeText(text)
+      feedback = t('Copied')
+    } catch { feedback = t('Select the text to copy it manually.') }
+    if (!signal.aborted) $('#delete-copy-status').textContent = feedback
+  }
+  function row(id, label) {
+    const item = document.createElement('div')
+    item.className = 'delete-session-row'
+    const name = document.createElement('strong')
+    const value = document.createElement('span')
+    name.textContent = label
+    value.textContent = id
+    item.setAttribute('data-no-i18n', '')
+    item.append(name, value, copyIconButton(t('Copy session ID'), () => copy(id)))
+    return item
+  }
+  $('#delete-error-message').textContent = message
+  $('#delete-error-target').replaceChildren(row(threadId, t('Session ID')))
+  $('#delete-copy-status').textContent = ''
+  list.replaceChildren()
+  const blocked = isCodexBackend(backend) && /forked history|dependent fork|forked (?:thread|session)|saved side chat|attached thread/i.test(message)
+  $('#delete-dependencies').hidden = !blocked
+  $('#delete-dependencies h3').textContent = t('Dependent sessions')
+  status.textContent = t('Looking for dependent sessions…')
+  $('#copy-delete-error').onclick = () => copy([message, `${t('Session ID')}: ${threadId}`,
+    ...Array.from(list.children, item => `${item.firstChild.textContent}: ${item.children[1].textContent}`)].join('\n'))
+  dialog.showModal()
+  if (!blocked) return
+  const request = (method, params) => dispatchBackendRpc(backend, method, params, 8000)
+  void findDeleteDependencies(threadId, {
+    local: async () => {
+      const response = await gatewayFetch(`/studio/session-dependencies/${encodeURIComponent(backend)}/${encodeURIComponent(threadId)}`,
+        { signal, cache: 'no-store' })
+      return response.ok ? response.json() : null
+    },
+    attached: cursor => request('thread/list', { attachedToThreadId: threadId, modelProviders: [], limit: 100, cursor }),
+  }, signal).then(async ({ rows, partial }) => {
+    if (signal.aborted) return
+    if (!rows.size) {
+      status.textContent = t('Codex reported a dependency but Studio could not identify it.')
+      return
+    }
+    status.textContent = partial
+      ? t('Only some relationships could be checked. Verify these sessions before deleting anything.')
+      : t('If you want to delete these sessions, start at the top.')
+    if (backend === 'codex' && !partial) status.textContent += ' ' + t('For a hidden session, use codex delete <ID> in the same Codex profile.')
+    if (partial) $('#delete-dependencies h3').textContent = t('Related sessions')
+    for (const [id, name] of rows) list.append(row(id, name || (partial ? t('Session ID') : t('Forked session'))))
+    // Enrich only the first rows. IDs remain usable even if the backend cannot read a name.
+    for (const [index, [id, name]] of [...rows].slice(0, 20).entries()) {
+      if (signal.aborted) return
+      if (name) continue
+      const result = await request('thread/read', { threadId: id, includeTurns: false }).catch(() => null)
+      if (!signal.aborted && result?.thread?.id === id && result.thread.name) {
+        list.children[index].firstChild.textContent = result.thread.name
+      }
+    }
+  })
+}
+
 function toast(message, kind = 'info') {
   const element = document.createElement('div')
   element.className = `toast ${kind}`
-  element.textContent = t(message)
+  const text = t(message)
+  element.textContent = text
   $('#toast-region').appendChild(element)
-  setTimeout(() => element.remove(), 3200)
+  if (kind !== 'error') { setTimeout(() => element.remove(), 3200); return }
+  const body = document.createElement('span')
+  body.textContent = text
+  const button = copyIconButton(t('Copy error'), async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      button.textContent = '✓'
+      button.title = t('Copied')
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(body)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+    }
+  })
+  element.replaceChildren(body, button)
+  const dismiss = () => setTimeout(() => element.remove(), 8000)
+  let timer = dismiss()
+  for (const event of ['mouseenter', 'focusin']) element.addEventListener(event, () => clearTimeout(timer))
+  for (const event of ['mouseleave', 'focusout']) element.addEventListener(event, () => {
+    clearTimeout(timer)
+    queueMicrotask(() => {
+      clearTimeout(timer)
+      if (!element.matches(':hover, :focus-within')) timer = dismiss()
+    })
+  })
 }
 function showError(error) { console.error(error); reportClientError(error); toast(error?.message || String(error), 'error') }

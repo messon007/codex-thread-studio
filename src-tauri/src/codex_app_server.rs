@@ -76,6 +76,17 @@ impl CodexAppServer {
         self.runtime.environment()
     }
 
+    // Only trust the configured server's initialization, never a browser-supplied path.
+    pub async fn local_codex_home(&self) -> Option<PathBuf> {
+        if self.execution_environment() == "wsl" {
+            return None;
+        }
+        let process = self.process.lock().await;
+        let init = process.as_ref()?.initialization.as_ref()?;
+        let home = PathBuf::from(init["codexHome"].as_str()?);
+        home.is_absolute().then_some(home)
+    }
+
     pub fn wsl_distribution(&self) -> Option<&str> {
         self.runtime.wsl_distribution()
     }

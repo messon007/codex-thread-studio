@@ -1,6 +1,25 @@
 # MarkNoria 主维护与 Studio 同步计划
 
-Latest SDK update: [Markdown formulas and link-copy adoption](marknoria-math-links-adoption.md).
+## Fenced SVG in Markdown Preview
+
+Studio pins the unmodified Web SDK from
+[`cd86d94`](https://github.com/messon007/marknoria/commit/cd86d94daf06700522f94a6916bc90c2583c074e).
+It combines MarkNoria main `590ab48` with the existing
+[public SDK fixes](https://github.com/messon007/marknoria/pull/43).
+The archive and tree hashes in `scripts/marknoria-release.json` cover 869 files.
+API and bridge versions remain at 1. The comment adapter hashes are unchanged.
+
+Fenced `svg` blocks use the bounded inline image path and local decoder with
+external resources disabled. Fit and zoom appear above the image. Source keeps
+the exact original markup. The Studio shell check
+`node scripts/smoke-reader-math-links.mjs --webkit` exercises the diagram and
+its controls alongside offline math, ordinary images, and link actions.
+After a local SDK update, rebuild the executable used to start Studio and
+restart that process. The binary embeds the reader assets.
+
+Previous update: [Markdown formulas and link-copy adoption](marknoria-math-links-adoption.md).
+
+## Maintenance scope
 
 Current fixed-import implementation and executed local checks: [adoption status](marknoria-adoption.md). The analysis below preserves its frozen source baseline. Current bounded-table adoption, host presentation correction and the remaining shared typography-layout issue are recorded in [the November 12 adoption](marknoria-large-tables-adoption.md).
 

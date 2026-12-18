@@ -1,8 +1,10 @@
 //! Bounded parser-owned Markdown references. Indexing records targets only; it
 //! never reads a sibling file or fetches a network URL.
-use pulldown_cmark::{Event, Tag};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{HashSet, VecDeque},
     fs::File,
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     ops::Range,
@@ -13,6 +15,66 @@ pub const MAX_REFERENCES: usize = 4096;
 pub const MAX_TARGET_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_LINK_BYTES: usize = 8192;
 pub const PREFIX: &str = "marknoria-reference:";
+const SVG_FENCE_IMAGE: &str = "marknoria-svg-fence";
+
+/// Feed fenced SVG through the same inline image reference path as data URLs.
+/// The generated events share the original fence's source range.
+pub(super) fn svg_fences<'a>(
+    mut events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    enabled: impl Fn(&Range<usize>) -> bool,
+) -> impl Iterator<Item = io::Result<(Event<'a>, Range<usize>)>> {
+    const SVG_URI_PREFIX: &str = "data:image/svg+xml;base64,";
+    const MAX_SVG_BYTES: usize = (MAX_TARGET_BYTES - SVG_URI_PREFIX.len()) / 4 * 3;
+    let mut preview = VecDeque::new();
+    std::iter::from_fn(move || {
+        if let Some(event) = preview.pop_front() {
+            return Some(Ok(event));
+        }
+        let (event, span) = events.next()?;
+        let svg = matches!(&event, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+            if info.split_whitespace().next().is_some_and(|language| language.eq_ignore_ascii_case("svg")));
+        if !svg || !enabled(&span) {
+            return Some(Ok((event, span)));
+        }
+        let mut source = String::new();
+        loop {
+            match events.next().map(|(event, _)| event) {
+                Some(Event::Text(text)) if text.len() <= MAX_SVG_BYTES - source.len() => {
+                    source.push_str(&text);
+                }
+                Some(Event::Text(_)) => return Some(Err(super::invalid("SVG fence exceeds the inline image budget"))),
+                Some(Event::End(TagEnd::CodeBlock)) => break,
+                _ => return Some(Err(super::invalid("Unexpected event in an SVG fence"))),
+            }
+        }
+        let mut target = String::from(SVG_URI_PREFIX);
+        STANDARD.encode_string(source.as_bytes(), &mut target);
+        preview.extend([
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url: target.into(),
+                title: "".into(),
+                id: SVG_FENCE_IMAGE.into(),
+            }),
+            Event::Text("SVG diagram".into()),
+            Event::End(TagEnd::Image),
+            Event::End(TagEnd::Paragraph),
+        ].into_iter().map(|event| (event, span.clone())));
+        Some(Ok((Event::Start(Tag::Paragraph), span)))
+    })
+}
+
+pub(super) fn audited_svg_fences<'a>(
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    index: &super::Index,
+) -> impl Iterator<Item = io::Result<(Event<'a>, Range<usize>)>> {
+    // Older indexes represent SVG fences as code and carry no image slot.
+    let inline_images: HashSet<_> = index.references.iter()
+        .filter(|reference| reference.kind == Kind::Image && reference.inline && !reference.approximate)
+        .map(|reference| (reference.start_byte, reference.end_byte))
+        .collect();
+    svg_fences(events, move |span| inline_images.contains(&(span.start, span.end)))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,7 +289,19 @@ pub fn target(directory: &Path, index: &super::Index, id: usize) -> io::Result<S
 
 pub(super) fn projected(event: Event<'_>) -> Event<'_> {
     match event {
-        Event::Start(Tag::Image { dest_url, title, .. }) => Event::Html(format!("<span class=\"markdown-reference-image\" data-image-reference=\"{}\" title=\"{}\"><span class=\"markdown-reference-alt\">[image: ",dest_url.strip_prefix(PREFIX).unwrap_or(""),super::documents::escaped(&title)).into()),
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+            // Parsed inline images have an empty ID. Only svg_fences sets this marker.
+            let layout = if link_type == LinkType::Inline && id.as_ref() == SVG_FENCE_IMAGE {
+                " markdown-reference-svg"
+            } else {
+                ""
+            };
+            Event::Html(format!(
+                "<span class=\"markdown-reference-image{layout}\" data-image-reference=\"{}\" title=\"{}\"><span class=\"markdown-reference-alt\">[image: ",
+                dest_url.strip_prefix(PREFIX).unwrap_or(""),
+                super::documents::escaped(&title)
+            ).into())
+        }
         Event::End(pulldown_cmark::TagEnd::Image) => Event::Html("]</span></span>".into()),
         Event::Start(Tag::Link { dest_url, title, .. }) => Event::Html(format!("<a href=\"#\" data-link-reference=\"{}\" title=\"{}\">", dest_url.strip_prefix(PREFIX).unwrap_or(""),super::documents::escaped(&title)).into()),
         other => other,
@@ -407,6 +481,27 @@ mod tests {
     }
     use super::*;
     use crate::core::{ProjectionProfile, build_index, build_index_with_profile, read_page};
+    #[test]
+    fn fenced_svg_is_an_inline_image_with_original_source_range() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("diagram.md");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>"#;
+        let fence = format!("~~~SVG\r\n{svg}\r\n~~~");
+        let original = format!("\u{feff}# Diagram\r\n\r\n{fence}\r\n\r\n| Picture |\r\n|---|\r\n| plain |\r\n");
+        std::fs::write(&file, &original).unwrap();
+        let cache = root.path().join("web");
+        let index = build_index_with_profile(&file, &cache, ProjectionProfile::Web).unwrap();
+        let [reference] = index.references.as_slice() else { panic!("Expected one SVG reference") };
+        assert_eq!(reference.kind, Kind::Image);
+        assert!(reference.inline && !reference.approximate);
+        assert_eq!(&original[reference.start_byte..reference.end_byte], fence);
+        let target = target(&cache, &index, 0).unwrap();
+        let encoded = target.strip_prefix("data:image/svg+xml;base64,").unwrap();
+        assert_eq!(STANDARD.decode(encoded).unwrap(), format!("{svg}\n").as_bytes());
+        crate::core::audit_tables(&cache, &index).unwrap();
+        assert_eq!(std::fs::read_to_string(cache.join("source.md")).unwrap(), original);
+    }
+
     #[test]
     fn a_web_table_with_no_uri_or_anchor_still_audits_its_projection_policy() {
         let root = tempfile::tempdir().unwrap();

@@ -134,11 +134,18 @@ export function mountReferences(root, { owner, viewport, provider, onLink, copyL
       }
       if (!record.node.isConnected || !visible.has(record)) return
       record.pixels = cost; record.charged = true; pixels += cost; mounted++
-      record.node.style.width = `${metadata.asset.width}px`
-      record.node.style.aspectRatio = `${metadata.asset.width} / ${metadata.asset.height}`
+      const width = `${metadata.asset.width}px`
+      const ratio = `${metadata.asset.width} / ${metadata.asset.height}`
+      if (record.svgBlock) {
+        record.node.style.setProperty('--reference-asset-width', width)
+        record.node.style.setProperty('--reference-asset-ratio', ratio)
+      } else {
+        record.node.style.width = width
+        record.node.style.aspectRatio = ratio
+      }
       record.node.replaceChildren()
       record.view = mountImageView(record.node, {
-        owner: identity, viewport, metadata: { ...metadata.asset, alt: record.alt }, translate, compact: true,
+        owner: identity, viewport, metadata: { ...metadata.asset, alt: record.alt }, translate, compact: !record.svgBlock,
         frame: ({frame,signal}) => provider.imageFrame({id:record.id,frame,imageRevision:metadata.imageRevision,signal}),
         onChange: () => onChange(record.node.closest('article')),
       })
@@ -194,7 +201,8 @@ export function mountReferences(root, { owner, viewport, provider, onLink, copyL
         if (altBytes+bytes > 1024 || /^[\uD800-\uDBFF]$/.test(character)) break
         alt += character; altBytes += bytes
       }
-      const record = { id, node, fallback, alt, view: null, abort: null, loading: false, failed: false, deferred: false, pixels: 0, charged: false }
+      const svgBlock = node.classList.contains('markdown-reference-svg')
+      const record = { id, node, fallback, alt, svgBlock, view: null, abort: null, loading: false, failed: false, deferred: false, pixels: 0, charged: false }
       records.set(node,record); observer.observe(node)
     }
     pump()

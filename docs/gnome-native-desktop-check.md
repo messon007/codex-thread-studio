@@ -4,12 +4,17 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-first-draft--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-cold-document-open--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#first-draft`. In a disposable profile with no
+Start with `review/index.html#cold-open`. Launch with a Markdown file, type
+in the composer and open a different file while startup is in progress.
+Check that only the last choice appears. If the gateway fails to launch,
+verify that Reconnect is accessible in the reader and keeps the draft.
+
+Continue with `review/index.html#first-draft`. In a disposable profile with no
 saved session, type before the list finishes loading. Open Archived sessions,
 return and select a chat. Press Enter in the list to continue editing. Check
 the draft and caret. Repeat with New session. Switch to another chat and
@@ -435,6 +440,39 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce cold document open
+
+From the native worktree on Ubuntu 26.04, run the following with the
+GNOME desktop test dependencies. The fixture delays the packaged gateway
+in an isolated profile and opens Markdown files via desktop activation.
+The retry case exits once before starting the unmodified gateway.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+for mode in replace close retry; do
+  python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --cold-open "$mode"
+done
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --cold-open retry --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --replace-opening
+```
+
+The cold tests watch both discarded files for Linux IN_OPEN events.
+After closing, the reader must stay closed until the next request.
+After replacement or retry, only the last file should appear, the draft
+should survive and document search should become available. Large type
+sets GNOME scaling in the private profile before the first window opens.
+The last command exercises replacement after startup.
+
+To compare launching with a file against opening it from a running
+session, set REPORT to the absolute path of a Markdown report larger than 4 MiB and smaller than 128 MiB
+with a top-level heading on its first line. Each run copies the file
+into a fresh private profile. Use separate runs to avoid concurrent load.
+
+```sh
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT" --cold-only
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT" --opening-only
+```
 
 ## Reproduce first session input
 

@@ -31,6 +31,66 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Cold document open — 2026-12-20
+
+The previous build could read a Markdown file after the user had already
+closed or replaced it during startup. The final Preview looked correct,
+but an inotify watch on the retired files observed a read attempt after
+the delayed gateway started. The GTK release at `0251035` retains the
+latest target in the reader until the current gateway is available.
+A launch failure now offers Reconnect in the reader. Retrying dismisses
+the startup error without removing unrelated notifications. Desktop
+activation and the workspace share the existing file type dispatcher.
+This deferral applies to Markdown before the initial handshake.
+
+The [startup checks](gnome-native-desktop-check.md#reproduce-cold-document-open)
+ran on Ubuntu 26.04.1 with private Wayland sessions and isolated providers.
+Across 10 navigation runs, 115 checks passed. The waiting, close,
+replacement and retry cases kept the draft, started no model turns and
+observed no opens of retired files. GNOME text scaling at 125% covered
+the failure state before the application's own typography loaded.
+See `review/index.html#cold-open` and `review/cold-open/` for the release
+screenshots, regression evidence and build hashes.
+
+The installed package passed cold D-Bus activation and Open, the
+15,393,870-byte report on a private copy, selection and copying at line
+1812 column 2, and 32 MiB LF and CRLF table navigation and paged edits.
+The original report checksum was unchanged. No Web content process was
+observed in the large-document runs.
+
+Three alternating fresh-profile launches per build used the same report.
+Times below run from process launch through AT-SPI checks. The second
+measurement includes the first. Neither measures physical first paint.
+
+| Installed GTK | Draft entered, ms | Draft and Preview ready, ms |
+| --- | --- | --- |
+| `45bd512` | 3,895 / 5,874 / 6,381 | 4,467 / 6,271 / 6,789 |
+| `0251035` | 2,652 / 1,968 / 2,004 | 3,143 / 2,378 / 2,424 |
+
+Opening via the desktop entry after chat was ready took 713 ms in a
+separate run. During concurrent testing, the full workflow's initial
+check took 8,489 ms, including session selection and draft entry.
+The small sample and variable load preclude a general speed guarantee.
+The first combined navigation job exited with status 143 after recording
+its last pass. A separate rerun of Chinese high contrast, retry, close and
+replacement completed with status zero.
+
+Formatting, translation checks and 497 default tests passed. Four were
+ignored by default. Two diagram tests and the Mermaid queue test passed
+separately. Clippy completed with warnings. Five debug discovery runs
+covered startup retries, replacement, permanent failure and runtime
+recovery with and without an edit conflict. Installation, upgrade,
+integrity and the gallery at widths 420 and 1,320 passed. The gateway
+is unchanged. The [MarkNoria GTK SDK review](design/gnome/marknoria-sdk-review.md),
+physical input, physical display scaling, live accounts, fresh hosted CI
+and consolidated user acceptance remain open.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `38ab4a6de3d3a1401e5628f0e5032fff44a13d175c2e39475b58603d1afc92ee` |
+| Gateway | `4969d56e9ab1c196d5781bfaa8da8b52a3dec719f1bcae915e30e2f46b2a4ab5` |
+| Manifest with 2,325 entries | `f18945a1c3bfa1ddc0699b2f2828e925ad078549656d68ed71f92695c83997c7` |
+
 ## R4.3 First draft — 2026-12-20
 
 With no saved chat, the first selection replaced early typing with an
@@ -4932,6 +4992,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Cold document open](#r43-cold-document-open--2026-12-20),
 [First draft](#r43-first-draft--2026-12-20),
 [Chat code layout](#r43-chat-code-layout--2026-12-20),
 [Code inset](#r43-code-inset--2026-12-20),

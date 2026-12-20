@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-first-draft--2026-12-20).
+[current inventory](gnome-native-status.md#r43-cold-document-open--2026-12-20).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -35,8 +35,9 @@ The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
 and `review/index.html` for the combined gallery. The latest screenshots and
-checks are in `review/chat-lines/`. All seven images use the optimized
-binary. Earlier document code measurements are in `review/code-inset/`.
+checks are in `review/cold-open/`. See `review/first-draft/` for early
+typing and `review/chat-lines/` for chat code wrapping. Earlier document
+code measurements are in `review/code-inset/`.
 See `review/table-viewport/` for the earlier wide-table comparison and
 `review/replace-opening/` for consecutive
 opens, `review/font-roles/` for typography

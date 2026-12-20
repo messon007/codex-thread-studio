@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-markdown-snapshots--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-reader-keyboard--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#reader-snapshot`. Use a copy of a large
+Start with `review/index.html#reader-keys`. Keep a chat draft open and
+filter Contents by a nested heading. Press Enter and check the selected
+chapter and line. Press Escape to see the whole paragraph. Press Ctrl+F
+and search for repeated text. Use Up and Down to wrap around the list.
+Switch sessions and return. Check the selected result, open it with Enter
+and verify the visible text and unchanged draft. With a physical input
+method, check that candidate selection takes priority over navigation.
+
+Continue with `review/index.html#reader-snapshot`. Use a copy of a large
 Markdown table. Find a phrase near the end of a long cell, open its
 full text and verify the selection and complete copy. Confirm that
 Source shows the matching line. On a separate editable copy save a
@@ -376,6 +384,22 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
 
+## Reproduce reader keyboard navigation
+
+Run the two private Shell sessions sequentially with the installed bundle.
+They use synthetic sessions, Markdown documents and a virtual monitor.
+Inspect each `navigation.json` and compare `filter-enter.png` with
+`chapter.png`. The full-height Contents panel overlays the left edge of the
+document until dismissed.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+qa=$(mktemp -d)
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/light" --outline-visit
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/dark" --outline-visit --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/chat" --chat-find
+```
+
 ## Reproduce Markdown snapshots
 
 The gateway and installed desktop tests copy the reference file. Set
@@ -447,7 +471,9 @@ python3 scripts/smoke-gnome-ime.py "$BUNDLE" --fcitx5
 
 Each run uses its own bus, temporary home, GNOME Shell and local test
 providers. Only the second run selects the GTK Fcitx module for the
-application. Inspect `ime-result.json`, `candidate.png` and `paused.png` in
+application. The reader test also
+checks that Escape cancels a composition before closing search.
+Inspect `ime-result.json`, `candidate.png` and `paused.png` in
 the printed output directory. The raw Wayland trace contains input text.
 Keep these tests confined to synthetic profiles.
 

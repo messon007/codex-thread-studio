@@ -31,6 +31,58 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Reader keyboard — 2026-12-20
+
+The [installed checks](gnome-native-desktop-check.md#reproduce-reader-keyboard-navigation)
+use GTK code `ec6535b` and the input test at `90af6a2`. SHA-256 of the
+optimized GTK executable is
+`522664348d3301bfc8d2a4d28a916f5bf6c712839895147bc7cd4da6e1c8f514`.
+The gateway and diagram worker are unchanged. The 2,167-entry manifest
+SHA-256 is `5d8575364c5b7fa9f0e052c80d93ae7f6aeebd11d76586405cce4be436251b74`. See `review/reader-keys/`
+for ten synthetic screenshots, the previous build's failure and the new
+test results. The local gallery loaded all 443 images at 420 and 1320
+pixels without horizontal overflow. Installation and integrity checks passed.
+
+The previous build filtered headings but Enter in the filter did not
+activate the matching child. Now Enter uses the first direct match in
+the filtered GTK model. Context ancestors remain visible. As on Web,
+the drawer stays open. Escape returns focus to Contents and reveals the
+full document. The test checks both the heading and paragraph glyphs
+inside the preview viewport after dismissal.
+
+Ctrl+F selects the existing literal query, including trailing spaces.
+Enter submits a new query. Up and Down wrap in the results and keep
+the text field focused even when the list is empty. Enter opens the
+selected result using the same action as a click. Restoring a session
+reruns a submitted search and restores the selected row for the same
+revision and query. The session stores no result text.
+
+On Ubuntu 26.04.1, private Wayland sessions with virtual monitors passed
+23 checks each in light and enlarged dark modes, plus 15 conversation
+search checks. The 80-section example jumped from line 291 to 167.
+Search wrapped to the last hit on line 321 and selected line 9 after
+returning to the first hit. Both IBus libpinyin and Fcitx 5 pinyin
+confirmed Escape cancels composition before dismissing the reader
+search. Each input test used one simulated model turn for the composer.
+
+The first combined large-file run ended with status 143. A separate run
+checked the 15,393,870-byte report copy and two generated files over
+32 MiB with LF and CRLF endings. The original digest was unchanged.
+The reference reached line 1837 and copied 215,284 bytes from line 1812,
+column 2. Both generated files reached line 19818 and passed explicit
+paged saves and table checks. Observed Return to footer times were
+193, 462 and 459 ms respectively, excluding outline traversal. Sampled
+peak RSS was 374,436 KiB for GTK and 72,388 KiB for the gateway. These
+single-run observations include accessibility polling. The large-file
+test saw no Web content process or provider turn.
+
+All 491 default native tests, four additional diagram and HTTPS checks
+and 753 Web tests passed. Web tests used a clean copy with locked offline
+dependencies. All-target native Clippy passed with warnings. The optimized
+build still emitted 154 warnings. The external GTK SDK constraints in the
+previous checkpoint remain. Physical monitors, real accounts, current
+remote CI and consolidated user review are outstanding.
+
 ## R4.3 Markdown snapshots — 2026-12-20
 
 The [installed check](gnome-native-desktop-check.md#reproduce-markdown-snapshots)

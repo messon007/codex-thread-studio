@@ -291,6 +291,11 @@ impl Ui {
         }
     }
     pub(super) fn enqueue(&self) -> Result<(), String> {
+        if self.composer_tools.preedit.get() {
+            return Err(crate::language::tr(
+                "Finish composing before queuing a message.",
+            ));
+        }
         let key = self.composer_key().ok_or("Choose a session")?;
         let router = self.router_managed(&key);
         let router_gate = router.then(|| self.router_queue_gate(&key)).flatten();
@@ -639,7 +644,7 @@ impl Ui {
             let current = self
                 .selected_queue()
                 .is_some_and(|context| context.key() == key);
-            if current && self.composer_text() == original {
+            if current && !self.composer_tools.preedit.get() && self.composer_text() == original {
                 self.composer.buffer().set_text("");
             }
             let mut state = self.state.borrow_mut();
@@ -1033,6 +1038,18 @@ pub(super) async fn smoke(
     ui.submit();
     until(|| ui.state.borrow().active_turn.is_some() && !ui.state.borrow().sending).await?;
     ui.composer.buffer().set_text("native-queue-one-original");
+    ui.composer_tools.preedit.set(true);
+    ui.update_composer();
+    let blocked = !ui.queue_button.is_sensitive()
+        && !ui.send.is_sensitive()
+        && ui.stop.is_sensitive()
+        && ui.enqueue().is_err()
+        && ui.state.borrow().queues.entries[&key].saving.is_none();
+    ui.composer_tools.preedit.set(false);
+    ui.update_composer();
+    if !blocked || !ui.queue_button.is_sensitive() {
+        return Err("Queue did not protect an unfinished composition".into());
+    }
     ui.queue_button.emit_clicked();
     ui.composer.buffer().set_text("newer unsent draft");
     until(|| {

@@ -98,8 +98,14 @@ impl Ui {
         let weak = Rc::downgrade(self);
         self.composer.connect_preedit_changed(move |_, text| {
             if let Some(ui) = weak.upgrade() {
-                ui.composer_tools.preedit.set(!text.is_empty());
+                let was_composing = ui.composer_tools.preedit.replace(!text.is_empty());
                 if !text.is_empty() {
+                    // Block pointer and accessible activation before the next
+                    // idle refresh. The normal refresh restores eligible actions
+                    // after candidate selection or cancellation.
+                    if !was_composing {
+                        ui.hold_composer_actions();
+                    }
                     ui.composer_tools.close();
                     ui.composer_revision
                         .set(ui.composer_revision.get().wrapping_add(1));

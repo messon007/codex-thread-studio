@@ -688,6 +688,7 @@
   "Find in source": "在源码中查找",
   "Find next (case sensitive, literal)": "查找下一个（区分大小写、原文匹配）",
   "Finding commands…": "正在查找命令…",
+  "Finish composing before queuing a message.": "请先完成输入法选词，再将消息加入队列。",
   "Finish the current comment operation first": "请先完成当前批注操作",
   "First text page": "文本首页",
   "First {count} matching loaded messages": "前 {count} 条匹配的已加载消息",

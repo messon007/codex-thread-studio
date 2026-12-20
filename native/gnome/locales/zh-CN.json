@@ -1,4 +1,5 @@
 {
+  "Finish composing before queuing a message.": "请先完成输入法选词，再将消息加入队列。",
   "CLI not found": "找不到命令行工具",
   "Codex CLI not found": "找不到 Codex CLI",
   "OpenCode CLI not found": "找不到 OpenCode CLI",

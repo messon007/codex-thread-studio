@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real IBus pinyin input through an owned GNOME Shell and Wayland text-input.
+"""Real GNOME Wayland input via IBus text-input or the Fcitx 5 GTK4 module.
 
 The optional extracted Ubuntu engine is mounted only inside its own namespace.
 No host package installation, login bus, model provider or application hook.
@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
+import sqlite3
 import shlex
 import shutil
 import subprocess
@@ -65,7 +67,8 @@ os.execvp(command[0],command)
     subprocess.run(['glib-compile-schemas','--strict',str(schemas)],check=True)
 
 
-def run(prefix, root):
+def run(prefix, root, fcitx):
+    from contextlib import ExitStack
     # Refuse a direct invocation on the login bus before starting even IBus or
     # writing its dconf settings. Shell's shared guard verifies this again.
     if (Path('/proc',str(os.getppid()),'exe').resolve()!=Path('/usr/bin/dbus-run-session').resolve()
@@ -74,16 +77,11 @@ def run(prefix, root):
             or os.environ.get('XDG_CACHE_HOME')!=str(root/'cache')):
         raise RuntimeError('IME acceptance requires its owned session bus and private profile')
     import gi
-    gi.require_version('IBus','1.0')
-    from gi.repository import IBus, Gio, GLib
+    from gi.repository import Gio, GLib
     assert os.environ['IBUS_ADDRESS']=='unix:path='+str(Path(os.environ['XDG_RUNTIME_DIR'])/'ibus.sock')
-    assert not os.environ.get('GTK_IM_MODULE'), 'Test the normal Wayland IM path, not a forced GTK module'
+    assert not os.environ.get('GTK_IM_MODULE'), 'Do not inherit a GTK module into the private desktop'
     assert not any(k.startswith('STUDIO_GNOME_SMOKE') for k in os.environ)
     assert 'CODEX_THREAD_STUDIO_GATEWAY_BIN' not in os.environ
-    IBus.init()
-    log=(root/'ibus.log').open('w')
-    daemon=subprocess.Popen(['/usr/bin/ibus-daemon','--panel','disable','--emoji-extension','disable',
-        '--cache','none','--address',os.environ['IBUS_ADDRESS'],'--desktop','gnome'],stdout=log,stderr=log)
     def wait(name, test, seconds=30):
         end=time.monotonic()+seconds
         while time.monotonic()<end:
@@ -92,12 +90,30 @@ def run(prefix, root):
             if value:return value
             time.sleep(.04)
         raise RuntimeError(('IME timed out',name,str(root)))
-    try:
-        ibus=IBus.Bus.new()
-        wait('owned IBus connected',ibus.is_connected)
-        assert any(e.get_name()=='libpinyin' for e in ibus.list_engines()), 'Private pinyin component was not registered'
-        settings=Gio.Settings.new('org.gnome.desktop.input-sources')
-        assert settings.set_value('sources',GLib.Variant('a(ss)',[('ibus','libpinyin')]))
+    with ExitStack() as stack:
+        def start(name, args):
+            log=stack.enter_context((root/(name+'.log')).open('w'))
+            daemon=subprocess.Popen(args,stdout=log,stderr=log)
+            def stop():
+                if daemon.poll() is None:daemon.terminate()
+                try:daemon.wait(timeout=10)
+                except subprocess.TimeoutExpired:daemon.kill();daemon.wait(timeout=5)
+            stack.callback(stop)
+            return daemon
+        if not fcitx:
+            gi.require_version('IBus','1.0')
+            from gi.repository import IBus
+            IBus.init()
+            start('ibus',['/usr/bin/ibus-daemon','--panel','disable','--emoji-extension','disable',
+                '--cache','none','--address',os.environ['IBUS_ADDRESS'],'--desktop','gnome'])
+            ibus=IBus.Bus.new()
+            wait('owned IBus connected',ibus.is_connected)
+            assert any(e.get_name()=='libpinyin' for e in ibus.list_engines()), 'Private pinyin component was not registered'
+            settings=Gio.Settings.new('org.gnome.desktop.input-sources')
+            assert settings.set_value('sources',GLib.Variant('a(ss)',[('ibus','libpinyin')]))
+            Gio.Settings.sync()
+        wm=Gio.Settings.new('org.gnome.desktop.wm.keybindings')
+        assert wm.set_strv('toggle-fullscreen',['F11'])
         Gio.Settings.sync()
         with owned_gnome_shell(root) as (shell,owned):
             def keys(values):
@@ -112,10 +128,24 @@ def run(prefix, root):
             if overview():keys([0xff1b]);wait('overview closed',lambda:not overview())
             native=prefix/'bin/codex-thread-studio-gnome'
             trace=(root/'native-wayland.log').open('w')
-            process=subprocess.Popen([str(native)],env=dict(os.environ,WAYLAND_DEBUG='client'),stdout=trace,stderr=trace)
+            env=dict(os.environ,WAYLAND_DEBUG='client')
+            if fcitx:
+                # Start only once the private compositor and its isolated bus are live.
+                daemon=start('fcitx5',['/usr/bin/fcitx5','-D','--disable=cloudpinyin,clipboard,ibusfrontend,xcb,xim,waylandim,notifications'])
+                def owner():
+                    try:
+                        return bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus',
+                            'org.freedesktop.DBus','GetConnectionUnixProcessID',GLib.Variant('(s)',('org.fcitx.Fcitx5',)),
+                            GLib.VariantType.new('(u)'),Gio.DBusCallFlags.NONE,1000,None).unpack()[0]
+                    except GLib.Error:
+                        if daemon.poll() is not None:raise RuntimeError('Private Fcitx 5 exited')
+                        return None
+                assert wait('owned Fcitx 5',owner)==daemon.pid
+                env.update(GTK_IM_MODULE='fcitx')
+            process=subprocess.Popen([str(native)],env=env,stdout=trace,stderr=trace)
             client=Client(process)
             try:
-                client.wait('owned conversation',lambda:client.text('Launcher response'))
+                client.wait('owned conversation',lambda:client.contains_text('输入法验证记录'))
                 composer=client.wait('composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name().startswith('Write a message.')))
                 owned.focus_only_window()
                 client.wait('native foreground',lambda:client.find(lambda n:n.get_role_name()=='frame' and n.get_state_set().contains(client.api.StateType.ACTIVE)))
@@ -124,10 +154,26 @@ def run(prefix, root):
                     if composer.get_state_set().contains(client.api.StateType.FOCUSED):break
                     keys([0xff09])
                 else:raise RuntimeError('Composer was not keyboard reachable')
-                wait('pinyin global engine',lambda:ibus.get_global_engine() and ibus.get_global_engine().get_name()=='libpinyin')
+                if fcitx:
+                    def remote(*args):
+                        return subprocess.check_output(['/usr/bin/fcitx5-remote',*args],text=True,timeout=4).strip()
+                    remote('-s','pinyin')
+                    wait('Fcitx pinyin engine',lambda:remote('-n')=='pinyin',seconds=6)
+                else:
+                    wait('pinyin global engine',lambda:ibus.get_global_engine() and ibus.get_global_engine().get_name()=='libpinyin')
                 for c in 'nihao':keys([ord(c)])
-                shell_client=Client(ProcessPeer(shell.pid,'/usr/bin/gnome-shell'))
-                shell_client.wait('real Shell candidate popup',lambda:shell_client.contains_text('你好'))
+                if not fcitx:
+                    shell_client=Client(ProcessPeer(shell.pid,'/usr/bin/gnome-shell'))
+                    shell_client.wait('real Shell candidate popup',lambda:shell_client.contains_text('你好'))
+                def capture(name):
+                    pictures=root/'home/Pictures'
+                    before=set(pictures.rglob('*.png'))
+                    keys([0xffe1,0xff61])
+                    shot=wait('private Shell capture',lambda:next((p for p in pictures.rglob('*.png')
+                        if p not in before and p.stat().st_size>1024),None),seconds=8)
+                    time.sleep(.4)
+                    shutil.copyfile(shot,root/(name+'.png'))
+                capture('candidate')
                 (root/'composing-tree.json').write_text(json.dumps(client.describe(),ensure_ascii=False,indent=2))
                 keys([0x20])
                 client.wait('committed Chinese in composer',lambda:'你好' in client.contents(composer))
@@ -156,14 +202,91 @@ def run(prefix, root):
                 for c in 'nihao':keys([ord(c)])
                 keys([0xffe3,0xff0d]);time.sleep(.4)
                 assert not desktop.history.runtime.starts(root),'Ctrl+Enter during composition sent a partial draft'
+                ctrl_text=client.contents(composer)
+                if fcitx:
+                    # Fcitx accepts literal pinyin on Ctrl+Enter. IBus leaves the candidate open.
+                    assert ctrl_text=='Committed prefix nihao',repr(ctrl_text)
+                else:
+                    assert ctrl_text=='Committed prefix ',repr(ctrl_text)
+                    keys([0x20])
+                    client.wait('composition retained after shortcut',lambda:client.contents(composer)=='Committed prefix 你好')
+                def button(name):
+                    return client.wait(name,lambda:client.find(lambda n:n.get_name()==name and 'button' in n.get_role_name() and client.showing(n)))
+                def compose():
+                    for c in 'nihao':keys([ord(c)])
+                    time.sleep(.35)
+                def click_real(name,composing=False):
+                    frame=client.find(lambda n:n.get_role_name()=='frame' and client.showing(n))
+                    def rect(node):
+                        return client.api.Component.get_extents(node.get_component_iface(),client.api.CoordType.WINDOW)
+                    bounds=rect(frame)
+                    assert (bounds.width,bounds.height)==(1600,1000),(bounds.width,bounds.height)
+                    box=rect(button(name))
+                    assert box.width>0 and box.height>0
+                    x,y=box.x+box.width/2,box.y+box.height/2
+                    assert 0<x<1600 and 0<y<1000
+                    before=(root/'native-wayland.log').stat().st_size
+                    owned.pointer(x,y,verify_position=verify)
+                    time.sleep(.5)
+                    if composing and not fcitx:
+                        # Shell clears Wayland preedit before dispatching a pointer
+                        # press. Prove that order, then start a new candidate
+                        # before testing the next action. The prefix must survive.
+                        with (root/'native-wayland.log').open('rb') as log:
+                            log.seek(before)
+                            events=log.read().decode(errors='replace')
+                        cancel=events.find('preedit_string(nil, 0, 0)')
+                        press=re.search(r'wl_pointer#\d+\.button\(\d+, \d+, 272, 1\)',events)
+                        assert press and 0<=cancel<press.start(), 'Expected Shell preedit cancellation before the click'
+                        assert 'commit_string(' not in events
+                def verify(x,y):
+                    events=re.findall(r'wl_pointer#\d+\.motion\(\d+, ([\d.]+), ([\d.]+)\)',(root/'native-wayland.log').read_text())
+                    assert events and all(abs(float(a)-b)<1 for a,b in zip(events[-1],(x,y))),events[-4:]
+
+                keys([0xffc8])  # Fullscreen before using window-relative AT-SPI coordinates.
+                time.sleep(.8)
+                client.edit(composer,'Committed prefix ')
+                compose()
+                assert not client.sensitive(button('Send'))
+                click_real('Send',composing=True)
+                starts=desktop.history.runtime.starts(root)
+                assert not starts,'Clicking Send submitted during composition'
                 assert client.contents(composer)=='Committed prefix '
+                if not fcitx:compose()
                 keys([0x20])
-                client.wait('composition retained after shortcut',lambda:client.contents(composer)=='Committed prefix 你好')
+                client.wait('commit after ignored click',lambda:client.contents(composer)=='Committed prefix 你好',seconds=5)
                 keys([0xffe3,0xff0d])
                 sent=wait('explicit committed fake turn',lambda:desktop.history.runtime.starts(root))
                 assert len(sent)==1 and sent[0]['params']['threadId']=='target'
                 assert sent[0]['params']['input']==[dict(type='text',text='Committed prefix 你好')],sent[0]['params']['input']
                 client.wait('composer cleared after explicit send',lambda:client.contents(composer)=='')
+                # Exercise the live composer while a turn is still running.
+                def stored():
+                    with sqlite3.connect(root/'config/codex-thread-studio/studio.sqlite3') as db:
+                        row=db.execute('SELECT queue_json FROM session_message_queues WHERE session_key=?',('codex:target',)).fetchone()
+                        return [m['text'] for m in json.loads(row[0])] if row else []
+                client.wait('active Queue',lambda:client.sensitive(button('Queue')))
+                client.edit(composer,'Follow-up prefix ')
+                compose()
+                assert client.sensitive(button('Stop'))
+                for name in ['Steer','Queue']:
+                    assert not client.sensitive(button(name)),name
+                    click_real(name,composing=True)
+                    assert client.contents(composer)=='Follow-up prefix '
+                    if not fcitx:compose()
+                assert not any(json.loads(line).get('method')=='turn/steer'
+                               for line in (root/'requests.jsonl').read_text().splitlines())
+                assert stored()==[], 'Queue saved only the committed prefix'
+                assert client.contents(composer)=='Follow-up prefix '
+                keys([0x20])
+                client.wait('commit after queue click',lambda:client.contents(composer)=='Follow-up prefix 你好',seconds=4)
+                client.wait('Queue enabled after commit',lambda:client.sensitive(button('Queue')))
+                click_real('Queue')
+                client.wait('exact queued follow-up',lambda:stored()==['Follow-up prefix 你好'])
+                client.wait('queue saved',lambda:client.contents(composer)=='')
+                client.click('Pause')
+                client.wait('queue paused',lambda:client.text('Resume'))
+                capture('paused')
                 # The shared Router fake persists completion but deliberately
                 # returns a stale in-progress ACK. Publish its stored reply
                 # through its existing event lane, as live provider streaming.
@@ -174,12 +297,14 @@ def run(prefix, root):
                 pending=root/'navigation-events.pending';pending.write_text(json.dumps(events));pending.replace(root/'navigation-events.json')
                 client.wait('acknowledged fake reply',lambda:client.contains_text('Native routed target response 中文😀'))
                 assert len(desktop.history.runtime.starts(root))==1
+                assert stored()==['Follow-up prefix 你好']
                 text=(root/'native-wayland.log').read_text()
-                assert 'zwp_text_input_v3' in text and 'preedit_string' in text and 'commit_string("你好")' in text
-                result=dict(ok=True,realGnomeShell=True,realIBus=True,realCandidatePopup=True,engine='libpinyin',normalWaylandInput=True,
-                    forcedGtkIMModule=False,applicationHooks=False,gatewayOverride=False,candidateCommit=True,completionYieldsToComposition=True,
+                if not fcitx:assert 'zwp_text_input_v3' in text and 'preedit_string' in text and 'commit_string("你好")' in text
+                result=dict(ok=True,realGnomeShell=True,realIBus=not fcitx,shellCandidateVerifiedByAtspi=not fcitx,engine='fcitx5-pinyin' if fcitx else 'libpinyin',normalWaylandInput=not fcitx,
+                    forcedGtkIMModule=fcitx,applicationHooks=False,gatewayOverride=False,candidateCommit=True,completionYieldsToComposition=True,
                     compositionCancel=True,enterDuringCompositionNoSend=True,enterCommittedText=enter_text,
-                    controlEnterDuringCompositionNoSend=True,compositionRetainedAfterShortcut=True,
+                    controlEnterDuringCompositionNoSend=True,compositionRetainedAfterShortcut=not fcitx,controlEnterText=ctrl_text,
+                    shellCancelsPreeditBeforeClick=not fcitx,pointerSendBlocked=True,pointerSteerBlocked=True,pointerQueueBlocked=True,stopAvailable=True,queuedExactText=True,
                     committedExplicitSend=True,fakeModelTurnCount=1,noRealInference=True,physicalDesktop=False,artifacts=str(root))
                 (root/'ime-result.json').write_text(json.dumps(result,indent=2)+'\n')
                 print(json.dumps(result),flush=True)
@@ -193,32 +318,54 @@ def run(prefix, root):
                 trace.close()
                 pids=[int(p.read_text()) for p in [root/'backend.pid',root/'opencode.pid'] if p.exists()]
                 wait('owned provider cleanup',lambda:all(not Path('/proc',str(pid)).exists() for pid in pids))
-    finally:
-        if daemon.poll() is None:daemon.terminate()
-        try:daemon.wait(timeout=10)
-        except subprocess.TimeoutExpired:daemon.kill();daemon.wait(timeout=5)
-        log.close()
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle',type=Path)
-    parser.add_argument('--engine-root',type=Path)
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument('--engine-root',type=Path)
+    group.add_argument('--fcitx5',action='store_true',help='use installed Fcitx 5 pinyin and GTK4 module')
     parser.add_argument('--private-root',type=Path)
     args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    if args.private_root:return run(args.bundle,args.private_root)
-    if not args.engine_root:parser.error('--engine-root is required (extracted ibus-libpinyin, libpinyin15 and libpinyin-data packages)')
+    if args.private_root:return run(args.bundle,args.private_root,args.fcitx5)
+    if not args.engine_root and not args.fcitx5:parser.error('--engine-root is required (extracted ibus-libpinyin, libpinyin15 and libpinyin-data packages)')
     base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or REPO/'target/gnome-native-smoke');base.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix='ime-',dir=base)).resolve()
     desktop.history.runtime.create_profile(root)
     prefix=root/'installed 中文';(root/'home').mkdir()
     subprocess.run(['bash',str(args.bundle.resolve()/'install.sh'),str(args.bundle.resolve()),str(prefix)],check=True,stdout=subprocess.DEVNULL)
-    prepare_engine(root,args.engine_root)
+    (root/'home/Pictures').mkdir()
+    (root/'config/user-dirs.dirs').write_text('XDG_PICTURES_DIR="$HOME/Pictures"\n')
+    if args.fcitx5:
+        profile=root/'config/fcitx5'
+        profile.mkdir()
+        (profile/'profile').write_text("""[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+""")
+    else:
+        prepare_engine(root,args.engine_root)
     prefs=root/'config/codex-thread-studio/settings.json'
     settings=json.loads(prefs.read_text());settings.update(language='en-US',desktopNotifications=False);prefs.write_text(json.dumps(settings))
-    (prefs.parent/'gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target',windowWidth=1280,windowHeight=900)))
-    (root/'codex-turns.json').write_text(json.dumps(dict(target=[dict(id='turn-1',status='completed',items=[dict(id='answer-1',type='agentMessage',text='Launcher response')])],other=[])))
+    (prefs.parent/'gnome.json').write_text(json.dumps(dict(theme='dark' if args.fcitx5 else 'light',selectedBackend='codex',selectedSession='target',windowWidth=1280,windowHeight=900)))
+    (root/'codex-turns.json').write_text(json.dumps(dict(target=[dict(id='turn-1',status='completed',items=[
+        dict(id='question-1',type='userMessage',content=[dict(type='text',text='帮我整理一下这次 Wayland 中文输入要验证的场景，尤其是回复还没结束时的操作。')]),
+        dict(id='answer-1',type='agentMessage',text='## 输入法验证记录\n\n先输入一段英文，再用拼音输入“你好”。分别在选词前和确认后检查以下操作。\n\n| 场景 | 操作 | 预期结果 |\n| --- | --- | --- |\n| 等待输入 | Send | 选词时保留草稿 |\n| 正在回复 | Queue 或 Steer | 选词时不提交半句话 |\n| 已确认 | Ctrl + Enter | 只提交一次完整消息 |\n\n回复期间，Stop 仍应可用。')
+    ])],other=[])))
     (root/'oc-turns.json').write_text('{}')
     for name,value in zip(['fake-codex.py','fake-opencode.py'],desktop.history.providers()):
         p=root/name;p.write_text(value);p.chmod(0o700)
@@ -229,6 +376,8 @@ def main():
         READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',GTK_A11Y='atspi',GIO_USE_VFS='local',GIO_USE_VOLUME_MONITOR='unix',
         XDG_CURRENT_DESKTOP='GNOME',XDG_SESSION_TYPE='wayland',GSETTINGS_BACKEND='dconf',GNOME_SHELL_SESSION_MODE='user',LC_ALL='C.UTF-8',
         IBUS_COMPONENT_PATH=str(root/'ibus-components'),GSETTINGS_SCHEMA_DIR=str(root/'ime-schemas'))
+    if args.fcitx5:
+        env.pop('IBUS_COMPONENT_PATH');env.pop('GSETTINGS_SCHEMA_DIR')
     for k in list(env):
         if k.startswith('STUDIO_GNOME_SMOKE') or k in ['GTK_IM_MODULE','QT_IM_MODULE','XMODIFIERS','IBUS_ADDRESS','IBUS_ADDRESS_FILE',
             'CODEX_THREAD_STUDIO_GATEWAY_BIN','STUDIO_GNOME_CONTINUOUS_PREVIEW','XDG_SESSION_ID','XDG_SEAT','XDG_VTNR',
@@ -236,7 +385,7 @@ def main():
     with isolated_environment(env,headless=True) as private:
         private['IBUS_ADDRESS']='unix:path='+str(Path(private['XDG_RUNTIME_DIR'])/'ibus.sock')
         result=subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(prefix),
-            '--private-root',str(root)],cwd=root,env=private,timeout=180)
+            '--private-root',str(root),*(['--fcitx5'] if args.fcitx5 else [])],cwd=root,env=private,timeout=180)
         print('IME artifacts:',root,flush=True)
         result.check_returncode()
 

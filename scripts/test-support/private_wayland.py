@@ -207,7 +207,7 @@ class OwnedMutterInput:
             return b''.join(chunks).decode('utf-8')
         finally:os.close(descriptor)
 
-    def pointer(self, x, y, dx=0.0, dy=0.0, button=272, hold_ms=40, clicks=1):
+    def pointer(self, x, y, dx=0.0, dy=0.0, button=272, hold_ms=40, clicks=1, verify_position=None):
         """Coordinates in the fixture's sole, scale-one fullscreen monitor.
 
         Only callers that verify their own fullscreen allocation should use this.
@@ -229,7 +229,17 @@ class OwnedMutterInput:
             time.sleep(.12)
             self._pointer_started = True
         self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(-10000.0,-10000.0)))
-        self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(x,y)))
+        if verify_position is None:
+            self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(x,y)))
+        else:
+            # On Shell a diagonal move out of the top-left hot corner may
+            # stick to the top edge. Clear the edge in two separate frames.
+            time.sleep(.12)
+            self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(x,0.)))
+            time.sleep(.12)
+            self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(0.,y)))
+            time.sleep(.12)
+            verify_position(x,y)
         time.sleep(.04)
         self.call('NotifyPointerButton',self.GLib.Variant('(ib)',(button,True)))
         time.sleep(hold_ms/1000)

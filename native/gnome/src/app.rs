@@ -1191,6 +1191,11 @@ fn build(
         "tooltip-text",
         "Continue with the configured behavior · Ctrl+Shift+Enter",
     );
+    // Moving focus on pointer press can commit raw pinyin before the
+    // clicked handler sees the composition state.
+    for action in [&send, &queue_button, &continue_button] {
+        action.set_focus_on_click(false);
+    }
     let supervision_menu = crate::supervision_ui::Menu::new();
     let image_button = gtk::Button::builder()
         .icon_name("mail-attachment-symbolic")
@@ -5182,6 +5187,10 @@ impl Ui {
                         || entry.is_some_and(|entry| !entry.messages.is_empty())),
             );
         }
+        // Both the ordinary and Router paths above must respect preedit.
+        if self.composer_tools.preedit.get() {
+            self.hold_composer_actions();
+        }
         // Queue is relevant while a turn/send or existing queue needs it; an
         // idle disabled action need not compete with the primary Send button.
         self.queue_button.set_visible(
@@ -5190,6 +5199,13 @@ impl Ui {
                 || state.sending
                 || entry.is_some_and(|entry| !entry.messages.is_empty()),
         );
+    }
+
+    fn hold_composer_actions(&self) {
+        self.send.set_sensitive(false);
+        self.queue_button.set_sensitive(false);
+        self.continue_button.set_sensitive(false);
+        self.composer_shortcuts.set_visible(false);
     }
 
     fn submit(self: &Rc<Self>) {

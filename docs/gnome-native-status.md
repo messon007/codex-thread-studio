@@ -31,9 +31,48 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Chinese input — 2026-12-20
+
+The [review bundle](gnome-native-desktop-check.md#reproduce-chinese-composition-checks)
+uses `f52b6b1`. See `review/ime/` for two pairs of screenshots and the
+test results. The optimized GTK SHA-256 is
+`e28b1a7f74e0dd8f713f582531e380d17fdd3b355948379cd95891a382209ba5`.
+The gateway and diagram worker are unchanged. The 2,096-entry manifest
+SHA-256 is `c321c50face5b091c23a807079264bbb4e27457f6e41e710ce9192c10c521c20`.
+
+On the previous release with Fcitx 5, activating Queue through AT-SPI
+saved only the committed prefix and cleared the composer. Clicking Send
+moved focus and sent literal `ni hao` before the candidate was confirmed.
+GTK now keeps focus on pointer presses and disables submission, Queue
+and Continue during composition. Queue also rejects direct activation
+and preserves ongoing composition when an earlier save finishes. Stop
+remains available during an active reply.
+
+- On Ubuntu 26.04.1 a private GNOME Shell used IBus libpinyin with
+  Wayland text input in light mode and Fcitx 5.1.19 with its GTK4 module
+  in dark mode. The driver checks Wayland pointer coordinates before
+  pressing each button. Moving diagonally from the Shell hot corner in
+  preliminary runs could miss the controls. Those runs do not count.
+- IBus cleared its candidate before the button press. Fcitx kept it
+  open. Ctrl+Enter retained the IBus candidate and committed literal
+  `nihao` to the Fcitx draft. Neither engine submitted a partial turn.
+  After confirmation both sent `Committed prefix 你好` once and saved
+  exactly `Follow-up prefix 你好` to the paused SQLite queue.
+- GTK passed 489 default tests, four fixture checks and the debug
+  Wayland interaction suite. Installed Codex CLI 0.174.0 and OpenCode
+  1.18.31 used isolated local models. Both passed consecutive turns,
+  Stop, single queue resume and restart without replay. The first
+  OpenCode run timed out awaiting streamed text. The provider recorded
+  one new request and a completion. Two unchanged reruns passed.
+  The cause of the timeout remains unconfirmed.
+- The installer tests and manifest verification passed. All 404 gallery
+  screenshots loaded without horizontal overflow at 420 and 1320 pixels.
+  Physical keyboards, the login desktop, external accounts and remote
+  platform CI were outside this check.
+
 ## R4.3 offline startup — 2026-12-20
 
-The [review bundle](gnome-native-desktop-check.md) now uses `1fe8ef1`.
+The preceding [review bundle](gnome-native-desktop-check.md) used `1fe8ef1`.
 The optimized GTK SHA-256 is
 `9dac9e8ce2a05e04919cf70dccd1d7ebaeb565d4b39a254791eea3112b978b54`.
 The gateway SHA-256 is

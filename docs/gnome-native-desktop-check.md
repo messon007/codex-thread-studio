@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-offline-startup--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-chinese-input--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#clean-runtime`. If the selected command is
+Start with `review/index.html#ime`. Type a prefix, then compose a Chinese
+word. Before choosing the candidate, try Send. In an active reply try
+Steer and Queue. Check that the committed prefix stays in the composer,
+nothing is sent or queued and Stop is available during the reply. Some
+engines cancel candidates on click. Compose again if necessary, select
+the word, then queue once and verify the full text.
+
+For offline startup, see `review/index.html#clean-runtime`. If the selected command is
 missing, check the chat area for a single explanation. The other backend
 should stay quiet. Open a local document, edit a copy and save. Select
 Reconnect and check that the document remains open. Check the per-backend
@@ -346,6 +353,26 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce Chinese composition checks
+
+Run these from the native branch on Ubuntu 26.04 amd64 with the private
+GNOME Shell test tools above. Set `BUNDLE` to the complete release directory.
+For the default GNOME Wayland path, use IBus, its GI bindings and a
+`PINYIN` directory with `ibus-libpinyin`, `libpinyin15` and `libpinyin-data`
+extracted together. For the second path install `fcitx5`, `fcitx5-pinyin`
+and `fcitx5-frontend-gtk4` on the test host.
+
+```sh
+python3 scripts/smoke-gnome-ime.py "$BUNDLE" --engine-root "$PINYIN"
+python3 scripts/smoke-gnome-ime.py "$BUNDLE" --fcitx5
+```
+
+Each run uses its own bus, temporary home, GNOME Shell and local test
+providers. Only the second run selects the GTK Fcitx module for the
+application. Inspect `ime-result.json`, `candidate.png` and `paused.png` in
+the printed output directory. The raw Wayland trace contains input text.
+Keep these tests confined to synthetic profiles.
 
 ## Physical checks
 

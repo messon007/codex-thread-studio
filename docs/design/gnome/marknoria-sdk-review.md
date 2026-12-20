@@ -1,5 +1,65 @@
 # MarkNoria GTK SDK 消费方验收
 
+## 2026-12-20 只读传输免去网关预索引
+
+验证对象为单独编译的 Linux 托管网关和 GTK 兼容性程序。普通安装包继续使用
+Studio 的原生阅读器。重新核对 [#36](https://github.com/messon007/marknoria/issues/36)
+和开发分支后，仍使用固定交付 `667e3ec`，沿用下文的独立清单对齐 GTK 绑定。
+
+之前先在网关建立完整文档索引，再逐窗请求源码，控件收到副本后还会建索引。
+现在通过受保护的 `POST /studio/native/markdown/export` 单次请求传输源码。仅在 Linux
+启用 `reader-sdk-check` 并以托管模式启动时注册此路径。普通托管构建、Web
+桌面和远程服务器均未注册。验证程序将 `READER_CACHE_DIR` 指向普通文件，
+使网关不能在此建立文档索引。控件使用自己的独立索引目录。逐格对照时另开
+一个离线模型，仅用于测试。
+
+网关复用项目及共享目录的路径检查，限制为 128 MiB 内的 UTF-8 Markdown。
+在同一文件句柄上先校验内容、计算摘要，再分块传输。文件身份和时间戳变化
+会中止传输。最多并行两个请求，每个请求的待接收队列最多两个 128 KiB 块。
+接收端校验完整长度及 SHA-256 后才交给控件，只授权临时目录中的只读文件。
+取消和替换释放旧响应及临时文件。仍需读取原文两遍、存储一份私有副本。
+本次没有测试网络文件系统、相对资源、批注或保存冲突。
+
+Ubuntu 26.04.1 私有 Wayland 单次结果如下。网关阶段包含启动、拒绝两次越界
+读取、传输、关闭及逐字节复核。真实稿补丁组还传输了一份 4,212,650 字节的
+取消测试样本。控件就绪时间从收到授权后另计。各行不构成同条件性能对比。
+
+| 输入 | 临时长行补丁 | 网关阶段 | GTK 首次就绪 | 结果 |
+| --- | --- | ---: | ---: | --- |
+| 33,574,894 字节，CRLF 表格 | 无 | 1,588 ms | 1,969 ms | 第 9、9909、19816 行逐格一致，Source 到达第 19818 行 |
+| 15,393,870 字节，实际评审稿副本 | 无 | 1,783 ms | 索引失败 | 完成传输后报 `A table row exceeds the prototype event budget` |
+| 同一评审稿副本 | 有 | 1,931 ms | 1,702 ms | 第 1810–1815 行逐格一致。取消索引后保留第 1812 行，关闭及替换均通过 |
+| 209,156 字节，长单元格 | 有 | 916 ms | 82 ms | 取消和替换时已分别写入 57,108 和 24,340 字节，最终复制 203,303 字节 |
+
+小文档的四档截图中，420 像素处仍有工具按钮被裁切，GTK 报告最小宽度 669。
+32 MiB 表格上需要 693 像素，可用宽度为 657。长行补丁只用于临时解包目录。
+绑定版本、长行和窄栏问题尚未解决。不能据此将外部 GTK 控件切为默认阅读器。
+
+### 复测
+
+普通 CI 无需 MarkNoria 私有交付即可运行两端各三项单元测试，覆盖请求身份、
+共享路径与撤权、类型和 UTF-8 边界、文件替换、限流、取消、断流和摘要校验。
+未启用特性时另有一项路由不可用测试。真实控件联调需要固定交付、私有
+Wayland 测试依赖和离线 Cargo 缓存。请单独构建验证网关，避免覆盖安装包。
+
+```sh
+cargo test --locked --offline -p codex-thread-studio --bin codex-thread-studio --no-default-features --features reader-sdk-check export_
+cargo test --locked --offline --manifest-path native/gnome/Cargo.toml --lib --features reader-sdk-check sdk_snapshot::
+cargo test --locked --offline -p codex-thread-studio --bin codex-thread-studio --no-default-features markdown_export_is_absent
+sdk_target="${CARGO_TARGET_DIR:-target}/gateway-sdk-check"
+cargo build --locked --offline -p codex-thread-studio --no-default-features --features reader-sdk-check --release --target-dir "$sdk_target"
+gateway="$sdk_target/release/codex-thread-studio"
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --interrupt --interrupt-index --line 5 --verify-table-line 5
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --document "$CRLF_TABLE" --line 19818 --verify-table-line 9 --verify-table-line 9909 --verify-table-line 19816
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --experiment "$PATCH" --long-table --cell-dialog --interrupt
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --interrupt-index --experiment "$PATCH" --document "$REVIEW_MD" --line 1812 --verify-table-line 1810 --verify-table-line 1811 --verify-table-line 1812 --verify-table-line 1813 --verify-table-line 1814 --verify-table-line 1815
+```
+
+`CRLF_TABLE` 来自 `scripts/smoke-gnome-release-large.py` 生成的 `large-crlf.md`。
+`PATCH` 是下文记录的本地实验文件。移除真实稿命令的 `--experiment "$PATCH"`
+及 `--interrupt-index` 可复现原版超限。下文使用安装包网关的命令及两次索引
+测量均为旧实现记录，需配合 Studio 提交 `8f61d6d` 的脚本和网关。
+
 ## 2026-12-20 GTK 控件索引中断
 
 新增的 `--interrupt-index` 在 Linux 上使用实际索引进程。它和

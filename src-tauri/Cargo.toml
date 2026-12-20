@@ -12,6 +12,8 @@ required-features = ["wayland-webview-prototype"]
 
 [features]
 default = ["desktop"]
+# Private Linux compatibility build for a separately delivered GTK reader.
+reader-sdk-check = []
 desktop = ["dep:tauri", "dep:tauri-build", "dep:gtk", "dep:tao", "dep:webkit2gtk", "dep:wry", "dep:webview2-com"]
 wayland-webview-prototype = ["desktop"]
 windows-native = ["windows-sys/Win32_Security", "windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_Threading"]

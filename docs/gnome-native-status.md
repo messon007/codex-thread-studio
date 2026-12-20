@@ -31,6 +31,23 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 GTK SDK source transfer — 2026-12-20
+
+The [separate compatibility host](design/gnome/marknoria-sdk-review.md)
+now receives a single authenticated stream without building a gateway index.
+This Linux endpoint requires a managed gateway built with `reader-sdk-check`.
+The [installed package](#r43-code-inset--2026-12-20) is unchanged.
+The fixed M4 build opened a 32 MiB CRLF table but rejected a long row in
+the 15,393,870-byte review document after successful transfer. An experimental
+patch passed the six targeted row checks. Narrow toolbars and GTK binding
+compatibility remain open alongside the reader integration checks.
+
+Local results were 495 native tests passed (4 ignored), 444 workspace tests
+passed with `--no-default-features` (2 ignored), six targeted feature tests
+and a separate ordinary-build route exclusion check passed. Clippy completed
+with warnings. The new GNOME CI steps ran locally without the private SDK.
+Hosted CI and physical desktop review remain outstanding.
+
 ## R4.3 Code inset — 2026-12-20
 
 The previous package put the entire table 55 px from the reading edge

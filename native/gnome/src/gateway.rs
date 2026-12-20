@@ -268,13 +268,13 @@ impl Api {
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         Err(response_error(status, &value))
     }
-    pub(crate) async fn response_bytes(
+    pub(crate) async fn request(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
         document: Option<&str>,
-    ) -> Result<(reqwest::StatusCode, Vec<u8>, reqwest::header::HeaderMap), String> {
+    ) -> Result<reqwest::Response, String> {
         self.check_active()?;
         if !(path.starts_with("/studio/") || path.starts_with("/opencode/"))
             || path.contains('#')
@@ -298,6 +298,17 @@ impl Api {
             .send()
             .await
             .map_err(|e| format!("Gateway request failed: {}", e.without_url()))?;
+        Ok(response)
+    }
+
+    pub(crate) async fn response_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        document: Option<&str>,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>, reqwest::header::HeaderMap), String> {
+        let response = self.request(method, path, body, document).await?;
         let status = response.status();
         let headers = response.headers().clone();
         let bytes =

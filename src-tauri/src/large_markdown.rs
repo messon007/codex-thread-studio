@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+#[path = "native_markdown_export.rs"]
+mod native_export;
 #[path = "native_markdown_source.rs"]
 mod native_source;
 use crate::{
@@ -11,6 +14,8 @@ use axum::{
     Json,
 };
 use marknoria::server::Service;
+#[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+pub(super) use native_export::export;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -34,6 +39,8 @@ struct Reader {
 #[derive(Clone)]
 pub struct Readers {
     entries: Arc<Mutex<HashMap<String, Reader>>>,
+    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+    exports: Arc<tokio::sync::Semaphore>,
     opening: Arc<tokio::sync::Semaphore>,
     client: reqwest::Client,
     locating: Arc<tokio::sync::Semaphore>,
@@ -45,6 +52,8 @@ impl Default for Readers {
     fn default() -> Self {
         Self {
             entries: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+            exports: Arc::new(tokio::sync::Semaphore::new(2)),
             opening: Arc::new(tokio::sync::Semaphore::new(1)),
             locating: Arc::new(tokio::sync::Semaphore::new(1)),
             projecting: Arc::new(tokio::sync::Semaphore::new(1)),

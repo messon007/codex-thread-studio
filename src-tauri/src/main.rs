@@ -843,7 +843,7 @@ fn run_remote_server(options: ServeOptions) -> Result<(), String> {
         GatewayHost::Remote
     };
     let (state, _, _profile_lock) = initialize_gateway(security, false, host)?;
-    let router = gateway_router(state);
+    let router = gateway_router_for(state, host);
 
     println!("Codex Thread Studio remote server is listening on {origin}");
     println!("Forward the same port over SSH, then open: {access_url}");
@@ -1003,8 +1003,23 @@ fn lock_studio_profile(preferences_path: &std::path::Path) -> Result<fs::File, S
     Ok(file)
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn gateway_router(state: GatewayState) -> Router {
-    let protected = Router::new()
+    gateway_router_for(state, GatewayHost::Desktop)
+}
+
+fn gateway_router_for(state: GatewayState, _host: GatewayHost) -> Router {
+    let protected = Router::new();
+    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+    let protected = if _host == GatewayHost::Managed {
+        protected.route(
+            "/studio/native/markdown/export",
+            axum::routing::post(large_markdown::export).layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+    } else {
+        protected
+    };
+    let protected = protected
         .route("/studio/native/info", get(native_gateway_info))
         .route(
             "/studio/native/conversation/read",
@@ -6891,6 +6906,140 @@ mod tests {
             invalid_target.end_line = Some(2);
         }
         assert!(validate_preferences(&invalid).is_err());
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "reader-sdk-check")))]
+    #[tokio::test]
+    async fn markdown_export_is_absent_from_regular_managed_builds() {
+        let app = gateway_router_for(
+            secured_test_gateway(GatewaySecurity::disabled_for_tests()),
+            GatewayHost::Managed,
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/studio/native/markdown/export")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+    #[tokio::test]
+    async fn markdown_export_is_managed_authenticated_confined_and_bounded() {
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        const URL: &str = "/studio/native/markdown/export";
+        let state =
+            secured_test_gateway(GatewaySecurity::for_tests("http://127.0.0.1:41234", TOKEN));
+        let project = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let body = b"# hello\r\n";
+        let path = shared.path().join("sample.md");
+        fs::write(&path, body).unwrap();
+        let link = project.path().join("link.md");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let post = |path: &std::path::Path, auth: bool| {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri(URL)
+                .header(header::HOST, "127.0.0.1:41234")
+                .header(header::CONTENT_TYPE, "application/json");
+            if auth {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+            }
+            builder
+                .body(Body::from(
+                    json!({"root":project.path(),"path":path}).to_string(),
+                ))
+                .unwrap()
+        };
+        for host in [GatewayHost::Desktop, GatewayHost::Remote] {
+            assert_eq!(
+                gateway_router_for(state.clone(), host)
+                    .oneshot(post(&path, true))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        let app = gateway_router_for(state.clone(), GatewayHost::Managed);
+        assert_eq!(
+            app.clone()
+                .oneshot(post(&path, false))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for denied in [&path, &link] {
+            assert_eq!(
+                app.clone()
+                    .oneshot(post(denied, true))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        state
+            .shared_document_directories
+            .lock()
+            .unwrap()
+            .push(shared.path().to_str().unwrap().into());
+        let response = app.clone().oneshot(post(&link, true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(response.headers()["x-studio-source-sha256"].len(), 64);
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 100)
+                .await
+                .unwrap()
+                .as_ref(),
+            body
+        );
+        state.shared_document_directories.lock().unwrap().clear();
+        assert_eq!(
+            app.clone()
+                .oneshot(post(&link, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let large = project.path().join("large.md");
+        fs::write(&large, vec![b'x'; 1024 * 1024]).unwrap();
+        let first = app.clone().oneshot(post(&large, true)).await.unwrap();
+        let second = app.clone().oneshot(post(&large, true)).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(
+            app.clone()
+                .oneshot(post(&large, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        drop((first, second));
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let response = app.clone().oneshot(post(&large, true)).await.unwrap();
+                if response.status() != StatusCode::TOO_MANY_REQUESTS {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(not(windows))]

@@ -85,9 +85,9 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--long-table", action="store_true", help="Generate a large UTF-8 table row and check its neighbors")
     source.add_argument("--document", type=Path, help="Test a private copy of a Markdown file with headings")
-    parser.add_argument("--gateway", type=Path, help="Exercise the installed Studio gateway before granting a snapshot to GTK")
+    parser.add_argument("--gateway", type=Path, help="Use a private Linux gateway built with --features reader-sdk-check")
     parser.add_argument("--interrupt", action="store_true",
-                        help="Replace and cancel gateway exports after the first source window")
+                        help="Replace and cancel in-flight gateway transfers after receiving bytes")
     parser.add_argument("--interrupt-index", action="store_true",
                         help="Cancel, close and replace active GTK index workers on Linux")
     parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
@@ -166,6 +166,9 @@ def main():
                 env["STUDIO_SDK_INTERRUPT"] = "1"
             if args.interrupt_index:
                 env["STUDIO_SDK_INTERRUPT_INDEX"] = "1"
+            # A regular file cannot contain a MarkNoria document cache.
+            # A regression to the gateway's indexed open must fail here.
+            (home / "reader-cache").write_bytes(b"no gateway index")
             snapshots = home / "snapshots"
             snapshots.mkdir(mode=0o700)
             env.update(STUDIO_SDK_GATEWAY="1", CODEX_THREAD_STUDIO_GATEWAY_BIN=str(gateway),
@@ -185,6 +188,8 @@ def main():
             ], cwd=home, env=private, timeout=160 if args.gateway else 60, check=True)
         if args.gateway and not (home / "snapshot-removed").is_file():
             raise RuntimeError("Gateway snapshot cleanup was not verified")
+        if args.gateway and (home / "reader-cache").read_bytes() != b"no gateway index":
+            raise RuntimeError("Gateway index sentinel changed")
         if args.gateway and any(snapshots.glob("studio-snapshot-*")):
             raise RuntimeError("Gateway export left a private snapshot directory")
         if args.interrupt and not (home / "interrupt-verified").is_file():
@@ -207,7 +212,7 @@ def main():
                 shutil.copyfile(home / name, args.snapshots / name)
         print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
                           "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
-                          "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt,
+                          "gatewayCacheBlocked": bool(args.gateway), "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt,
                           "interruptIndex": args.interrupt_index, "sourceLine": args.line, "bytes": fixture.stat().st_size}))
 
 

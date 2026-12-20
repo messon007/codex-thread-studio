@@ -81,6 +81,11 @@ jobs:
         run: cargo test -p studio-svg-resources --locked
       - name: Test native models and security
         run: cargo test --manifest-path native/gnome/Cargo.toml --locked
+      - name: Test the read-only GTK handoff without an external SDK
+        run: |
+          cargo test -p codex-thread-studio --bin codex-thread-studio --no-default-features --features reader-sdk-check --locked export_
+          cargo test --manifest-path native/gnome/Cargo.toml --lib --features reader-sdk-check --locked sdk_snapshot::
+          rustfmt --edition 2024 --check scripts/test-support/marknoria-host.rs
       - name: Fetch locked native sources for platform notices
         run: cargo fetch --manifest-path native/gnome/Cargo.toml --locked
       - name: Verify native Linux HTTPS transport notices

@@ -61,17 +61,20 @@ fn gateway_snapshot(root: &std::path::Path) -> (Snapshot, Option<Snapshot>) {
     let (input, candidate) = glib::MainContext::default().block_on(async {
         if interrupt {
             // Drop a partial export with no replacement, then replace the
-            // second one. Both cancellations must run their Close operation.
+            // second one. Neither may leave a grant or a partial file.
             for action in ["cancel", "replace"] {
                 loader.open(&project, &pending).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(30);
-                while loader.copied_windows() == 0 {
+                while loader.copied_bytes() == 0 {
                     assert!(Instant::now() < deadline && !background.is_finished());
                     glib::timeout_future(Duration::from_millis(2)).await;
                 }
-                let windows = loader.copied_windows();
-                assert!(windows < 32, "Export had already completed");
-                eprintln!("{action} after {windows} source windows");
+                let copied = loader.copied_bytes();
+                assert!(
+                    copied < pending.metadata().unwrap().len() as usize,
+                    "Export had already completed"
+                );
+                eprintln!("{action} after {copied} bytes");
                 if action == "cancel" {
                     loader.cancel();
                     assert!(loader.receive().await.is_err());
@@ -117,14 +120,14 @@ fn gateway_snapshot(root: &std::path::Path) -> (Snapshot, Option<Snapshot>) {
     let (last, gap, ticks) = tick.get();
     if let Some(candidate) = &candidate {
         eprintln!(
-            "Separate pending GTK input: {} bytes in {} windows",
-            candidate.bytes, candidate.windows
+            "Separate pending GTK input: {} bytes in {} chunks",
+            candidate.bytes, candidate.chunks
         );
     }
     eprintln!(
-        "Gateway {} bytes in {} windows, outside path and symlink denied, {}ms elapsed, {} GTK ticks, {}ms max gap",
+        "Gateway {} bytes in {} chunks, outside path and symlink denied, {}ms elapsed, {} GTK ticks, {}ms max gap",
         input.bytes,
-        input.windows,
+        input.chunks,
         timer.elapsed().as_millis(),
         ticks,
         gap.max(last.elapsed()).as_millis()

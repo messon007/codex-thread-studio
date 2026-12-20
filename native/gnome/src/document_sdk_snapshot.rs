@@ -1,10 +1,8 @@
 //! Read-only input for path-based GTK consumers. Never grant the original
 //! project path or expose gateway credentials to a reader worker.
-use super::{handle, Message, Reply, Request};
 use crate::gateway::{Api, GatewayLaunch};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -21,7 +19,7 @@ pub struct Snapshot {
     _directory: tempfile::TempDir,
     pub revision: String,
     pub bytes: usize,
-    pub windows: usize,
+    pub chunks: usize,
 }
 
 impl Snapshot {
@@ -34,7 +32,7 @@ type SnapshotResult = Result<Snapshot, String>;
 struct RequestSlot {
     project: PathBuf,
     document: PathBuf,
-    windows: Arc<AtomicUsize>,
+    progress: Arc<AtomicUsize>,
     reply: oneshot::Sender<SnapshotResult>,
 }
 
@@ -43,7 +41,7 @@ struct RequestSlot {
 pub struct SnapshotLoader {
     requests: async_channel::Sender<RequestSlot>,
     pending: Option<oneshot::Receiver<SnapshotResult>>,
-    windows: Arc<AtomicUsize>,
+    progress: Arc<AtomicUsize>,
 }
 
 impl SnapshotLoader {
@@ -53,7 +51,7 @@ impl SnapshotLoader {
             Self {
                 requests,
                 pending: None,
-                windows: Arc::default(),
+                progress: Arc::default(),
             },
             receiver,
         )
@@ -66,7 +64,7 @@ impl SnapshotLoader {
             .force_send(RequestSlot {
                 project: project.to_owned(),
                 document: document.to_owned(),
-                windows: Arc::clone(&self.windows),
+                progress: Arc::clone(&self.progress),
                 reply,
             })
             .map_err(|_| "Snapshot worker stopped")?;
@@ -76,11 +74,11 @@ impl SnapshotLoader {
 
     pub fn cancel(&mut self) {
         self.pending = None;
-        self.windows = Arc::default();
+        self.progress = Arc::default();
     }
 
-    pub fn copied_windows(&self) -> usize {
-        self.windows.load(Ordering::Relaxed)
+    pub fn copied_bytes(&self) -> usize {
+        self.progress.load(Ordering::Relaxed)
     }
 
     pub async fn receive(&mut self) -> SnapshotResult {
@@ -133,7 +131,7 @@ async fn run_private(
                 .api
                 .json_status(
                     reqwest::Method::POST,
-                    "/studio/native/markdown/open-readonly",
+                    EXPORT,
                     &serde_json::json!({"root":project, "path":forbidden}),
                 )
                 .await?;
@@ -149,129 +147,113 @@ async fn run_private(
     result
 }
 
+const EXPORT: &str = "/studio/native/markdown/export";
+const MAX_SOURCE: u64 = 128 * 1024 * 1024;
+
 async fn capture(api: &Api, slot: &mut RequestSlot) -> SnapshotResult {
-    // Opening creates server state. Finish that request even after cancellation
-    // so its reader ID is available to the common Close path below.
-    let RequestSlot {
-        project,
-        document,
-        windows: progress,
-        reply,
-    } = slot;
-    let mut sessions = HashMap::new();
-    let message = |request| Message {
-        key: 1,
-        generation: 1,
-        serial: 1,
-        request,
-    };
-    let path = |p: &Path| p.to_str().map(str::to_owned).ok_or("Expected UTF-8 path");
-    let opened = handle(
-        api,
-        &mut sessions,
-        &message(Request::Open {
-            root: path(project)?,
-            path: path(document)?,
-            read_only: true,
-        }),
-    )
-    .await?;
-    let copy = async {
-        if !matches!(
-            opened,
-            Reply::Open {
-                read_only: true,
-                ..
-            }
-        ) {
-            return Err("Gateway did not confirm a read-only document".into());
-        }
-        let index = loop {
-            match handle(api, &mut sessions, &message(Request::Index)).await? {
-                Reply::Index(Some(index)) => break index,
-                Reply::Index(None) => tokio::time::sleep(Duration::from_millis(40)).await,
-                _ => return Err("Missing document index".into()),
-            }
-        };
-        // Only Markdown is supported here. Use a fresh private file, outside
-        // the project, with no sibling assets, sidecars or original filename.
-        let directory = tempfile::Builder::new()
-            .prefix("studio-snapshot-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .map_err(|e| e.to_string())?;
-        let mut output = tempfile::Builder::new()
-            .prefix("studio-reader-")
-            .suffix(".md")
-            .tempfile_in(directory.path())
-            .map_err(|e| e.to_string())?;
-        let mut digest = Sha256::new();
-        let (mut bytes, mut windows) = (0, 0);
-        while bytes < index.source_bytes {
-            let request = message(Request::Source {
-                line: 1,
-                offset: Some(bytes),
-                previous: false,
-            });
-            let Reply::Source(window) = handle(api, &mut sessions, &request).await? else {
-                return Err("Missing source window".into());
-            };
-            output
-                .write_all(window.text.as_bytes())
-                .map_err(|e| e.to_string())?;
-            digest.update(window.text.as_bytes());
-            bytes = window.end;
-            windows += 1;
-            progress.store(windows, Ordering::Relaxed);
-        }
-        let revision = digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        if revision != index.revision {
-            return Err("Document snapshot did not match its index".into());
-        }
-        let mut permissions = output
-            .as_file()
-            .metadata()
-            .map_err(|e| e.to_string())?
-            .permissions();
-        permissions.set_readonly(true);
-        output
-            .as_file()
-            .set_permissions(permissions)
-            .map_err(|e| e.to_string())?;
-        Ok(Snapshot {
-            file: output.into_temp_path(),
-            _directory: directory,
-            revision: index.revision.clone(),
-            bytes,
-            windows,
-        })
-    };
-    let result = tokio::select! {
+    // No server reader object to close. Dropping the HTTP body cancels the
+    // bounded producer, including a pending revision scan.
+    let copy = transfer(api, &slot.project, &slot.document, &slot.progress);
+    tokio::select! {
         biased;
-        _ = reply.closed() => Err("Document export cancelled".into()),
+        _ = slot.reply.closed() => Err("Document export cancelled".into()),
         result = tokio::time::timeout(Duration::from_secs(90), copy) =>
             result.unwrap_or_else(|_| Err("Document export timed out".into())),
-    };
-    handle(api, &mut sessions, &message(Request::Close)).await?;
-    result
+    }
+}
+
+async fn transfer(
+    api: &Api,
+    project: &Path,
+    document: &Path,
+    progress: &AtomicUsize,
+) -> SnapshotResult {
+    let body = serde_json::json!({
+        "root":project.to_str().ok_or("Expected UTF-8 project path")?,
+        "path":document.to_str().ok_or("Expected UTF-8 document path")?,
+    });
+    let mut response = api
+        .request(reqwest::Method::POST, EXPORT, Some(&body), None)
+        .await?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!("Markdown export failed: {}", response.status()));
+    }
+    if response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        != Some("application/octet-stream")
+    {
+        return Err("Unexpected Markdown export format".into());
+    }
+    let size = response
+        .content_length()
+        .filter(|&n| n <= MAX_SOURCE)
+        .ok_or("Invalid Markdown export size")? as usize;
+    let revision = response
+        .headers()
+        .get("x-studio-source-sha256")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Missing document revision")?
+        .to_owned();
+
+    // Never create a file in the project or write the original filename.
+    let directory = tempfile::Builder::new()
+        .prefix("studio-snapshot-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let mut output = tempfile::Builder::new()
+        .prefix("studio-reader-")
+        .suffix(".md")
+        .tempfile_in(directory.path())
+        .map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut bytes = 0;
+    let mut chunks = 0;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Incomplete Markdown export")?
+    {
+        if chunk.len() > size - bytes {
+            return Err("Markdown export exceeded its declared size".into());
+        }
+        output.write_all(&chunk).map_err(|e| e.to_string())?;
+        digest.update(&chunk);
+        bytes += chunk.len();
+        chunks += 1;
+        progress.store(bytes, Ordering::Relaxed);
+    }
+    let actual = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if bytes != size || revision != actual {
+        return Err("Document snapshot did not match the gateway revision".into());
+    }
+    output
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o400))
+        .map_err(|e| e.to_string())?;
+    Ok(Snapshot {
+        file: output.into_temp_path(),
+        _directory: directory,
+        revision,
+        bytes,
+        chunks,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_http;
-    use serde_json::json;
     use tokio::io::AsyncWriteExt;
     const PROJECT: &str = "/private";
     const DOCUMENT: &str = "/private/new.md";
-
-    fn opened() -> serde_json::Value {
-        json!({"readerId":"abc","readOnly":true,"root":PROJECT,"path":DOCUMENT})
-    }
 
     #[tokio::test]
     async fn latest_request_replaces_queued_and_unclaimed_results() {
@@ -298,7 +280,7 @@ mod tests {
                 file,
                 _directory: directory,
                 bytes: 0,
-                windows: 0,
+                chunks: 0,
                 revision: String::new()
             }))
             .is_ok());
@@ -309,85 +291,108 @@ mod tests {
         assert!(requests.recv().await.unwrap().reply.is_closed());
     }
 
-    #[tokio::test]
-    async fn cancelled_open_and_stalled_index_both_close_the_gateway_reader() {
-        let exercise = async {
-            for cancel_at_open in [true, false] {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let api = Api::from_access_url(&format!(
-                    "http://{}/#token=0123456789abcdef0123456789abcdef",
-                    listener.local_addr().unwrap()
-                ))
-                .unwrap();
-                let (mut loader, requests) = SnapshotLoader::channel();
-                let task = tokio::spawn(async move { serve(&api, requests).await });
-                loader
-                    .open(Path::new(PROJECT), Path::new(DOCUMENT))
-                    .unwrap();
-                let (mut socket, _) = listener.accept().await.unwrap();
-                assert!(test_http::receive(&mut socket)
-                    .await
-                    .starts_with("POST /studio/native/markdown/open-readonly "));
-                if cancel_at_open {
-                    loader.cancel();
-                }
-                let respond = |mut socket: tokio::net::TcpStream, body: String| async move {
-                    let http = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
-                    socket.write_all(http.as_bytes()).await.unwrap();
-                };
-                respond(socket, opened().to_string()).await;
-                if !cancel_at_open {
-                    let (mut stalled, _) = listener.accept().await.unwrap();
-                    assert!(test_http::receive(&mut stalled)
-                        .await
-                        .starts_with("GET /studio/native/markdown/abc/document "));
-                    loader.cancel();
-                    // Hold the index response until the worker has actually
-                    // sent Close. A purely local UI cancellation would hang.
-                    let (close, _) = listener.accept().await.unwrap();
-                    socket = close;
-                } else {
-                    socket = listener.accept().await.unwrap().0;
-                }
-                let close = test_http::receive(&mut socket).await;
-                assert!(close.starts_with("POST /studio/markdown/close "));
-                assert!(close.ends_with(r#"{"id":"abc"}"#));
-                respond(socket, json!({"closed":true}).to_string()).await;
-                drop(loader);
-                task.await.unwrap();
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), exercise)
-            .await
-            .unwrap();
+    fn headers(len: u64, digest: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\nX-Studio-Source-Sha256: {digest}\r\nConnection: close\r\n\r\n")
+    }
+
+    async fn fixture() -> (
+        SnapshotLoader,
+        tokio::net::TcpListener,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = Api::from_access_url(&format!(
+            "http://{}/#token=0123456789abcdef0123456789abcdef",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let (loader, requests) = SnapshotLoader::channel();
+        (
+            loader,
+            listener,
+            tokio::spawn(async move { serve(&api, requests).await }),
+        )
+    }
+    async fn accept(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        let mut socket = listener.accept().await.unwrap().0;
+        let request = test_http::receive(&mut socket).await;
+        assert!(request.starts_with(&format!("POST {EXPORT} ")));
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer 0123456789abcdef0123456789abcdef"));
+        assert!(request.contains(DOCUMENT));
+        socket
     }
 
     #[tokio::test]
-    async fn mismatched_digest_cannot_publish_a_snapshot() {
-        let revision = "a".repeat(64);
-        let (api, log) = test_http::server(vec![
-            (200,opened()),
-            (200,json!({"state":"ready","documentId":"version","index":{"name":"new.md",
-                "revision":revision,"sourceBytes":4,"sourceLines":1,"pages":[],"tables":[],"toc":[]}})),
-            (200,json!({"revision":revision,"result":{"line":1,"endLine":1,"start":0,"end":4,"text":"bad!"}})),
-            (200,json!({"closed":true})),
-        ]).await;
-        let (mut loader, requests) = SnapshotLoader::channel();
-        let task = tokio::spawn(async move { serve(&api, requests).await });
-        loader
-            .open(Path::new(PROJECT), Path::new(DOCUMENT))
-            .unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(4), loader.receive())
-            .await
-            .unwrap();
-        assert_eq!(
-            result.err().unwrap(),
-            "Document snapshot did not match its index"
-        );
-        drop(loader);
-        task.await.unwrap();
-        let log = log.await.unwrap();
-        assert!(log[2].to_lowercase().contains("x-reader-document: version"));
-        assert!(log[3].starts_with("POST /studio/markdown/close "));
+    async fn cancellation_drops_stalled_headers_and_partial_bodies_before_next_request() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            use tokio::io::AsyncReadExt;
+            let (mut loader, listener, task) = fixture().await;
+            for partial in [false, true] {
+                loader
+                    .open(Path::new(PROJECT), Path::new(DOCUMENT))
+                    .unwrap();
+                let mut socket = accept(&listener).await;
+                if partial {
+                    socket
+                        .write_all(format!("{}part", headers(100, &"a".repeat(64))).as_bytes())
+                        .await
+                        .unwrap();
+                    while loader.copied_bytes() < 4 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                loader.cancel();
+                assert_eq!(socket.read(&mut [0u8; 1]).await.unwrap(), 0);
+                assert_eq!(loader.copied_bytes(), 0);
+            }
+            drop(loader);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_bounded_complete_and_matching_export_is_published() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut loader, listener, task) = fixture().await;
+            let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+            for invalid in [
+                headers(MAX_SOURCE + 1, empty),
+                headers(0, ""),
+                headers(0, &"a".repeat(64)),
+                format!("{}bad!", headers(4, empty)),
+                format!("{}bad!", headers(8, empty)),
+                headers(0, empty).replace("application/octet-stream", "text/html"),
+            ] {
+                loader
+                    .open(Path::new(PROJECT), Path::new(DOCUMENT))
+                    .unwrap();
+                let mut socket = accept(&listener).await;
+                socket.write_all(invalid.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+                assert!(loader.receive().await.is_err());
+            }
+            loader
+                .open(Path::new(PROJECT), Path::new(DOCUMENT))
+                .unwrap();
+            accept(&listener)
+                .await
+                .write_all(headers(0, empty).as_bytes())
+                .await
+                .unwrap();
+            let file = loader.receive().await.unwrap();
+            assert_eq!(file.bytes, 0);
+            let path = file.path().to_owned();
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o400);
+            drop(file);
+            assert!(!path.exists());
+            drop(loader);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

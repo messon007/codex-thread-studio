@@ -4,12 +4,21 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-linked-document-returns--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-desktop-focus-and-sidebar--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#session-links`. Open a Markdown file from
+Start with `review/index.html#desktop-focus`. With Studio closed, open a
+Markdown file from GNOME Files. Press Tab once after Preview appears.
+The caret should enter the document. Close Studio, start it without a
+file and type into the composer. Select part of the draft, then open a
+file from GNOME Files. Check that the selection survives. At the top
+of a grouped sidebar, check the first project name and count. Repeat
+with large text. Scroll down and check that a background notification
+leaves the list in place.
+
+Continue with `review/index.html#session-links`. Open a Markdown file from
 Files, press Tab to reach Preview and use Ctrl+Enter on a link to a second
 document. Check that Back remains available after reload. Switch to Source,
 change sessions and return. Check the draft, line number and document.
@@ -521,8 +530,27 @@ python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIRECTORY"
 STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIRECTORY"
 ```
 
-Each run prints a new output directory containing screenshots and a local
-document copy. No user profile, provider login or real project is needed.
+Each run prints a new output directory containing screenshots, a local
+document copy and `startup.json`. No user profile, provider login or real
+project is needed. The launcher sets `STUDIO_GNOME_STARTUP_TIMING=1`
+only for the isolated test. The reader deadline remains 15 seconds.
+
+- `observedFromLaunchMs` starts before launching the isolated process.
+  `entryLog` records the first observation of the Rust entry marker.
+  `accessibleApp` and `reader` record the application and the document
+  heading through AT-SPI. `previewFocus` follows one injected Tab.
+  Polling and accessibility calls add latency.
+- `nativeFromEntryMs` starts at Rust entry. The loader and earlier
+  process startup are outside this clock. Include missing stages in a
+  failure report. An offline profile can finish without Catalog or History.
+  The regular session startup check still requires every stage.
+- To compare fresh and cached library reads, use private copies of the
+  userland and installation on the test volume. Before a cold run,
+  request `POSIX_FADV_DONTNEED` on those copies' regular single-link files
+  only. Skip symlinks. Check residency with `fincore` on the private GTK
+  and WebKit libraries. Repeat without eviction for a warm run. Keep
+  independent home directories and run one desktop at a time. Leave
+  system-wide caches intact.
 
 ## Reproduce cold document open
 
@@ -570,7 +598,10 @@ BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-empty
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-create
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-gateway --startup-search
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-input
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-input --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --workspace-focus
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --workspace-focus --large-type
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --draft-visit
 python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
 ```

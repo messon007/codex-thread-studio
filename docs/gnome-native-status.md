@@ -31,6 +31,68 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Desktop focus and sidebar — 2026-12-21
+
+The [review bundle](gnome-native-desktop-check.md) pairs GTK `b680705`
+with gateway `7832391`. Opening a Markdown file in a new window formerly
+sent Tab to Find in conversation in both English and Chinese. The initial
+focus is now on the document header. One Tab enters Preview. The normal
+chat launch still accepts typing while history loads. A later desktop
+Open keeps the existing draft selection.
+
+In the previous 1280 × 850 launch, the project heading occupied y=134–151
+above a list beginning at y=153. Both launch and restart reproduced the
+clipping. The sidebar now restores the top after GTK lays out the new
+rows when the list was at the top and the selection was empty or first.
+In the optimized build the first heading ran from y=157 to 174 on both
+launch and restart. With 20 px interface text it ran from y=163 to 186
+in a viewport starting at y=159. One wheel event moved the next project
+from y=404 to 342. It stayed at y=342 when another session completed.
+The first test tried to measure the initial heading after it scrolled
+out of the GTK accessibility tree. The regression now uses the project
+that remains visible through the scroll and notification.
+
+The [isolated Ubuntu 26.04 runtime](gnome-native-desktop-check.md#optional-isolated-ubuntu-runtime-check)
+opened a 115-byte Markdown file from a private installation on rotational
+storage. Neither CLI was present. All times are milliseconds. The entry
+marker, accessible application and reader columns count from process
+launch. The GTK paint column counts from native entry.
+
+| Run | Entry marker | GTK paint | Accessible application | Reader |
+| --- | ---: | ---: | ---: | ---: |
+| 3c5641f cold 1 | 2819 | 5931 | 8725 | 9881 |
+| 3c5641f warm | 53 | 1277 | 1314 | 1670 |
+| 3c5641f cold 2 | 3076 | 5340 | 8402 | 9561 |
+| b680705 cold | 3380 | 5304 | 8711 | 9804 |
+| b680705 warm | 52 | 1253 | 1314 | 1688 |
+| b680705 warm Chinese dark | 53 | 1230 | 1264 | 1550 |
+
+The first two cold tests used the previous GTK binary with fresh profiles
+and private copies of system libraries and executables. GTK and WebKit
+showed zero resident pages before each cold run. A warm run reused cached
+files with a fresh profile. The earlier 15-second timeout remains
+unexplained. Cold file reads contributed substantial delay in these runs.
+These observations do not measure a physical display or the cost of
+Markdown parsing in isolation.
+
+The release passed 74 navigation and workspace checks under isolated
+GNOME Wayland displays. Installed D-Bus Activate and Open, notification
+handling, cold reader keyboard focus and the existing-window composer
+selection passed. Default and optional SDK Rust tests passed (503 and
+508 respectively, four ignored per configuration). Native formatting,
+the translation snapshot and 28 Python tests passed. The package
+verifier passed. All 642 gallery links resolved. Screenshots loaded
+without horizontal overflow at both 1320 and 420 px.
+
+Local run logs are under
+`/media/rui/studio-native-quality-build/tmp/r43-cold-timing-dec21/`.
+The SHA-256 of the delivered `SHA256SUMS` is
+`99330a4a7a6bef3d32b24c66de19e0c4165d1e46f6ed276b251bbdb24aa48681`.
+
+See `review/index.html#desktop-focus` and `review/desktop-focus/` for the
+screenshots, timing reports and executable hashes. Hardware, external
+provider accounts, fresh hosted CI and user acceptance remain open.
+
 ## R4.3 Linked document returns — 2026-12-21
 
 The [review package](gnome-native-desktop-check.md) pairs GTK `3c5641f`

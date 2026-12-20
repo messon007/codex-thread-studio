@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-linked-document-returns--2026-12-21).
+[current inventory](gnome-native-status.md#r43-desktop-focus-and-sidebar--2026-12-21).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -35,6 +35,9 @@ The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
 and `review/index.html` for the combined gallery. The latest group in
+`review/desktop-focus/` shows the first project, a scrolled session list,
+desktop file activation and a preserved composer selection. See the launch
+timings beside the screenshots. The earlier group in
 `review/session-links/` shows a linked document before and after a session
 switch and the return to Files. The earlier group in
 `review/status-live/` shows the session status dialog before and after an

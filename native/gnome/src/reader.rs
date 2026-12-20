@@ -309,12 +309,30 @@ mod marks;
 
 use crate::viewport::ListPosition;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gateway {
+    Starting,
+    LaunchFailed,
+    Ready,
+    Disconnected,
+}
+
+impl Gateway {
+    fn startup_status(self) -> Option<&'static str> {
+        match self {
+            Self::Starting => Some("Starting gateway…"),
+            Self::LaunchFailed => Some("Gateway could not start. Use Reconnect to try again."),
+            Self::Ready | Self::Disconnected => None,
+        }
+    }
+}
+
 pub struct Reader {
     marks: marks::Marks,
     query_button: gtk::Button,
     query: RefCell<Option<Rc<crate::reader_query_ui::Jq>>>,
     sql_query: RefCell<Option<Rc<crate::reader_sql_ui::Sql>>>,
-    gateway_available: Cell<bool>,
+    gateway: Cell<Gateway>,
     session_valid: Cell<bool>,
     pub image_renderer: RefCell<Option<Rc<crate::images_ui::Renderer>>>,
     diagram_preferences: RefCell<Option<Rc<dyn Fn()>>>,
@@ -336,6 +354,9 @@ pub struct Reader {
     back: gtk::Button,
     visits: RefCell<Vec<Visit>>,
     status: gtk::Label,
+    pending_spinner: gtk::Spinner,
+    reconnect: gtk::Button,
+    reload: gtk::Button,
     footer_line: Cell<Option<usize>>,
     notice: gtk::Label,
     modes: [gtk::ToggleButton; 3],
@@ -400,7 +421,9 @@ impl Reader {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
         self.flow_epoch.set(self.flow_epoch.get().wrapping_add(1));
-        self.flow_diagrams.reset();
+        if self.gateway.get().startup_status().is_none() {
+            self.flow_diagrams.reset();
+        }
         for table in self
             .flow_tables
             .borrow_mut()
@@ -1091,12 +1114,37 @@ impl Reader {
         bind_source_names(&source_view, &edit_view);
         let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
         stack.add_named(&preview_scroll, Some("preview"));
-        // Never remap the previous file or source page while waiting on the
-        // gateway. The footer already describes the pending operation.
-        stack.add_named(
-            &gtk::Box::new(gtk::Orientation::Vertical, 0),
-            Some("pending"),
-        );
+        // Keep the last document offscreen. The same localized status
+        // moves into the empty body until there is something to read.
+        let pending = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        pending.set_valign(gtk::Align::Center);
+        pending.set_halign(gtk::Align::Center);
+        pending.set_margin_start(18);
+        pending.set_margin_end(18);
+        let pending_spinner = gtk::Spinner::builder()
+            .halign(gtk::Align::Center)
+            .width_request(24)
+            .height_request(24)
+            .build();
+        let message = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .justify(gtk::Justification::Center)
+            .max_width_chars(40)
+            .lines(4)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let reconnect = gtk::Button::builder()
+            .action_name("win.reconnect")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .visible(false)
+            .build();
+        crate::i18n_ui::bind(&reconnect, "label", "Reconnect");
+        pending.append(&pending_spinner);
+        pending.append(&message);
+        pending.append(&reconnect);
+        stack.add_named(&pending, Some("pending"));
         let source_scroll = gtk::ScrolledWindow::builder().child(&source_view).build();
         // GTK 4.22 can change the estimated height of wrapped text during
         // the first snapshot, invalidating the scrollbar trough mid-paint.
@@ -1184,9 +1232,16 @@ impl Reader {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         status.add_css_class("caption");
+        status
+            .bind_property("label", &message, "label")
+            .sync_create()
+            .build();
         let previous = icon("go-previous-symbolic", "Previous page");
         let next = icon("go-next-symbolic", "Next page");
-        footer.append(&status);
+        let status_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        status_slot.set_hexpand(true);
+        status_slot.append(&status);
+        footer.append(&status_slot);
         footer.append(&previous);
         footer.append(&next);
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1196,7 +1251,7 @@ impl Reader {
             query_button: query_button.clone(),
             query: RefCell::default(),
             sql_query: RefCell::default(),
-            gateway_available: Cell::new(true),
+            gateway: Cell::new(Gateway::Starting),
             session_valid: Cell::new(true),
             flow_diagrams: crate::chat_diagrams::Renderer::new_viewport_bounded(
                 sender.clone(),
@@ -1222,6 +1277,9 @@ impl Reader {
             back: close.clone(),
             visits: RefCell::default(),
             status,
+            pending_spinner,
+            reconnect,
+            reload: reload.clone(),
             footer_line: Cell::new(None),
             notice,
             modes,
@@ -1483,7 +1541,11 @@ impl Reader {
             let Some(reader) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if reader.widget.is_visible() && reader.state.borrow().generation > 0 {
+            if reader.widget.is_visible()
+                && reader.gateway_available()
+                && reader.session_valid.get()
+                && reader.state.borrow().reader_id.is_some()
+            {
                 reader.request("heartbeat", Request::Heartbeat);
             }
             glib::ControlFlow::Continue
@@ -1531,12 +1593,11 @@ impl Reader {
             &message.request,
             Request::Open { .. } | Request::Resume { .. }
         );
-        let sent =
-            if local || (self.gateway_available.get() && (opening || self.session_valid.get())) {
-                self.sender.try_send(message)
-            } else {
-                Err(mpsc::error::TrySendError::Closed(message))
-            };
+        let sent = if local || (self.gateway_available() && (opening || self.session_valid.get())) {
+            self.sender.try_send(message)
+        } else {
+            Err(mpsc::error::TrySendError::Closed(message))
+        };
         match sent {
             Ok(()) => {
                 self.state.borrow_mut().latest.insert(kind, serial);
@@ -1607,11 +1668,64 @@ impl Reader {
     fn cancel_picker(&self) {
         self.picker.cancel();
         self.open
-            .set_sensitive(self.gateway_available.get() && self.state.borrow().can_open_target());
+            .set_sensitive(self.gateway_available() && self.state.borrow().can_open_target());
+    }
+
+    fn gateway_available(&self) -> bool {
+        self.gateway.get() == Gateway::Ready
+    }
+
+    // The first document actor only exists after the managed handshake.
+    // Keep the current target in State until then. Closing or replacing it
+    // must not leave work in the actor queue, even across a failed launch.
+    pub fn gateway_launch(&self, failed: bool) {
+        if self.gateway.get().startup_status().is_none() {
+            return;
+        }
+        self.gateway.set(if failed {
+            Gateway::LaunchFailed
+        } else {
+            Gateway::Starting
+        });
+        if self.state.borrow().path.is_some() {
+            self.open_when_ready();
+            self.update();
+        }
+    }
+
+    fn open_when_ready(&self) {
+        if self.gateway.get() == Gateway::Disconnected {
+            // A runtime restart revalidates existing edits, or opens this
+            // new target if no snapshot was established before the stop.
+            self.state.borrow_mut().busy = false;
+            crate::i18n_ui::bind(
+                &self.status,
+                "label",
+                "Gateway stopped. Use Reconnect to restart it.",
+            );
+            return;
+        }
+        if let Some(status) = self.gateway.get().startup_status() {
+            crate::i18n_ui::bind(&self.status, "label", status);
+            return;
+        }
+        let request = {
+            let state = self.state.borrow();
+            let (Some(root), Some(path)) = (&state.root, &state.path) else {
+                return;
+            };
+            Request::Open {
+                root: root.to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
+                read_only: self.force_read_only.get(),
+            }
+        };
+        crate::i18n_ui::bind(&self.status, "label", "Opening and indexing…");
+        self.request("open", request);
     }
 
     pub fn gateway_failed(&self, error: &str) {
-        self.gateway_available.set(false);
+        self.gateway.set(Gateway::Disconnected);
         self.session_valid.set(false);
         let mut state = self.state.borrow_mut();
         // In particular, an old Save acknowledgement must not clear text typed
@@ -1638,7 +1752,12 @@ impl Reader {
     }
 
     pub fn gateway_restored(self: &Rc<Self>) {
-        self.gateway_available.set(true);
+        let previous = self.gateway.replace(Gateway::Ready);
+        if previous.startup_status().is_some() {
+            self.open_when_ready();
+            self.update();
+            return;
+        }
         if self.state.borrow().path.is_none() {
             self.session_valid.set(true);
             self.update();
@@ -1679,6 +1798,7 @@ impl Reader {
         let kind = if matches!(request, Request::Resume { .. }) {
             "resume"
         } else {
+            crate::i18n_ui::bind(&self.status, "label", "Opening and indexing…");
             "open"
         };
         self.request(kind, request);
@@ -1955,7 +2075,7 @@ impl Reader {
             }
         };
         self.sync_back();
-        if self.state.borrow().busy {
+        if self.gateway.get().startup_status().is_none() && self.state.borrow().busy {
             // Close is serialized behind the old Open, even if its reply
             // hasn't arrived yet. Retire the old reader even when the new
             // path is denied. The new generation rejects late UI replies.
@@ -2009,7 +2129,6 @@ impl Reader {
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or(&root);
         crate::i18n_ui::literal(&self.path_label, "label", &context.to_string_lossy());
-        crate::i18n_ui::bind(&self.status, "label", "Opening and indexing…");
         self.blocks.remove_all();
         self.reset_outline();
         let saved = self
@@ -2027,14 +2146,7 @@ impl Reader {
             }
         }
         self.source_view.buffer().set_text("");
-        self.request(
-            "open",
-            Request::Open {
-                root: root.to_string_lossy().into_owned(),
-                path: path.to_string_lossy().into_owned(),
-                read_only: self.force_read_only.get(),
-            },
-        );
+        self.open_when_ready();
         self.update();
     }
 
@@ -3303,11 +3415,14 @@ impl Reader {
         }
         self.clear_flow_preview();
         self.cancel_picker();
-        self.request("close", Request::Close);
+        if self.gateway.get().startup_status().is_none() {
+            self.request("close", Request::Close);
+        }
         if let Some(callback) = self.on_closing.borrow().as_ref() {
             callback();
         }
         self.widget.set_visible(false);
+        self.pending_spinner.set_spinning(false);
         self.blocks.remove_all();
         self.reset_outline();
         let generation = self.state.borrow().generation + 1;
@@ -3525,6 +3640,9 @@ impl Reader {
     }
 
     fn toggle_drawer(self: &Rc<Self>, drawer: Drawer) {
+        if self.state.borrow().index.is_none() {
+            return;
+        }
         if self.active_drawer() == Some(drawer) {
             self.close_drawer();
         } else {
@@ -3650,7 +3768,7 @@ impl Reader {
         else {
             return;
         };
-        if !self.gateway_available.get() || !self.session_valid.get() || state.busy || state.dirty {
+        if !self.gateway_available() || !self.session_valid.get() || state.busy || state.dirty {
             return;
         }
         let context = crate::reader_query::Context {
@@ -3689,7 +3807,7 @@ impl Reader {
         else {
             return;
         };
-        if !self.gateway_available.get() || !self.session_valid.get() || state.busy || state.dirty {
+        if !self.gateway_available() || !self.session_valid.get() || state.busy || state.dirty {
             return;
         }
         let context = crate::reader_query::Context {
@@ -3808,7 +3926,7 @@ impl Reader {
 
     fn update(&self) {
         let state = self.state.borrow();
-        let available = self.gateway_available.get() && self.session_valid.get();
+        let available = self.gateway_available() && self.session_valid.get();
         let close_sql = self.sql_query.borrow().as_ref().is_some_and(|query| {
             !available
                 || state.dirty
@@ -3845,9 +3963,26 @@ impl Reader {
             }
         }
         self.open.set_sensitive(
-            self.gateway_available.get() && state.can_open_target() && !self.picker.is_pending(),
+            self.gateway_available() && state.can_open_target() && !self.picker.is_pending(),
         );
         let loaded = state.index.is_some();
+        let pending =
+            self.stack.visible_child_name().as_deref() == Some("pending") && state.path.is_some();
+        let retry = pending
+            && matches!(
+                self.gateway.get(),
+                Gateway::LaunchFailed | Gateway::Disconnected
+            );
+        self.pending_spinner
+            .set_visible(pending && state.busy && !retry);
+        self.pending_spinner
+            .set_spinning(pending && state.busy && !retry);
+        self.reconnect.set_visible(retry);
+        self.status.set_visible(!pending);
+        self.contents.set_sensitive(loaded);
+        self.find.set_sensitive(loaded);
+        self.reload
+            .set_sensitive(self.gateway_available() && !state.busy && !state.dirty);
         self.save
             .set_visible(!self.force_read_only.get() && (state.mode == Mode::Edit || state.dirty));
         self.save

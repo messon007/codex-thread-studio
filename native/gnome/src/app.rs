@@ -455,6 +455,7 @@ struct Ui {
     local_menu: workspace_menu::Menu,
     recovery: RefCell<backend_recovery::Recovery>,
     gateway_stopped: Cell<bool>,
+    launch_error: glib::WeakRef<adw::Toast>,
     streaming: RefCell<streaming_controller::Book>,
     #[cfg(debug_assertions)]
     event_max_ms: std::cell::Cell<u128>,
@@ -1479,6 +1480,7 @@ fn build(
         launch_control,
         recovery: RefCell::new(Default::default()),
         gateway_stopped: Cell::new(false),
+        launch_error: glib::WeakRef::new(),
         translation,
         menu: menu.clone(),
         streaming: RefCell::new(Default::default()),
@@ -2045,32 +2047,7 @@ fn connect(ui: &Rc<Ui>) {
     let weak = Rc::downgrade(ui);
     let open_workspace = Rc::new(move |root: &str, path: &str| {
         if let Some(ui) = weak.upgrade() {
-            use crate::workspace_navigation::FileView;
-            match FileView::for_path(std::path::Path::new(path)) {
-                FileView::Markdown => {
-                    ui.reader.open_project_path(
-                        std::path::Path::new(root),
-                        &std::path::Path::new(root).join(path),
-                        None,
-                        None,
-                    );
-                }
-                FileView::Epub => {
-                    ui.epub.open(root, path);
-                }
-                FileView::Pdf => {
-                    ui.pdf.open(root, path, 0);
-                }
-                FileView::Image => {
-                    ui.image_viewer.open(root, path);
-                }
-                FileView::Table => {
-                    ui.tables.open(root, path);
-                }
-                FileView::Source => {
-                    ui.source.open(root, path);
-                }
-            }
+            ui.open_workspace_path(root, path);
         }
     });
     let open = open_workspace.clone();
@@ -3139,43 +3116,26 @@ impl Ui {
     }
     fn open_local_file(self: &Rc<Self>, path: &std::path::Path) {
         self.file_picker.cancel();
-        if matches!(
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str(),
-            "md" | "markdown" | "mdown"
-        ) {
-            self.reader.open_path(path);
-        } else if let Some(parent) = path.parent() {
-            if crate::epub::supports(path) {
-                self.epub
-                    .open(&parent.to_string_lossy(), &path.to_string_lossy());
+        if let Some(parent) = path.parent() {
+            self.open_workspace_path(&parent.to_string_lossy(), &path.to_string_lossy());
+        }
+    }
 
-                return;
+    // Desktop activation, Files and Git choose the same native viewer.
+    // Preserve the caller's root for authorization and document links.
+    fn open_workspace_path(self: &Rc<Self>, root: &str, path: &str) {
+        use crate::workspace_navigation::FileView;
+        match FileView::for_path(std::path::Path::new(path)) {
+            FileView::Markdown => {
+                let root = std::path::Path::new(root);
+                self.reader
+                    .open_project_path(root, &root.join(path), None, None);
             }
-            if crate::pdf::supports(path) {
-                self.pdf
-                    .open(&parent.to_string_lossy(), &path.to_string_lossy(), 0);
-
-                return;
-            }
-            if crate::images::supports(path) {
-                self.image_viewer
-                    .open(&parent.to_string_lossy(), &path.to_string_lossy());
-
-                return;
-            }
-            if crate::tables::supports(path) {
-                self.tables
-                    .open(&parent.to_string_lossy(), &path.to_string_lossy());
-
-                return;
-            }
-            self.source
-                .open(&parent.to_string_lossy(), &path.to_string_lossy());
-            self.show_tool("source");
+            FileView::Epub => self.epub.open(root, path),
+            FileView::Pdf => self.pdf.open(root, path, 0),
+            FileView::Image => self.image_viewer.open(root, path),
+            FileView::Table => self.tables.open(root, path),
+            FileView::Source => self.source.open(root, path),
         }
     }
     fn stash_current(&self) {
@@ -4279,13 +4239,17 @@ impl Ui {
     }
 
     fn toast_error(&self, message: &str) {
+        self.toast.add_toast(self.error_toast(message));
+    }
+
+    fn error_toast(&self, message: &str) -> adw::Toast {
         let toast = adw::Toast::new(message);
         toast.set_use_markup(false);
         toast.set_button_label(Some(&crate::language::tr("Copy error")));
         let clipboard = self.window.clipboard();
         let text = message.to_owned();
         toast.connect_button_clicked(move |_| clipboard.set_text(&text));
-        self.toast.add_toast(toast);
+        toast
     }
 
     fn notice(&self, source: &'static str) {
@@ -4513,10 +4477,6 @@ impl Ui {
             self.notice("Starting gateway…");
             return;
         }
-        self.reader.gateway_restored();
-        self.tables.gateway_restored();
-        self.pdf.gateway_restored();
-        self.epub.gateway_restored();
         if !self.state.borrow().startup_ready {
             let generation = {
                 let mut state = self.state.borrow_mut();
@@ -4528,6 +4488,12 @@ impl Ui {
                 .send_replace(crate::gateway_launch::Control::Attempt(generation));
             return;
         }
+        // Before discovery completes, only GatewayAvailable can confirm
+        // that the managed process has accepted this generation.
+        self.reader.gateway_restored();
+        self.tables.gateway_restored();
+        self.pdf.gateway_restored();
+        self.epub.gateway_restored();
         let id = self.state.borrow().backend.clone();
         self.recovery.borrow_mut().forget(&id);
         let backend = {
@@ -5749,11 +5715,23 @@ impl Ui {
                 }
                 match update {
                     crate::startup::Update::Launching => {
+                        if let Some(toast) = self.launch_error.upgrade() {
+                            self.launch_error.set(None);
+                            toast.dismiss();
+                        }
+                        self.reader.gateway_launch(false);
                         crate::i18n_ui::bind(&self.status, "label", "Starting gateway…");
                     }
                     crate::startup::Update::LaunchFailed(error) => {
-                        self.notice("Gateway could not start. Use Reconnect to try again.");
-                        self.toast_error(&error);
+                        self.reader.gateway_launch(true);
+                        crate::i18n_ui::bind(
+                            &self.status,
+                            "label",
+                            "Gateway could not start. Use Reconnect to try again.",
+                        );
+                        let toast = self.error_toast(&error);
+                        self.launch_error.set(Some(&toast));
+                        self.toast.add_toast(toast);
                     }
                     crate::startup::Update::Loaded(event) => {
                         if !self.gateway_stopped.get() {

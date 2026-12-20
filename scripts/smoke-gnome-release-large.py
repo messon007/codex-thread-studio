@@ -76,6 +76,7 @@ def run(bundle, root):
     controlled.enable_clipboard_reader()
     log = (root / 'app.log').open('w')
     launch_time = time.monotonic()
+    timing = metadata.get('openingOnly') or metadata.get('coldOnly')
     command = [str(native)]
     if not metadata.get('openingOnly'):
         command.append(str(root / 'project/reference.md'))
@@ -313,7 +314,7 @@ def run(bundle, root):
         # Normal runs open the reference at startup. For isolated timing,
         # activate the same file only after the conversation accepts a draft.
         files = [('reference.md', metadata['referenceTitle'], False)]
-        if not metadata.get('openingOnly'):
+        if not timing:
             files.extend([('large.md', 'Installed large Markdown', True),
                           ('large-crlf.md', 'Installed large Markdown', True)])
         for filename, title, writable in files:
@@ -327,7 +328,8 @@ def run(bundle, root):
             assert f' · {controlled.GLib.format_size(path.stat().st_size)} · ' in status().get_name()
             continuous = preview_text(title).get_role_name() == 'text'
             opened = round((time.monotonic() - started) * 1000)
-            if metadata.get('openingOnly'):
+            if timing:
+                preview_ms = round((time.monotonic() - launch_time) * 1000)
                 assert desktop.contents(composer) == DRAFT
                 assert digest(path) == metadata[filename]['sha256']
                 break
@@ -487,11 +489,16 @@ def run(bundle, root):
     assert measured['webContentProcessesObserved'] == 0, 'Native Markdown started a web content engine'
     assert not any(token in (root / 'app.log').read_text() for token in ['CRITICAL', 'panicked', 'Gtk-WARNING'])
     runtime.wait_for_provider_exit(root)
-    if metadata.get('openingOnly'):
-        result = dict(ok=True, installedPair=True, desktopEntryHandoff=True,
+    if timing:
+        result = dict(ok=True, installedPair=True, desktopEntryHandoff=metadata['openingOnly'],
                       draftRetained=True, modelTurns=0, memory=measured,
-                      launchToDraftMs=composer_ms, activationToPreviewMs=opened,
-                      bytes=path.stat().st_size)
+                      launchToDraftMs=composer_ms, bytes=path.stat().st_size)
+        if metadata['openingOnly']:
+            result['activationToPreviewMs'] = opened
+        else:
+            # Includes selecting the chat and entering a draft. This observes
+            # both surfaces ready via AT-SPI, not time to first paint.
+            result['launchToDraftAndPreviewMs'] = preview_ms
         (root/'opening.json').write_text(json.dumps(result, indent=2))
         print(json.dumps(result), flush=True)
         return
@@ -509,7 +516,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--reference', type=Path)
-    parser.add_argument('--opening-only', action='store_true',
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument('--cold-only', action='store_true',
+                        help='Launch with the reference and time readiness of both chat and Preview')
+    timing.add_argument('--opening-only', action='store_true',
                         help='Time the reference through the desktop entry after chat is ready')
     parser.add_argument('--reference-cell', type=int, nargs=2, metavar=('LINE', 'COLUMN'),
                         help='Check a long plain table value ending in a searchable suffix (both 1-based)')
@@ -523,8 +533,8 @@ def main():
         parser.error('--reference is required for an actual large Markdown report')
     reference = args.reference.resolve(strict=True)
     assert reference.is_file() and 4 * 1024 * 1024 < reference.stat().st_size < 128 * 1024 * 1024
-    if args.opening_only and args.reference_cell:
-        parser.error('--opening-only does not test cell selection')
+    if (args.opening_only or args.cold_only) and args.reference_cell:
+        parser.error('timing runs do not test cell selection')
     base = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or REPO / 'target/gnome-native-smoke')
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='release-large-', dir=base))
@@ -532,8 +542,8 @@ def main():
     source_hash = digest(reference)
     shutil.copyfile(reference, root / 'project/reference.md')
     documents = ['reference.md']
-    metadata = dict(referenceCell=args.reference_cell, openingOnly=args.opening_only)
-    if not args.opening_only:
+    metadata = dict(referenceCell=args.reference_cell, openingOnly=args.opening_only, coldOnly=args.cold_only)
+    if not (args.opening_only or args.cold_only):
         rows = generate(root / 'project/large.md')
         with (root / 'project/large.md').open('rb') as source, (root / 'project/large-crlf.md').open('wb') as target:
             for line in source:

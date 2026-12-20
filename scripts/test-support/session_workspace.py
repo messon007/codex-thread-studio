@@ -4,7 +4,7 @@ import subprocess
 import time
 
 
-def replace_opening(root, client, visible, composer, shot, check):
+def desktop_launcher(client):
     from gi.repository import Gio, GLib
 
     # Issue desktop Open events directly on the private session bus. Starting
@@ -22,6 +22,82 @@ def replace_opening(root, client, visible, composer, shot, check):
                       GLib.Variant('(asa{sv})', ([file.as_uri()], {})), None,
                       Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
 
+    return launch
+
+
+def cold_open(root, client, visible, composer, shot, check):
+    # Watch actual opens of private fixtures, including work that never
+    # reaches the visible reader. No event details leave this process.
+    import ctypes
+    import os
+    import select
+
+    project = root/'project'
+    mode = (root/'cold-open').read_text()
+
+    def in_reader(name, role):
+        def x(node):
+            return node.get_component_iface().get_extents(client.api.CoordType.WINDOW).x
+        title = visible('final.md', 'label')
+        return title and client.find(lambda node: client.showing(node) and node.get_role_name()==role
+                                     and node.get_name()==name and x(node) >= x(title))
+
+    client.wait('delayed gateway', lambda: (root/'gateway-waiting').exists())
+    client.wait('first file requested', lambda: visible('first.md','label'))
+    launch = desktop_launcher(client)
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert fd >= 0
+    try:
+        for name in ['first.md','second.md']:
+            assert libc.inotify_add_watch(fd, os.fsencode(project/name), 0x20) >= 0  # IN_OPEN
+        field = composer()
+        draft = 'Keep this text while waiting 中文。'
+        client.edit(field, draft)
+        launch(project/'second.md')
+        client.wait('second title', lambda: visible('second.md','label'))
+        if mode == 'close':
+            client.click('Close document')
+            client.wait('closed before launch', lambda: not visible('Close document'))
+        else:
+            launch(project/'final.md')
+            client.wait('final title', lambda: visible('final.md','label'))
+        if mode != 'close':
+            check('waiting state reflects gateway', in_reader('Starting gateway…','label')
+                  and not visible('Opening and indexing…') and not visible('Reconnect','button'))
+            for name in ('Table of contents', 'Search document'):
+                control = client.wait('pending '+name, lambda: visible(name,'button'))
+                check('unavailable before index: '+name, not client.sensitive(control))
+        check('no file reads during startup delay', not select.select([fd],[],[],0)[0])
+        shot('waiting')
+        if mode == 'retry':
+            (root/'fail-once').touch()
+        (root/'allow-gateway').touch()
+        if mode == 'retry':
+            client.wait('launch failure shown', lambda: client.text('Gateway could not start'))
+            client.wait('inline retry', lambda: in_reader('Reconnect','button'))
+            shot('failed')
+            client.click('Reconnect')
+        client.wait('session ready', lambda: visible('Fast','label') and visible('Connected','label'))
+        if mode == 'close':
+            check('closed reader stays closed', not visible('Close document'))
+            # Opening another file is a barrier for earlier reader messages.
+            launch(project/'final.md')
+        client.wait('newest preview', lambda: visible('final.md','label')
+                    and client.contains_text('Verified final content'))
+        check('ready state replaces waiting controls', not visible('Reconnect','button') and
+              not visible('Starting gateway…') and client.sensitive(visible('Search document','button')))
+        if mode == 'retry':
+            client.wait('dismiss stale launch error', lambda: not visible('Copy error','button'))
+        check('draft kept', client.contents(field)==draft)
+        shot('ready')
+        check('retired files never opened', not select.select([fd],[],[],0)[0])
+    finally:
+        os.close(fd)
+
+
+def replace_opening(root, client, visible, composer, shot, check):
+    launch = desktop_launcher(client)
     project = root/'project'
     new = project/'replacement.md'
     marker = 'Read the newer document'

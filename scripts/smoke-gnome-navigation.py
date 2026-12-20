@@ -347,6 +347,11 @@ def inspect(root,bundle):
             # after its private bus and configuration have been verified.
             subprocess.run(['gsettings', 'set', 'org.gnome.desktop.notifications',
                             'show-banners', 'false'], check=True)
+        if (root/'startup-scale').exists():
+            # Application typography arrives after the gateway. Exercise the
+            # waiting and retry surfaces with GNOME's own Large Text first.
+            subprocess.run(['gsettings', 'set', 'org.gnome.desktop.interface',
+                            'text-scaling-factor', '1.25'], check=True)
         owned.enable_clipboard_reader()
         def keys(values):
             for key in values:owned.call('NotifyKeyboardKeysym',GLib.Variant('(ub)',(key,True)))
@@ -378,11 +383,15 @@ def inspect(root,bundle):
             with log_path.open('w') as log:
                 env=dict(os.environ)
                 if (root/'startup-input').exists():
-                    env['WAYLAND_DEBUG']='client'
-                    env['STUDIO_GNOME_STARTUP_TIMING']='1'
+                    if not (root/'cold-open').exists():
+                        env['WAYLAND_DEBUG']='client'
+                        env['STUDIO_GNOME_STARTUP_TIMING']='1'
                     if (root/'delay-gateway').exists():
                         env['CODEX_THREAD_STUDIO_GATEWAY_BIN']=str(root/'delay-gateway')
-                child=subprocess.Popen([str(bundle/'codex-thread-studio-gnome')],cwd=root,env=env,stdout=log,stderr=log)
+                command = [str(bundle/'codex-thread-studio-gnome')]
+                if (root/'cold-open').exists():
+                    command.append(str(root/'project/first.md'))
+                child=subprocess.Popen(command,cwd=root,env=env,stdout=log,stderr=log)
                 client=Client(child)
                 def visible(name,role=None):return client.find(lambda n:client.showing(n) and n.get_name()==name and (role is None or n.get_role_name()==role))
                 def title_rows():
@@ -454,6 +463,12 @@ def inspect(root,bundle):
                 def loaded_requests():
                     return {r.get('params',{}).get('threadId') for r in outputs.runtime.requests(root) if r.get('method') in ('thread/resume','thread/items/list')}
                 try:
+                    if (root/'cold-open').exists():
+                        import session_workspace
+                        session_workspace.cold_open(root, client, visible, composer, shot, check)
+                        check('only saved session restored', loaded_requests()=={'target'})
+                        check('no turn submitted', not outputs.runtime.starts(root))
+                        return
                     if (root/'startup-input').exists():
                         def elapsed():
                             return round(1000*(time.monotonic()-started))
@@ -836,7 +851,9 @@ def inspect(root,bundle):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     report['restartLockReleased' if restarted else 'initialLockReleased'] = True
         run()
-        if (root/'startup-create').exists():
+        if (root/'cold-open').exists():
+            check('initial lock released', report['initialLockReleased'])
+        elif (root/'startup-create').exists():
             check('created one session',sum(r.get('method')=='thread/start' for r in outputs.runtime.requests(root))==1)
         elif (root/'startup-input').exists():
             if (root/'delay-gateway').exists():
@@ -852,6 +869,7 @@ def inspect(root,bundle):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cold-open', choices=['replace','close','retry'], help='Open Markdown before gateway readiness and monitor cancelled file reads')
     parser.add_argument('--startup-create', action='store_true', help='Start the first new session with an unassigned draft')
     parser.add_argument('--startup-empty', action='store_true', help='Type before explicitly choosing the first chat with no saved session')
     parser.add_argument('--startup-gateway', action='store_true', help='Type a draft before the private gateway is ready')
@@ -896,6 +914,14 @@ def main():
         (root/'startup-empty').touch()
         prefs=root/'config/codex-thread-studio/gnome.json'
         save(prefs,dict(json.loads(prefs.read_text()),selectedSession='',maximized=True))
+    if args.cold_open:
+        args.startup_gateway = True
+        (root/'cold-open').write_text(args.cold_open)
+        if args.large_type:
+            (root/'startup-scale').touch()
+        for name in ('first', 'second', 'final'):
+            (root/'project'/f'{name}.md').write_text(f'# Opening report\n\nVerified {name} content 中文。\n')
+        (root/'allow-resume').touch()
     if args.startup_gateway or args.startup_empty:
         # Hold the real gateway before exec, preserving its arguments and pipes.
         gate = root/'delay-gateway'
@@ -907,6 +933,9 @@ gateway = {str(bundle/'codex-thread-studio-gateway')!r}
 (root/'gateway-waiting').touch()
 for _ in range(480):
     if (root/'allow-gateway').exists():
+        if (root/'fail-once').exists():
+            (root/'fail-once').unlink()
+            sys.exit(1)
         os.execv(gateway, [gateway, *sys.argv[1:]])
     time.sleep(.025)
 sys.exit(1)
@@ -1061,7 +1090,7 @@ sys.exit(1)
         if key.startswith('STUDIO_GNOME_SMOKE_') or key in ('CODEX_THREAD_STUDIO_GATEWAY_BIN','AT_SPI_BUS_ADDRESS','STUDIO_OWNED_MUTTER_INPUT'):env.pop(key)
     print('Review root:',root,flush=True)
     with fixture.isolated_environment(env,headless=True) as private:
-        if args.chat_find or args.pdf_visit or args.outline_visit:
+        if args.chat_find or args.pdf_visit or args.outline_visit or (args.cold_open and args.large_type):
             private.pop('DCONF_PROFILE', None)
             private['GSETTINGS_BACKEND'] = 'dconf'
         subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)

@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Runtime {
     pub ready: HashSet<String>,
+    pub missing_executables: HashSet<String>,
     pub known: HashSet<String>,
     pub stopped: bool,
 }
@@ -24,6 +25,8 @@ impl Runtime {
             "Gateway stopped"
         } else if self.ready.contains(id) {
             "Connected"
+        } else if self.missing_executables.contains(id) {
+            "CLI not found"
         } else if self.known.contains(id) {
             "Not connected"
         } else {

@@ -38,6 +38,7 @@ impl Ui {
         generation: u64,
         previous: Option<u64>,
     ) {
+        self.state.borrow_mut().missing_executables.remove(backend);
         let mut recovery = self.recovery.borrow_mut();
         if recovery.stopped {
             return;
@@ -50,9 +51,22 @@ impl Ui {
             None => recovery.book.connecting(backend, generation),
         }
     }
-    pub(super) fn backend_disconnected(&self, backend: String, generation: u64, error: String) {
+    pub(super) fn backend_disconnected(
+        &self,
+        backend: String,
+        generation: u64,
+        error: String,
+        executable_missing: bool,
+    ) {
         if self.state.borrow().backend_generations.get(&backend) != Some(&generation) {
             return;
+        }
+        if executable_missing {
+            self.recovery.borrow_mut().forget(&backend);
+            self.state
+                .borrow_mut()
+                .missing_executables
+                .insert(backend.clone());
         }
         self.expire_inputs(Some(&backend), Some(generation), None);
         self.annotations_disconnected(Some(&backend));
@@ -92,11 +106,31 @@ impl Ui {
             self.state.borrow_mut().session_mutation = false;
             self.state.borrow_mut().ready = false;
             self.state.borrow_mut().sending = false;
-            self.error(&error);
+            if executable_missing {
+                let title = match backend.as_str() {
+                    "codex" => "Codex CLI not found",
+                    "opencode" => "OpenCode CLI not found",
+                    _ => "Backend command not found",
+                };
+                crate::i18n_ui::bind(&self.scope.missing_cli, "title", title);
+                crate::i18n_ui::bind(
+                    &self.status,
+                    "label",
+                    if self.state.borrow().selected.is_some() {
+                        title
+                    } else {
+                        "Not connected"
+                    },
+                );
+            } else {
+                self.error(&error);
+            }
             self.update_composer();
         } else {
             self.render_sessions();
-            self.toast_error(&format!("{backend}: {error}"));
+            if !executable_missing {
+                self.toast_error(&format!("{backend}: {error}"));
+            }
         }
     }
     pub(super) fn backend_error(&self, backend: String, generation: u64, error: String) {
@@ -110,6 +144,7 @@ impl Ui {
         }
     }
     pub(super) fn backend_recovered(&self, backend: &str, generation: u64) {
+        self.state.borrow_mut().missing_executables.remove(backend);
         let mut recovery = self.recovery.borrow_mut();
         if recovery.stopped {
             return;

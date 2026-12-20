@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, Mutex};
 
-use crate::backend_runtime::BackendRuntime;
 #[cfg(windows)]
 use crate::backend_runtime::RuntimeFile;
+use crate::backend_runtime::{BackendRuntime, LaunchError};
 use crate::codex_connection::{unsupported_command, ConnectionMode};
 
 const INITIALIZE_REQUEST_ID: i64 = -7_301;
@@ -148,7 +148,7 @@ impl CodexAppServer {
             .await
     }
 
-    async fn shared_daemon(&self) -> Result<bool, String> {
+    async fn shared_daemon(&self) -> Result<bool, LaunchError> {
         let mode = match self.connection_mode {
             Some(mode) => mode,
             None => ConnectionMode::builtin()?,
@@ -172,7 +172,12 @@ impl CodexAppServer {
             )
             .await
             .map_err(|_| "Timed out checking Codex shared-daemon support".to_string())?
-            .map_err(|error| format!("Unable to check Codex shared-daemon support: {error}"))?;
+            .map_err(|error| {
+                LaunchError::launch(
+                    &error,
+                    format!("Unable to check Codex shared-daemon support: {error}"),
+                )
+            })?;
             if !output.status.success() {
                 let error = String::from_utf8_lossy(&output.stderr);
                 if mode == ConnectionMode::Auto
@@ -184,7 +189,8 @@ impl CodexAppServer {
                 return Err(format!(
                     "Shared Codex daemon requires a CLI with app-server daemon/proxy support: {}",
                     error.chars().take(2048).collect::<String>()
-                ));
+                )
+                .into());
             }
         }
         let args = self
@@ -201,7 +207,12 @@ impl CodexAppServer {
         )
         .await
         .map_err(|_| "Timed out starting the shared Codex daemon".to_string())?
-        .map_err(|error| format!("Unable to start the shared Codex daemon: {error}"))?;
+        .map_err(|error| {
+            LaunchError::launch(
+                &error,
+                format!("Unable to start the shared Codex daemon: {error}"),
+            )
+        })?;
         if !output.status.success() {
             return Err(format!(
                 "Unable to start the shared Codex daemon: {}",
@@ -209,12 +220,13 @@ impl CodexAppServer {
                     .chars()
                     .take(2048)
                     .collect::<String>()
-            ));
+            )
+            .into());
         }
         Ok(true)
     }
 
-    async fn ensure_started(&self) -> Result<(), String> {
+    async fn ensure_started(&self) -> Result<(), LaunchError> {
         let _startup = self.startup.lock().await;
         if self.process.lock().await.is_some() {
             return Ok(());
@@ -241,10 +253,10 @@ impl CodexAppServer {
             .stderr(Stdio::piped());
 
         let mut child = command.spawn().map_err(|error| {
-            format!(
+            LaunchError::launch(&error,format!(
                 "failed to start `{}` app-server: {error}. Check the configured backend command or CODEX_THREAD_STUDIO_CODEX_BIN when the executable is installed outside PATH.",
                 self.binary
-            )
+            ))
         })?;
         let stdin = child
             .take_stdin()
@@ -292,7 +304,7 @@ impl CodexAppServer {
                 error => {
                     self.mark_stopped(generation, "shared daemon handshake failed")
                         .await;
-                    return Err(format!("Shared Codex daemon handshake failed: {error:?}"));
+                    return Err(format!("Shared Codex daemon handshake failed: {error:?}").into());
                 }
             };
             tokio::spawn(pump_shared_transport(socket, input_rx, upstream_tx));
@@ -424,7 +436,7 @@ impl CodexAppServer {
                 .to_string(),
             )
             .await
-            .map_err(|_| "codex app-server stopped before initialization".to_string())
+            .map_err(|_| LaunchError::from("codex app-server stopped before initialization"))
     }
 
     async fn mark_ready(&self, generation: u64, initialization: Value) {
@@ -718,7 +730,7 @@ impl CodexAppServer {
         if let Err(error) = self.ensure_started().await {
             let payload = json!({
                 "method": "studio/appServer/status",
-                "params": { "state": "error", "message": error, "binary": self.binary.as_ref() }
+                "params": { "state": "error", "message": error.message, "executableMissing": error.executable_missing, "binary": self.binary.as_ref() }
             });
             let _ = output.send(Message::Text(payload.to_string().into())).await;
             return;
@@ -914,6 +926,22 @@ async fn pump_shared_transport<S>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn missing_codex_is_reported_for_both_launch_modes() {
+        for mode in [ConnectionMode::Auto, ConnectionMode::Embedded] {
+            let runtime = BackendRuntime::new(std::ffi::OsString::new(), Default::default());
+            let server = CodexAppServer::new("studio-test-no-such-codex".into(), runtime)
+                .with_connection_mode(mode);
+            assert!(
+                server
+                    .ensure_started()
+                    .await
+                    .unwrap_err()
+                    .executable_missing
+            );
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -964,11 +992,9 @@ esac
             ),
         )
         .with_connection_mode(ConnectionMode::Auto);
-        assert!(server
-            .shared_daemon()
-            .await
-            .unwrap_err()
-            .contains("fixture start rejected"));
+        let error = server.shared_daemon().await.unwrap_err();
+        assert!(!error.executable_missing);
+        assert!(error.message.contains("fixture start rejected"));
         std::fs::write(
             &binary,
             "#!/bin/sh\necho \"error: unrecognized subcommand 'proxy'\" >&2\nexit 2\n",

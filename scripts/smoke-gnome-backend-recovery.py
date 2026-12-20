@@ -69,7 +69,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('native');p.add_argument('gateway');p.add_argument('--private-root');mode=p.add_mutually_exclusive_group();mode.add_argument('--startup-failures',action='store_true');mode.add_argument('--process-exit',action='store_true');mode.add_argument('--event-gap',action='store_true');args=p.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));native,gateway=str(Path(args.native).resolve()),str(Path(args.gateway).resolve())
     if args.private_root:return child(native,gateway,Path(args.private_root))
-    base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(exist_ok=True,parents=True)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR',Path(__file__).resolve().parents[1]/'target/gnome-native-smoke')).resolve();base.mkdir(exist_ok=True,parents=True)
     root=Path(tempfile.mkdtemp(prefix='backend-recovery-',dir=base));runtime.create_profile(root)
     settings=root/'config/codex-thread-studio/settings.json';raw=json.loads(settings.read_text());raw['language']='en-US';settings.write_text(json.dumps(raw))
     (settings.parent/'gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target')))
@@ -88,7 +88,9 @@ def main():
     env=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=str(wrapper),CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',G_DEBUG='fatal-criticals',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_BACKEND_RECOVERY='1')
     if args.startup_failures:
         env['STUDIO_GNOME_SMOKE_STARTUP_RECOVERY']='1'
+        # Unified navigation connects both catalogs before a user selects a session.
         (root/'reject-codex').write_text('1')
+        (root/'reject-opencode').write_text('1')
     if args.process_exit:
         env['STUDIO_GNOME_SMOKE_PROCESS_RECOVERY']='1'
     if args.event_gap:

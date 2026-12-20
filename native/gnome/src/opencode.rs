@@ -233,12 +233,30 @@ pub async fn connect(
     mut commands: mpsc::Receiver<Command>,
     events: async_channel::Sender<Event>,
 ) -> Result<(), String> {
-    let info = api.json(Method::GET, "/studio/opencode", None).await?;
-    if info["reachable"] == false {
-        return Err(info["error"]
-            .as_str()
-            .unwrap_or("OpenCode is unavailable")
-            .into());
+    let (status, info) = api
+        .json_status_optional(Method::GET, "/studio/opencode", None)
+        .await?;
+    if !status.is_success() || info["reachable"] == false {
+        let error = if status.is_success() {
+            info["error"]
+                .as_str()
+                .unwrap_or("OpenCode is unavailable")
+                .to_owned()
+        } else {
+            crate::gateway::response_error(status, &info)
+        };
+        if info["executableMissing"] == true {
+            let _ = events
+                .send(Event::BackendDisconnected {
+                    backend: backend.id,
+                    generation,
+                    error,
+                    executable_missing: true,
+                })
+                .await;
+            return Ok(());
+        }
+        return Err(error);
     }
     let response = api.opencode_events().await?;
     // Bound bytes fed to the mature SSE parser between dispatched events; its

@@ -478,6 +478,7 @@ pub enum Event {
     },
     Error(String),
     BackendDisconnected {
+        executable_missing: bool,
         backend: String,
         generation: u64,
         error: String,
@@ -1271,6 +1272,7 @@ async fn run_gateway(
                         {
                             let _ = events
                                 .send(Event::BackendDisconnected {
+                                    executable_missing: false,
                                     backend: backend_id,
                                     generation,
                                     error,
@@ -1563,7 +1565,15 @@ async fn codex_socket_with_service<S: crate::turn_supervision_runtime::Service>(
                     map_streams=streams;
                     match lifecycle.observe(&payload) {
                         crate::backend_lifecycle::Notice::Ignore => continue,
-                        crate::backend_lifecycle::Notice::Failed(error) => return Err(error),
+                        crate::backend_lifecycle::Notice::Failed(error) => {
+                            if payload["params"]["executableMissing"] == true {
+                                let _ = events.send(Event::BackendDisconnected {
+                                    backend: backend.id.clone(), generation, error, executable_missing: true,
+                                }).await;
+                                return Ok(());
+                            }
+                            return Err(error);
+                        }
                         crate::backend_lifecycle::Notice::Gap(skipped) => {
                             let count=skipped.map(|n|n.to_string()).unwrap_or_else(||"?".into());
                             return Err(crate::language::format("The UI missed {count} App Server events", &[("count", &count)]));

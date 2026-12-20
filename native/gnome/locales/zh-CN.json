@@ -1,4 +1,9 @@
 {
+  "CLI not found": "找不到命令行工具",
+  "Codex CLI not found": "找不到 Codex CLI",
+  "OpenCode CLI not found": "找不到 OpenCode CLI",
+  "Backend command not found": "找不到后端命令",
+  "Install the CLI or check its path, then reconnect. You can still open local files.": "请安装命令行工具或检查其路径，然后重新连接。你仍可打开本地文件。",
   "1 match": "1 个匹配",
   "Session views": "会话视图",
   "No project": "无项目",

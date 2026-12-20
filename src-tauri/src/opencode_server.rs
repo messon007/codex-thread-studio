@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
 
-use crate::backend_runtime::{BackendRuntime, RuntimeChild};
+use crate::backend_runtime::{BackendRuntime, LaunchError, RuntimeChild};
 
 /// Bounded server-owned transport; callers cannot supply arbitrary routes.
 #[derive(Clone, Copy)]
@@ -88,6 +88,7 @@ pub struct OpenCodeInfo {
     pub host_platform: &'static str,
     pub backend_version: Option<String>,
     pub reachable: bool,
+    pub executable_missing: bool,
     pub error: Option<String>,
 }
 
@@ -360,6 +361,7 @@ impl OpenCodeServer {
                             .and_then(serde_json::Value::as_str)
                             .map(str::to_string),
                         reachable: true,
+                        executable_missing: false,
                         error: None,
                     }
                 }
@@ -368,7 +370,10 @@ impl OpenCodeServer {
                 }
                 Err(error) => self.error_info(error.to_string()),
             },
-            Err(error) => self.error_info(error),
+            Err(error) => OpenCodeInfo {
+                executable_missing: error.executable_missing,
+                ..self.error_info(error.message)
+            },
         }
     }
 
@@ -384,11 +389,12 @@ impl OpenCodeServer {
             host_platform: std::env::consts::OS,
             backend_version: None,
             reachable: false,
+            executable_missing: false,
             error: Some(error),
         }
     }
 
-    async fn ensure_started(&self) -> Result<ProcessConnection, String> {
+    async fn ensure_started(&self) -> Result<ProcessConnection, LaunchError> {
         if let Some(connection) = self.fresh_connection().await {
             return Ok(connection);
         }
@@ -441,10 +447,10 @@ impl OpenCodeServer {
         let mut child = command
             .spawn()
             .map_err(|error| {
-                format!(
+                LaunchError::launch(&error,format!(
                     "failed to start `{}` serve: {error}. Set CODEX_THREAD_STUDIO_OPENCODE_BIN if OpenCode is installed outside PATH.",
                     self.binary
-                )
+                ))
             })?;
 
         if let Some(stdout) = child.take_stdout() {
@@ -485,10 +491,7 @@ impl OpenCodeServer {
             *process = None;
         }
 
-        Err(format!(
-            "`{}` did not become ready within 5 seconds",
-            self.binary
-        ))
+        Err(format!("`{}` did not become ready within 5 seconds", self.binary).into())
     }
 
     async fn fresh_connection(&self) -> Option<ProcessConnection> {
@@ -551,7 +554,7 @@ impl OpenCodeServer {
     ) -> Response<Body> {
         let connection = match self.ensure_started().await {
             Ok(connection) => connection,
-            Err(error) => return json_error(StatusCode::BAD_GATEWAY, &error),
+            Err(error) => return json_error(StatusCode::BAD_GATEWAY, &error.message),
         };
         let target = match proxy_target(&connection.base_url, &uri) {
             Ok(url) => url,
@@ -662,6 +665,15 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn missing_opencode_has_a_machine_readable_reason() {
+        let runtime = BackendRuntime::new(std::ffi::OsString::new(), Default::default());
+        let server = OpenCodeServer::new("studio-test-no-such-opencode".into(), runtime);
+        let info = serde_json::to_value(server.info().await).unwrap();
+        assert_eq!(info["reachable"], false);
+        assert_eq!(info["executableMissing"], true);
+    }
+
     use super::*;
     #[test]
     fn proxy_preserves_encoded_identity_segments_and_query_scope() {

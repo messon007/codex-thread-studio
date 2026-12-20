@@ -306,6 +306,7 @@ struct State {
     loaded_sessions: HashSet<String>,
     backend_generations: HashMap<String, u64>,
     backend_ready: HashSet<String>,
+    missing_executables: HashSet<String>,
     connection_sequence: u64,
     history_generation: u64,
     history_changes: crate::history_state::Changes,
@@ -1356,16 +1357,11 @@ fn build(
     // Send, queue controls and drag targets when the right workspace opens.
     let history = gtk::Box::new(gtk::Orientation::Vertical, 0);
     history.append(&scope.archive_empty);
+    history.append(&scope.missing_cli);
     history.append(&transcript_scroll);
     toast.set_child(Some(&history));
     toast.set_vexpand(true);
     content_box.append(&toast);
-    scope
-        .archive_empty
-        .bind_property("visible", &transcript_scroll, "visible")
-        .invert_boolean()
-        .sync_create()
-        .build();
     content_box.append(&router_bar.notice.widget);
     content_box.append(&queue.widget);
     content_box.append(&composer_clamp);
@@ -4911,7 +4907,13 @@ impl Ui {
         // An unselected archive spans providers. Do not attribute it to
         // the last open conversation or display that conversation's rows.
         let archive_empty = state.archived && state.selected.is_none();
+        let missing = !state.archived
+            && state.selected.is_none()
+            && state.missing_executables.contains(&state.backend);
         self.scope.archive_empty.set_visible(archive_empty);
+        self.scope.missing_cli.set_visible(missing);
+        self.transcript_scroll
+            .set_visible(!archive_empty && !missing);
         if let Some(backend) = state.backends.iter().find(|b| b.id == state.backend) {
             self.title_badge.set_visible(!archive_empty);
             self.title_badge.set_text(backend.badge());
@@ -6106,6 +6108,7 @@ impl Ui {
                     state.create_after_connect = None;
                     state.backend_generations.clear();
                     state.backend_ready.clear();
+                    state.missing_executables.clear();
                     state.pending.clear();
                     state.ready = false;
                     state.sending = false;
@@ -6162,6 +6165,7 @@ impl Ui {
                 self.update_composer();
             }
             Event::BackendDisconnected {
+                executable_missing,
                 backend,
                 generation,
                 error,
@@ -6169,8 +6173,10 @@ impl Ui {
                 if self.state.borrow().backend_generations.get(&backend) == Some(&generation) {
                     self.supervision_backend_lost(&backend);
                 }
-                self.backend_disconnected(backend.clone(), generation, error);
-                self.schedule_backend_recovery(&backend, generation);
+                self.backend_disconnected(backend.clone(), generation, error, executable_missing);
+                if !executable_missing {
+                    self.schedule_backend_recovery(&backend, generation);
+                }
             }
             Event::BackendError {
                 backend,

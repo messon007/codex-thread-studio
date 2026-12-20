@@ -4,6 +4,44 @@ use std::process::{ExitStatus, Output, Stdio};
 
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
+/// Only a missing program at launch needs user intervention. Keep transport,
+/// process exit and initialization failures eligible for normal recovery.
+#[derive(Debug)]
+pub(crate) struct LaunchError {
+    pub message: String,
+    pub executable_missing: bool,
+}
+
+impl LaunchError {
+    pub fn launch(error: &io::Error, message: String) -> Self {
+        Self {
+            message,
+            executable_missing: error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+}
+
+impl From<String> for LaunchError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            executable_missing: false,
+        }
+    }
+}
+
+impl From<&str> for LaunchError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<LaunchError> for String {
+    fn from(error: LaunchError) -> Self {
+        error.message
+    }
+}
+
 #[cfg(any(windows, test))]
 const WSL_LAUNCH_SCRIPT: &str = r#"pid_file="$1"
 binary="$2"

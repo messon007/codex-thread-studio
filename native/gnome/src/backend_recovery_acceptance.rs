@@ -202,7 +202,7 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
     let startup_draft = "Typed before the first successful connection 中文😀 ";
     if startup {
         until(ui, "two initial WebSocket failures", || {
-            ui.recovery.borrow().pending() == 1
+            ui.recovery.borrow().pending() >= 1
                 && ui.status.text().ends_with("(2/8)")
                 && !ui.state.borrow().ready
         })
@@ -326,8 +326,12 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         backend: "codex".into(),
         generation: old,
         error: "stale transport".into(),
+        executable_missing: true,
     });
-    if ui.state.borrow().socket_generation != stale || !ready(ui, "codex", "target") {
+    if ui.state.borrow().socket_generation != stale
+        || ui.state.borrow().missing_executables.contains("codex")
+        || !ready(ui, "codex", "target")
+    {
         return Err("Stale transport events changed the recovered session".into());
     }
     let codex = ui
@@ -346,9 +350,6 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         .find(|b| b.id == "opencode")
         .cloned()
         .unwrap();
-    if startup {
-        flag(root, "reject-opencode", true).await?;
-    }
     ui.switch_backend(opencode.clone());
     if startup {
         until(ui, "two initial SSE failures", || {

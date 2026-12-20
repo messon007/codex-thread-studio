@@ -5,6 +5,7 @@ impl Ui {
             let state = self.state.borrow();
             panel.sync(crate::connections_ui::Runtime {
                 ready: state.backend_ready.clone(),
+                missing_executables: state.missing_executables.clone(),
                 known: state.backend_generations.keys().cloned().collect(),
                 stopped: self.gateway_stopped.get(),
             });

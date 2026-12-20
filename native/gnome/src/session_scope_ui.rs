@@ -13,6 +13,7 @@ pub struct Scope {
     pub archive_header: gtk::Box,
     pub archive_footer: adw::Clamp,
     pub archive_empty: adw::StatusPage,
+    pub missing_cli: adw::StatusPage,
     pub archive_status: gtk::Label,
     pub retry: gtk::Button,
     previous_scope: Cell<u32>,
@@ -100,6 +101,24 @@ impl Scope {
             "description",
             "Select an archived session to read it here.",
         );
+        let reconnect = gtk::Button::builder()
+            .action_name("win.reconnect")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .build();
+        crate::i18n_ui::bind(&reconnect, "label", "Reconnect");
+        let missing_cli = adw::StatusPage::builder()
+            .icon_name("utilities-terminal-symbolic")
+            .vexpand(true)
+            .visible(false)
+            .css_classes(["compact"])
+            .child(&reconnect)
+            .build();
+        crate::i18n_ui::bind(
+            &missing_cli,
+            "description",
+            "Install the CLI or check its path, then reconnect. You can still open local files.",
+        );
         let archive_status = gtk::Label::builder()
             .wrap(true)
             .justify(gtk::Justification::Center)
@@ -143,6 +162,7 @@ impl Scope {
             archive_status,
             archive_footer,
             archive_empty,
+            missing_cli,
             retry,
             previous_scope: Cell::new(0),
             other_query: RefCell::default(),

@@ -1571,7 +1571,7 @@ impl Reader {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         dialog.set_filters(Some(&filters));
-        let Some(cancel) = self.picker.begin() else {
+        let Some(cancel) = self.picker.begin(&self.window) else {
             return;
         };
         self.update();

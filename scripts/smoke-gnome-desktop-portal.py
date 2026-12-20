@@ -107,12 +107,12 @@ def run(native, gateway, root):
         wait('chooser closed: ' + title, lambda: not chooser.find(lambda n:
             n.get_name() == title and n.get_role_name() == 'frame' and chooser.showing(n)))
 
-    def location(path):
+    def location(path, *, select=False):
         keys([0xffe3, ord('l')])
         field = chooser.wait('Nautilus location entry', lambda: chooser.find(lambda n:
             chooser.showing(n) and n.get_editable_text_iface()))
         chooser.edit(field, str(path))
-        keys([0xff0d])
+        keys([0xffe3, ord('a')] if select else [0xff0d])
 
     def read_text(value):
         return desktop.contains_text(value)
@@ -149,6 +149,41 @@ def run(native, gateway, root):
         desktop.activate(close)
         wait(title + ' preferences closed', lambda: not desktop.showing(current))
 
+    def focused(field):
+        field.clear_cache()
+        return field.get_state_set().contains(desktop.api.StateType.FOCUSED)
+
+    def select_for_typing(field, fragment):
+        # Only navigate before opening. After closing a chooser, do not grab
+        # focus, click into the field, or set the insertion point again.
+        for _ in range(80):
+            if focused(field):
+                break
+            keys([0xff09])
+        assert focused(field), 'Expected keyboard access to ' + field.get_name()
+        text = desktop.contents(field)
+        start = text.index(fragment)
+        end = start + len(fragment)
+        api = desktop.api.Text
+        iface = field.get_text_iface()
+        assert api.set_caret_offset(iface, start)
+        assert api.add_selection(iface, start, end)
+        assert api.get_n_selections(iface) == 1
+        caret = api.get_caret_offset(iface)
+
+        def resume():
+            wait('keyboard focus restored to ' + field.get_name(), lambda: focused(field))
+            assert desktop.contents(field) == text
+            assert api.get_n_selections(iface) == 1
+            selected = api.get_selection(iface, 0)
+            assert (selected.start_offset, selected.end_offset) == (start, end)
+            assert api.get_caret_offset(iface) == caret
+            keys([ord('x')])
+            changed = text[:start] + 'x' + text[end:]
+            wait('typed into restored selection', lambda: desktop.contents(field) == changed)
+            assert api.get_caret_offset(iface) == start + 1
+        return resume
+
     def still_draft():
         assert desktop.contents(composer) == DRAFT, 'Chooser changed unsent draft'
 
@@ -159,9 +194,24 @@ def run(native, gateway, root):
             n.get_name().startswith('Write a message.') and desktop.showing(n)
             and n.get_editable_text_iface()))
         desktop.edit(composer, DRAFT)
+        resume = select_for_typing(composer, '中文😀')
         open_document()
+        # The location entry can take PRIMARY from Studio. A bare Escape
+        # without touching it does not exercise the selection loss.
+        location(root / 'project', select=True)
+        wait('Nautilus takes selection', lambda: desktop.api.Text.get_n_selections(
+            composer.get_text_iface()) == 0)
         chooser.click('Close')
         closed('Open document')
+        resume()
+        keys([0xffe3, ord('z')])
+        # GtkTextView may record deleting the selection and inserting the
+        # typed character separately. Undo only those two operations.
+        wait('undo replacement character', lambda: desktop.contents(composer) in
+             (DRAFT, DRAFT.replace('中文😀', '')))
+        if desktop.contents(composer) != DRAFT:
+            keys([0xffe3, ord('z')])
+            wait('undo selection deletion', lambda: desktop.contents(composer) == DRAFT)
         still_draft()
         cases.append('openCancel')
 
@@ -192,7 +242,45 @@ def run(native, gateway, root):
         assert all(value in chart_text for value in ['Count','42','-3']),chart_text
         still_draft()
         cases.append('chartExport')
+        # The last input serial belongs to Nautilus. Use the real keyboard
+        # for GtkMenuButton's popover grab on the newly active app window.
+        menu = desktop.find(lambda n: n.get_name() == 'Reading mode'
+                            and n.get_role_name() == 'toggle button' and desktop.showing(n))
+        if menu:
+            activate_focused(menu)
+            desktop.click('Edit')
+        else:
+            desktop.reading_mode('Edit')
+        editor = wait('Markdown editor', lambda: desktop.find(lambda n:
+            n.get_name() == 'Source editor' and desktop.showing(n) and desktop.sensitive(n)
+            and 'Unchanged text.' in desktop.contents(n)))
+        source = root / 'project/selected 中文 #.md'
+        original = source.read_bytes()
+        desktop.edit(editor, desktop.contents(editor).replace('Unchanged', 'Edited 中文😀'))
+        resume = select_for_typing(editor, 'text')
+        open_document()
+        keys([0xff1b])
+        closed('Open document')
+        resume()
+        assert source.read_bytes() == original
+        cases.append('editorChooserEscape')
+
+        resume = select_for_typing(editor, '中文😀')
+        open_document()
+        location(root / 'project/other.md')
+        chooser.click('Open')
+        closed('Open document')
+        wait('unsaved replacement prompt', lambda: read_text('Save changes before opening another document?'))
+        desktop.click('Cancel')
+        resume()
+        assert source.read_bytes() == original
+        still_draft()
+        cases.append('editorReplacementCancel')
         desktop.click('Close document')
+        desktop.click('Discard')
+        wait('discard completed', lambda: not desktop.find(lambda n:
+            n.get_name() in ('Close document', 'Discard') and desktop.showing(n)))
+        wait('focus after discard', lambda: desktop.find(focused))
 
         # Real folder selection must remain an in-memory edit until explicit Save.
         keys([0xffe3, ord(',')])
@@ -251,7 +339,7 @@ def run(native, gateway, root):
         updated_settings = json.loads(settings.read_text())
         assert {k:v for k,v in updated_settings.items() if k != 'sharedDocumentDirectories'} == {
             k:v for k,v in original_settings.items() if k != 'sharedDocumentDirectories'}, 'Unrelated settings changed'
-        assert len(chooser_calls) == 9, chooser_calls
+        assert len(chooser_calls) == 11, chooser_calls
         assert not runtime.starts(root), 'Real chooser started a model turn'
         for relative, expected in json.loads((root / 'source-hashes.json').read_text()).items():
             assert digest(root / relative) == expected, relative
@@ -275,10 +363,13 @@ def run(native, gateway, root):
             while Path('/proc', pid).exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert not Path('/proc', pid).exists(), ('Owned provider survived', pid)
+    assert measured['gatewayPeakRssKiB'] > 0, 'Expected the specified gateway executable'
     assert measured['webContentProcessesObserved'] == 0
     assert not any(s in (root / 'app.log').read_text() for s in ['CRITICAL', 'panicked', 'Theme parser error'])
     result = dict(ok=True, artifacts=str(root), cases=cases, chooserCalls=chooser_calls, services=services,
         realGnomeNautilus=True, portalStub=False, applicationHooks=False,
+        restoredTyping=['composerCancel', 'editorEscape', 'editorReplacementCancel'],
+        siblingGateway='CODEX_THREAD_STUDIO_GATEWAY_BIN' not in os.environ,
         draftRetained=True, sourceBytesUnchanged=True, backendCleanup=True, memory=measured)
     (root / 'result.json').write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
@@ -309,21 +400,26 @@ def main():
     (root / 'project/selected 中文 #.md').write_text('# Real portal selection\n\nUnchanged text.\n\n| Case | Count |\n| --- | ---: |\n| A | 42 |\n| B | -3 |\n')
     (root / 'shared folder 中文 #').mkdir()
     (root / 'shared folder 中文 #/notes.md').write_text('# Shared folder notes\n')
+    (root / 'project/other.md').write_text('# Replacement document\n')
     (root / 'exports').mkdir()
     shutil.copyfile(REPO / 'src-tauri/tests/fixtures/native-images/two-frame.png', root / 'project/source 中文 #.png')
     originals = {str(p.relative_to(root)): digest(p) for p in [root / 'project/selected 中文 #.md',
-        root / 'project/source 中文 #.png', root / 'shared folder 中文 #/notes.md']}
+        root / 'project/other.md', root / 'project/source 中文 #.png', root / 'shared folder 中文 #/notes.md']}
     (root / 'source-hashes.json').write_text(json.dumps(originals))
     (root / 'config/codex-thread-studio/gnome.json').write_text(json.dumps({'selectedBackend':'codex','selectedSession':'target'}))
     for name, code in zip(['fake-codex.py', 'fake-opencode.py'], outputs.providers()):
         path = root / name; path.write_text(code); path.chmod(0o700)
-    environment = dict(os.environ, CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,
+    environment = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'),
         CODEX_THREAD_STUDIO_CODEX_BIN=str(root / 'fake-codex.py'),
         CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root / 'fake-opencode.py'), CODEX_HOME=str(root / 'codex'),
         XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'), XDG_CACHE_HOME=str(root / 'cache'),
         READER_CACHE_DIR=str(root / 'reader-cache'), GDK_BACKEND='wayland', GTK_USE_PORTAL='1',
         GIO_USE_VFS='local', GIO_USE_VOLUME_MONITOR='unix', GSETTINGS_BACKEND='memory',
         XDG_CURRENT_DESKTOP='GNOME', XDG_SESSION_TYPE='wayland', LC_ALL='C.UTF-8')
+    if Path(native).with_name('codex-thread-studio-gateway') == Path(gateway):
+        environment.pop('CODEX_THREAD_STUDIO_GATEWAY_BIN', None)
+    else:
+        environment['CODEX_THREAD_STUDIO_GATEWAY_BIN'] = gateway
     for name in list(environment):
         if name.startswith('STUDIO_GNOME_SMOKE') or name == 'STUDIO_OWNED_MUTTER_INPUT':
             environment.pop(name)

@@ -11,6 +11,7 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
     ui.composer
         .buffer()
         .set_text("Unsent file portal draft 中文😀 ");
+    check_selection_ownership(ui).await?;
     ui.show_tool("document");
     let reader = ui
         .reader
@@ -41,8 +42,46 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
         return Err("File portal work changed the chat draft".into());
     }
     Ok(
-        json!({"ok":true,"reader":reader,"shell":shell,"sharedFolders":folder,"launcher":launcher,"draftRetained":true}),
+        json!({"ok":true,"reader":reader,"shell":shell,"sharedFolders":folder,"launcher":launcher,"draftRetained":true,"primaryPreserved":true,"changedDraftProtected":true}),
     )
+}
+
+async fn check_selection_ownership(ui: &Rc<Ui>) -> Result<(), String> {
+    let view = &ui.composer;
+    view.grab_focus();
+    let buffer = view.buffer();
+    let original = ui.composer_text();
+    let pending = &ui.file_picker;
+    let primary = view.primary_clipboard();
+    let select = || buffer.select_range(&buffer.iter_at_offset(7), &buffer.iter_at_offset(1));
+    select();
+    let request = pending.begin(&ui.window).ok_or("Unexpected chooser")?;
+    primary.set_text("Other selection");
+    if buffer.has_selection()
+        || !pending.complete(&request)
+        || !buffer.has_selection()
+        || buffer.cursor_position() != 7
+        || buffer.iter_at_mark(&buffer.selection_bound()).offset() != 1
+        || primary
+            .read_text_future()
+            .await
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            != Some("Other selection")
+    {
+        return Err("Chooser lost selection direction or reclaimed PRIMARY".into());
+    }
+    select();
+    let old = pending.begin(&ui.window).ok_or("Unexpected old chooser")?;
+    pending.cancel();
+    let new = pending.begin(&ui.window).ok_or("Unexpected new chooser")?;
+    buffer.set_text(&original.replace("Unsent", "Edited"));
+    buffer.place_cursor(&buffer.iter_at_offset(7));
+    if pending.complete(&old) || !pending.complete(&new) || buffer.has_selection() {
+        return Err("Old chooser modified a replacement draft".into());
+    }
+    buffer.set_text(&original);
+    Ok(())
 }
 
 async fn until(step: &str, test: impl Fn() -> bool) -> Result<(), String> {

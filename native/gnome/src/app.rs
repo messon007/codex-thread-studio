@@ -3805,7 +3805,7 @@ impl Ui {
         }
     }
     fn choose_document(self: &Rc<Self>) {
-        let Some(cancel) = self.file_picker.begin() else {
+        let Some(cancel) = self.file_picker.begin(&self.window) else {
             return;
         };
         let dialog = gtk::FileDialog::builder()

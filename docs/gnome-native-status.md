@@ -31,6 +31,47 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 PDF find — 2026-12-20
+
+The [review bundle](gnome-native-desktop-check.md#reproduce-pdf-find)
+now contains native code `3e04854`. The GTK SHA-256 is
+`8115d40d44e59d63a20b4909ce13fcd52b088f03158c4dcc8735e4d0dad4643b`.
+The gateway and diagram worker are unchanged. The 2,137-entry manifest
+SHA-256 is `8b8e0616a692cbf75b2e1d0feaa501febd3c6497f4aa65392e3e95eaedb67dc7`.
+See `review/pdf-find/` for the reports and ten screenshots. GitHub main
+was `015a585` and local Web main was `7f8241e` at this check.
+
+In the previous optimized build, Ctrl+F in the PDF page entry did not
+open search in Preview. A search reply replaced a pending 3 with 1
+while focus remained in the entry. Escape left search open and an
+empty list reduced the available page width. The old probe records
+Preview only. The Text probe ran before the mode switch finished.
+
+The focused viewer and conversation now share shortcut handling. PDF
+search selects the existing query. Escape dismisses Contents or Links
+before search, then returns to the reading surface. Page input resets
+on submission, loss of focus or page load. A search reply preserves
+the entry and selection. Empty final results free the column. A scan
+with another window still offers Next results. Changing the query
+prevents activating stale rows during the search delay.
+
+Two private GNOME Shell runs on Ubuntu 26.04.1 Wayland passed 17 checks
+each on the optimized bundle at 1600×1000 in light and large dark modes.
+The test uses pointer and keyboard input plus AT-SPI to change the query
+without moving the page caret. Its first development version omitted
+the Text switch and timed out. Restoring that action and waiting for
+the text widget exercised both modes. All 15 conversation search checks
+also passed on the optimized bundle. No model turn was sent.
+
+Debug fixtures exercised PDF controls, links and encrypted PDF recovery
+in private Mutter sessions. Source hashes survived recovery. All 489
+default native tests, the four additional diagram and HTTPS checks,
+and nine focused Web tests passed. The optimized build emits 154 warnings.
+The install test and manifest verification passed. The gallery loaded all
+429 images at 1320 and 420 pixels without horizontal overflow. These are
+gallery widths. Physical displays, everyday input devices, real provider
+accounts, updated remote platform CI and user acceptance remain open.
+
 ## R4.3 conversation find — 2026-12-20
 
 The [review package](gnome-native-desktop-check.md#reproduce-conversation-find)

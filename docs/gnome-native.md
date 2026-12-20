@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-conversation-find--2026-12-20).
+[current inventory](gnome-native-status.md#r43-pdf-find--2026-12-20).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -35,7 +35,8 @@ The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
 and `review/index.html` for the combined gallery. The latest screenshots and
-checks are in `review/chat-find/`. Chinese input evidence is in
+checks are in `review/pdf-find/`. The previous conversation and EPUB checks
+are in `review/chat-find/`. Chinese input evidence is in
 `review/ime/`. Offline startup evidence is in
 `review/clean-runtime/`. The Stop and Steer captures are in
 `review/stale-turn/`. File chooser evidence is in

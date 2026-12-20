@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-conversation-find--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-pdf-find--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#chat-find`. Leave the caret inside a draft and
+Start with `review/index.html#pdf-find`. Open a multi-page PDF and press
+Ctrl+F in Preview. Search for a word in the document, then try a term
+with no matches. The empty list should disappear and the page should
+take back its width. While results are pending, type a different page
+number. Check the number and selection survive until Enter or focus loss.
+Press Escape to dismiss the results. Repeat in Text and check the chat
+draft. If Contents or Links is open, Escape closes that panel first.
+
+Continue with `review/index.html#chat-find`. Leave the caret inside a draft and
 press Ctrl+F. Search for a repeated word, press Down and Enter and check
 that the second result is marked in the transcript. Use Shift+Enter to
 go back. Open a document alongside chat and use separate search terms.
@@ -360,6 +368,19 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce PDF find
+
+Use the same private Shell setup as the conversation test. Both runs use
+temporary PDFs and two chats. Inspect `navigation.json` for 17 assertions.
+The unsubmitted page number in `no-results.png` is intentional. The page
+body should still show page 1.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-navigation.py "$bundle" --pdf-visit
+python3 scripts/smoke-gnome-navigation.py "$bundle" --pdf-visit --large-type
+```
 
 ## Reproduce conversation find
 

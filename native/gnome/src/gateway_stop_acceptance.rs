@@ -230,6 +230,7 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         if viewers.is_some() {
             ui.epub.smoke_search_reconnect()?;
         } else {
+            ui.reader.smoke_offline_prompt()?;
             gio::prelude::ActionGroupExt::activate_action(&ui.window, "reconnect", None);
         }
         until(ui, "replacement verified history", || {
@@ -250,7 +251,10 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         {
             return Err("Gateway replacement unpaused the queue".into());
         }
-        let recovered = ui.reader.smoke_gateway_resumed(conflict).await?;
+        let recovered = ui
+            .reader
+            .smoke_gateway_resumed(conflict, viewers.is_none())
+            .await?;
         let viewer_results = if let Some(before) = viewers {
             if ui.tools.visible_child_name().as_deref() != Some("document") {
                 return Err("Background viewer recovery stole document focus".into());

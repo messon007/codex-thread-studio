@@ -157,6 +157,31 @@ struct OpenTarget {
     )>,
 }
 
+// Only another Open can change the destination of a visible prompt.
+// A desktop event must never change what a Close or Quit button means.
+enum LeavePage {
+    Open(Box<OpenTarget>),
+    Close,
+    Quit,
+}
+
+impl LeavePage {
+    fn heading(&self) -> &'static str {
+        match self {
+            Self::Open(_) => "Save changes before opening another document?",
+            Self::Close => "Save changes?",
+            Self::Quit => "Save changes before closing?",
+        }
+    }
+
+    fn destination(&self) -> Option<String> {
+        let Self::Open(target) = self else {
+            return None;
+        };
+        Some(target.path.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
 struct State {
     reader_id: Option<String>,
     generation: u64,
@@ -172,6 +197,7 @@ struct State {
     comment_notice: Option<&'static str>,
     service_notice: Option<&'static str>,
     preview_error: Option<String>,
+    save_error: Option<String>,
     locating_quote: bool,
     comment_kind: studio_markdown_native::quote::Kind,
     line_reference: bool,
@@ -196,9 +222,8 @@ struct State {
     loading_editor: bool,
     edit_bytes: usize,
     pending_navigation: Option<Navigation>,
-    pending_close: bool,
-    pending_quit: bool,
-    pending_open: Option<OpenTarget>,
+    confirmation: Option<(adw::MessageDialog, LeavePage)>,
+    after_save: Option<LeavePage>,
     tables: HashMap<usize, Rc<TableUi>>,
     paragraphs: lru::LruCache<usize, Rc<crate::content_widgets::ParagraphState>>,
     reset_paragraphs: bool,
@@ -228,7 +253,7 @@ fn a_new_open_only_supersedes_uncommitted_read_requests() {
     state.dirty = true;
     assert!(!state.can_open_target());
     state.busy = false;
-    assert!(state.can_open_target()); // confirm_open handles unsaved changes
+    assert!(state.can_open_target()); // confirm_unsaved handles unsaved changes
     state.saving = true;
     assert!(!state.can_open_target());
     state.saving = false;
@@ -258,6 +283,7 @@ impl Default for State {
             comment_notice: None,
             service_notice: None,
             preview_error: None,
+            save_error: None,
             locating_quote: false,
             comment_kind: studio_markdown_native::quote::Kind::Auto,
             line_reference: false,
@@ -282,9 +308,8 @@ impl Default for State {
             loading_editor: false,
             edit_bytes: 0,
             pending_navigation: None,
-            pending_close: false,
-            pending_quit: false,
-            pending_open: None,
+            confirmation: None,
+            after_save: None,
             tables: HashMap::new(),
             paragraphs: lru::LruCache::new(std::num::NonZeroUsize::new(512).unwrap()),
             reset_paragraphs: false,
@@ -1583,8 +1608,7 @@ impl Reader {
                         state.saving = false;
                     }
                     state.pending_navigation = None;
-                    state.pending_close = false;
-                    state.pending_quit = false;
+                    state.after_save = None;
                 }
                 drop(state);
                 self.error("The document worker is busy; try again");
@@ -1733,9 +1757,7 @@ impl Reader {
         state.busy = false;
         state.saving = false;
         state.pending_navigation = None;
-        state.pending_close = false;
-        state.pending_quit = false;
-        state.pending_open = None;
+        state.after_save = None;
         drop(state);
         if self.widget.is_visible() {
             self.error(error);
@@ -2041,7 +2063,7 @@ impl Reader {
             return;
         }
         if self.state.borrow().dirty {
-            self.confirm_open(target);
+            self.confirm_unsaved(LeavePage::Open(Box::new(target)));
             return;
         }
         // History belongs to this reader, never to a GTK row or a live lease.
@@ -2248,16 +2270,14 @@ impl Reader {
                     }
                     if response.kind == "save" {
                         state.saving = false;
+                        state.save_error = Some(error.clone());
                     }
                     state.pending_navigation = None;
-                    state.pending_close = false;
-                    state.pending_quit = false;
-                    state.pending_open = None;
+                    state.after_save = None;
                 }
                 drop(state);
-                // Preview owns a persistent, document-scoped notice. Duplicating
-                // it in the window toast queue leaks errors into the next file.
-                if response.kind != "fragment" {
+                // Document notices must not outlive the file in a chat toast.
+                if !matches!(response.kind, "fragment" | "save") {
                     self.error(&error);
                 }
                 self.update();
@@ -2667,10 +2687,11 @@ impl Reader {
                     .set(self.edit_view.buffer().line_count() as usize);
                 self.invalidate_search();
                 let warning = page.warning.clone();
-                let (close, quit) = {
+                let next = {
                     let mut state = self.state.borrow_mut();
                     state.busy = false;
                     state.saving = false;
+                    state.save_error = None;
                     state.dirty = false;
                     state.source = None;
                     // Save statistics belong to the new snapshot; the old
@@ -2693,26 +2714,14 @@ impl Reader {
                         }
                     }
                     state.editor = Some(page);
-                    (
-                        std::mem::take(&mut state.pending_close),
-                        std::mem::take(&mut state.pending_quit),
-                    )
+                    state.after_save.take()
                 };
                 self.edit_view.buffer().set_modified(false);
                 if let Some(warning) = warning {
                     self.error(&warning);
                 }
-                if quit {
-                    self.window.close();
-                    return;
-                }
-                if close {
-                    self.finish_close();
-                    return;
-                }
-                let pending = self.state.borrow_mut().pending_open.take();
-                if let Some(target) = pending {
-                    self.open_target(target);
+                if let Some(action) = next {
+                    self.leave_page(action);
                     return;
                 }
                 // Read the new source index before cross-page navigation. Keep
@@ -2945,13 +2954,10 @@ impl Reader {
     fn unsaved_dialog(&self, heading: &str) -> adw::MessageDialog {
         let dialog = adw::MessageDialog::builder()
             .transient_for(&self.window)
+            .modal(true)
+            .destroy_with_parent(true)
             .build();
         crate::i18n_ui::bind(&dialog, "heading", heading);
-        crate::i18n_ui::bind(
-            &dialog,
-            "body",
-            "The current edit page has unsaved changes.",
-        );
         for (id, label) in [
             ("cancel", "Cancel"),
             ("discard", "Discard"),
@@ -2964,36 +2970,76 @@ impl Reader {
         dialog.set_default_response(Some("save"));
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("save", !self.state.borrow().busy);
         dialog
     }
 
-    fn confirm_open(self: &Rc<Self>, target: OpenTarget) {
-        let dialog = self.unsaved_dialog("Save changes before opening another document?");
-        let generation = self.state.borrow().generation;
-        let target = Rc::new(RefCell::new(Some(target)));
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            let Some(reader) = weak.upgrade() else { return };
-            if reader.state.borrow().generation != generation || reader.state.borrow().saving {
-                return;
+    fn confirm_unsaved(self: &Rc<Self>, action: LeavePage) {
+        let mut state = self.state.borrow_mut();
+        let (dialog, destination) = if let Some((dialog, pending)) = &mut state.confirmation {
+            if matches!(pending, LeavePage::Open(_)) && matches!(action, LeavePage::Open(_)) {
+                *pending = action;
             }
-            let Some(target) = target.borrow_mut().take() else {
-                return;
-            };
-            match response {
-                "discard" => {
-                    reader.state.borrow_mut().dirty = false;
-                    reader.open_target(target);
+            (dialog.clone(), pending.destination())
+        } else {
+            drop(state);
+            let dialog = self.unsaved_dialog(action.heading());
+            let destination = action.destination();
+            let weak = Rc::downgrade(self);
+            dialog.connect_response(None, move |dialog, response| {
+                let Some(reader) = weak.upgrade() else { return };
+                let mut state = reader.state.borrow_mut();
+                // Resume advances the worker generation for the same edited
+                // page. Replacing or closing a file resets State, so dialog
+                // identity rejects stale responses without stranding Resume.
+                if state
+                    .confirmation
+                    .as_ref()
+                    .is_none_or(|(current, _)| current != dialog)
+                {
+                    return;
                 }
-                "save" => {
-                    reader.state.borrow_mut().pending_open = Some(target);
-                    reader.save_page();
+                let Some((_, action)) = state.confirmation.take() else {
+                    return;
+                };
+                if state.saving || !state.dirty {
+                    return;
                 }
-                _ => {}
-            }
-        });
+                drop(state);
+                match response {
+                    "discard" if dialog.is_response_enabled("discard") => {
+                        reader.state.borrow_mut().dirty = false;
+                        reader.leave_page(action);
+                    }
+                    "save" if dialog.is_response_enabled("save") => reader.save_then(Some(action)),
+                    _ => {}
+                }
+            });
+            state = self.state.borrow_mut();
+            state.confirmation = Some((dialog.clone(), action));
+            (dialog, destination)
+        };
+        drop(state);
+        self.update_save_actions(&self.state.borrow());
+        let mut body = vec![crate::i18n_ui::Part::message(
+            "The current edit page has unsaved changes.",
+            &[],
+        )];
+        if let Some(name) = destination {
+            body.push(crate::i18n_ui::Part::message(
+                "Continue to “{file}”.",
+                &[("file", &name)],
+            ));
+        }
+        crate::i18n_ui::bind_parts(&dialog, "body", body, "\n");
         dialog.present();
+    }
+
+    fn leave_page(self: &Rc<Self>, action: LeavePage) {
+        match action {
+            LeavePage::Open(target) => self.open_target(*target),
+            LeavePage::Close => self.finish_close(),
+            LeavePage::Quit => self.window.close(),
+        }
     }
 
     // A wheel or scrollbar gesture moves the viewport without moving the
@@ -3345,16 +3391,25 @@ impl Reader {
     }
 
     fn save_page(self: &Rc<Self>) {
-        if self.state.borrow().busy || self.state.borrow().editor.is_none() {
+        self.save_then(None);
+    }
+
+    fn save_then(self: &Rc<Self>, next: Option<LeavePage>) {
+        let state = self.state.borrow();
+        if state.busy || state.editor.is_none() || state.confirmation.is_some() {
             return;
         }
+        drop(state);
         let buffer = self.edit_view.buffer();
         let text = buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), true)
             .to_string();
         if self.request("save", Request::Save { text }).is_some() {
-            self.state.borrow_mut().busy = true;
-            self.state.borrow_mut().saving = true;
+            let mut state = self.state.borrow_mut();
+            state.busy = true;
+            state.saving = true;
+            state.after_save = next;
+            drop(state);
             crate::i18n_ui::bind(&self.status, "label", "Saving current page…");
             self.update();
         }
@@ -3368,21 +3423,7 @@ impl Reader {
             self.finish_close();
             return;
         }
-        let dialog = self.unsaved_dialog("Save changes?");
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if let Some(reader) = weak.upgrade() {
-                match response {
-                    "discard" => reader.finish_close(),
-                    "save" => {
-                        reader.state.borrow_mut().pending_close = true;
-                        reader.save_page();
-                    }
-                    _ => {}
-                }
-            }
-        });
-        dialog.present();
+        self.confirm_unsaved(LeavePage::Close);
     }
 
     pub fn allow_window_close(self: &Rc<Self>) -> bool {
@@ -3396,24 +3437,7 @@ impl Reader {
         if !self.state.borrow().dirty {
             return true;
         }
-        let dialog = self.unsaved_dialog("Save changes before closing?");
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if let Some(reader) = weak.upgrade() {
-                match response {
-                    "discard" => {
-                        reader.state.borrow_mut().dirty = false;
-                        reader.window.close();
-                    }
-                    "save" => {
-                        reader.state.borrow_mut().pending_quit = true;
-                        reader.save_page();
-                    }
-                    _ => {}
-                }
-            }
-        });
-        dialog.present();
+        self.confirm_unsaved(LeavePage::Quit);
         false
     }
 
@@ -3931,6 +3955,23 @@ impl Reader {
         self.source_view.connect_map(move |view| frame.queue(view));
     }
 
+    fn update_save_actions(&self, state: &State) {
+        let can_save = self.gateway_available()
+            && self.session_valid.get()
+            && !state.busy
+            && state.dirty
+            && state.editor.is_some();
+        self.save.set_sensitive(can_save);
+        if let Some((dialog, action)) = &state.confirmation {
+            dialog.set_response_enabled("save", can_save);
+            // Do not drop the dirty flag while the destination cannot open.
+            dialog.set_response_enabled(
+                "discard",
+                !matches!(action, LeavePage::Open(_)) || state.can_open_target(),
+            );
+        }
+    }
+
     fn update(&self) {
         let state = self.state.borrow();
         let available = self.gateway_available() && self.session_valid.get();
@@ -3992,27 +4033,37 @@ impl Reader {
             .set_sensitive(self.gateway_available() && !state.busy && !state.dirty);
         self.save
             .set_visible(!self.force_read_only.get() && (state.mode == Mode::Edit || state.dirty));
-        self.save
-            .set_sensitive(available && !state.busy && state.dirty);
+        self.update_save_actions(&state);
         self.edit_view
             .set_editable(!state.busy && loaded && !state.read_only);
         let dirty_notice = state.dirty && state.mode != Mode::Edit;
         let preview_error = (state.mode == Mode::Preview)
             .then_some(state.preview_error.as_deref())
             .flatten();
-        let notice = state.service_notice.or(preview_error).or(if dirty_notice {
-            Some("Unsaved edits are kept in memory. Save to refresh Preview and Source.")
+        let save_error = state
+            .save_error
+            .as_deref()
+            .filter(|_| state.dirty && !state.saving);
+        let notice = if let Some(service) = state.service_notice {
+            Some(crate::i18n_ui::Part::message(service, &[]))
+        } else if let Some(error) = save_error {
+            Some(save_notice(error))
+        } else if let Some(error) = preview_error {
+            Some(crate::i18n_ui::Part::literal(error))
+        } else if dirty_notice {
+            Some(crate::i18n_ui::Part::message(
+                "Unsaved edits are kept in memory. Save to refresh Preview and Source.",
+                &[],
+            ))
         } else {
-            state.comment_notice
-        });
-        if let Some(text) = notice {
-            if state.service_notice.is_none() && preview_error.is_some() {
-                crate::i18n_ui::literal(&self.notice, "label", text);
-            } else {
-                crate::i18n_ui::bind(&self.notice, "label", text);
-            }
-        }
+            state
+                .comment_notice
+                .map(|s| crate::i18n_ui::Part::message(s, &[]))
+        };
         self.notice.set_visible(notice.is_some());
+        if let Some(notice) = notice {
+            crate::i18n_ui::bind_parts(&self.notice, "label", vec![notice], "");
+        }
         for button in &self.modes {
             button.set_sensitive(available && loaded && !state.busy);
         }
@@ -5249,6 +5300,22 @@ pub(crate) fn text_view_with_labels(
     sourceview::prelude::ViewExt::gutter(&view, gtk::TextWindowType::Left).insert(&gutter, 0);
     crate::translation_ui::bind(&view);
     (view, base)
+}
+
+// The pinned reader wraps edit failures with an additional page-retention
+// sentence. Translate only the known conflict and preserve other diagnostics.
+fn save_notice(error: &str) -> crate::i18n_ui::Part {
+    use crate::i18n_ui::Part;
+    let detail = error
+        .strip_suffix(". The current page has not been discarded.")
+        .unwrap_or(error);
+    match detail {
+        "The file changed outside MarkNoria; your unsaved page has been kept" => Part::message(
+            "The file changed on disk. Your edits are still here. Copy them before reloading.",
+            &[],
+        ),
+        _ => Part::literal(error),
+    }
 }
 
 fn connect_edits(reader: &Rc<Reader>) {

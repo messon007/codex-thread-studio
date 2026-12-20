@@ -96,7 +96,7 @@ def cold_open(root, client, visible, composer, shot, check):
         os.close(fd)
 
 
-def replace_opening(root, client, visible, composer, shot, check):
+def replace_opening(root, client, visible, composer, shot, check, keys):
     launch = desktop_launcher(client)
     project = root/'project'
     new = project/'replacement.md'
@@ -114,34 +114,99 @@ def replace_opening(root, client, visible, composer, shot, check):
     check('draft survives replacement', client.contents(composer()) == draft)
 
     # A newer open may never discard an edited page without confirmation.
-    client.reading_mode('Edit')
-    editor = client.wait('editable replacement', lambda: client.find(lambda n:
-        n.get_role_name() == 'text' and client.showing(n)
-        and n.get_state_set().contains(client.api.StateType.EDITABLE)
-        and marker in (client.contents(n) or '')))
+    def open_editor():
+        client.reading_mode('Edit')
+        return client.wait('editable replacement', lambda: client.find(lambda n:
+            n.get_role_name() == 'text' and client.showing(n)
+            and n.get_state_set().contains(client.api.StateType.EDITABLE)
+            and marker in (client.contents(n) or '')))
+
+    editor = open_editor()
     original = new.read_text()
     edited = original + 'Keep this edit.\n'
     client.edit(editor, edited)
     client.wait('dirty replacement', lambda: client.text('Unsaved'))
     other = project/'next.md'
     other.write_text('# Next document\n\nAfter explicit save.\n')
-    launch(other)
-    client.wait('unsaved confirmation', lambda: visible('Discard'))
+    latest = project/'newest & final.md'
+    latest.write_text('# Most recent document\n\nFinal destination.\n')
+    unchanged = {file: file.read_text() for file in (other, latest)}
+
+    def confirm_latest():
+        launch(other)
+        client.wait('first destination', lambda: visible('Discard') and client.text(f'“{other.name}”'))
+        launch(latest)
+        client.wait('updated destination', lambda: client.text(f'“{latest.name}”'))
+        count = sum(1 for n in client.tree() if client.showing(n)
+                    and n.get_name() == 'Discard' and n.get_role_name() == 'button')
+        check(f'just one unsaved changes dialog after two opens (saw {count})',
+              count == 1 and not client.text(f'“{other.name}”'))
+
+    confirm_latest()
     shot('protected-edit')
     client.click('Cancel')
     client.wait('return to editor', lambda: not visible('Discard') and visible(new.name))
     check('cancel retains the edited page in memory only',
           client.contents(editor) == edited and new.read_text() == original)
-    launch(other)
-    client.wait('unsaved confirmation again', lambda: visible('Discard'))
-    client.click('Save')
-    client.wait('explicit save and open', lambda: visible(other.name)
-                and client.contains_text('After explicit save.'))
-    check('explicit save writes only the previous page',
-          new.read_text() == edited and other.read_text() == '# Next document\n\nAfter explicit save.\n')
-    shot('after-save')
+    shot('after-cancel')
     client.click('Close document')
-    client.wait('replacement closed', lambda: not visible('Close document') and not visible(other.name))
+    client.wait('dirty close', lambda: visible('Discard') and client.text('Save changes?'))
+    launch(other)
+    check('desktop open cannot replace a close confirmation',
+          client.text('Save changes?') and not client.text('Save changes before opening'))
+    shot('protected-close')
+    client.click('Cancel')
+    client.wait('cancel close', lambda: not visible('Discard') and visible(new.name))
+    keys([0xffe9, 0xffc1])  # Alt+F4 on the main window
+    client.wait('dirty quit', lambda: visible('Discard') and client.text('Save changes before closing?'))
+    launch(other)
+    check('desktop open cannot replace a quit confirmation',
+          client.text('Save changes before closing?') and not client.text('Save changes before opening'))
+    shot('protected-quit')
+    keys([0xff1b])  # Escape
+    client.wait('cancel quit', lambda: not visible('Discard') and visible(new.name))
+    check('cancel close and quit keeps both drafts',
+          client.contents(editor) == edited and client.contents(composer()) == draft)
+    confirm_latest()
+    external = '# Edited elsewhere\n'
+    new.write_text(external)
+    client.click('Save')
+    warning = 'The file changed on disk. Your edits are still here. Copy them before reloading.'
+    client.wait('save conflict', lambda: not visible('Discard') and visible(warning, 'label'))
+    check('failed save keeps local edit and external change',
+          visible(new.name) and client.contents(editor) == edited and new.read_text() == external)
+    shot('save-conflict')
+    # Restore the original revision in this private fixture. A plain Save
+    # must never repeat the previous, failed Save-and-Open operation.
+    new.write_text(original)
+    client.workspace_action('Save current page (Ctrl+S)', 'Close document')
+    client.wait('standalone save', lambda: new.read_text() == edited and not client.text('Unsaved'))
+    check('retry did not follow the failed destination',
+          visible(new.name) and not visible(latest.name) and client.contents(editor) == edited
+          and not visible(warning))
+    edited += 'Save before opening the selected file.\n'
+    client.edit(editor, edited)
+    client.wait('dirty after retry', lambda: client.text('Unsaved'))
+    confirm_latest()
+    client.click('Save')
+    client.wait('explicit save and open', lambda: visible(latest.name)
+                and client.contains_text('Final destination.'))
+    check('explicit save writes only the previous page',
+          new.read_text() == edited and all(p.read_text() == v for p, v in unchanged.items()))
+    shot('after-save')
+    launch(new)
+    client.wait('reopen saved document', lambda: visible(new.name) and client.contains_text('Keep this edit.'))
+    editor = open_editor()
+    client.edit(editor, edited + 'Discard this change.\n')
+    client.wait('dirty again', lambda: client.text('Unsaved'))
+    confirm_latest()
+    client.click('Discard')
+    client.wait('explicit discard and open', lambda: visible(latest.name)
+                and client.contains_text('Final destination.'))
+    check('discard leaves all three files untouched',
+          new.read_text() == edited and all(p.read_text() == v for p, v in unchanged.items()))
+    client.click('Close document')
+    client.wait('replacement closed', lambda: not visible('Close document') and not visible(latest.name))
     check('chat survives closing the replacement', client.contents(composer()) == draft)
 
 

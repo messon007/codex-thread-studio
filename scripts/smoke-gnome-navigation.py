@@ -637,7 +637,7 @@ def inspect(root,bundle):
                             session_workspace.link_visit(root, client, TITLES, visible, select, composer, shot, check,
                                 keys, owned, lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
                         elif (root/'replace-opening').exists():
-                            session_workspace.replace_opening(root, client, visible, composer, shot, check)
+                            session_workspace.replace_opening(root, client, visible, composer, shot, check, keys)
                         elif (root/'type-profile').exists():
                             report['weights'] = session_workspace.weight_profile(root, bundle, client, visible, composer, shot, check)
                         elif (root / 'image-visit').exists():
@@ -953,7 +953,7 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
-    parser.add_argument('--replace-opening', action='store_true', help='Open another Markdown file while indexing')
+    parser.add_argument('--replace-opening', action='store_true', help='Replace opening Markdown and verify unsaved edits, conflicts, close and quit')
     parser.add_argument('--type-profile', choices=['light','dark','zh'], help='Check live Markdown weights in chat and the reader')
     parser.add_argument('--outline-tree-zh', action='store_true', help='Check the Chinese outline at 1280x800 with high contrast')
     parser.add_argument('--outline-tree', action='store_true', help='Check collapsing and filtering Markdown sections')

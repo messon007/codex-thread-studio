@@ -83,9 +83,22 @@ impl Reader {
         self.edit_view.buffer().set_modified(false);
     }
 
+    pub(crate) fn smoke_offline_prompt(self: &Rc<Self>) -> Result<(), String> {
+        self.close();
+        let state = self.state.borrow();
+        let Some((dialog, LeavePage::Close)) = &state.confirmation else {
+            return Err("Dirty offline editor closed without confirmation".into());
+        };
+        if dialog.is_response_enabled("save") {
+            return Err("Offline confirmation enabled Save".into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn smoke_gateway_resumed(
         self: &Rc<Self>,
         conflict: bool,
+        prompt_expected: bool,
     ) -> Result<serde_json::Value, String> {
         let start = std::time::Instant::now();
         while self.state.borrow().busy {
@@ -93,6 +106,22 @@ impl Reader {
                 return Err("Document revalidation did not settle".into());
             }
             glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        if prompt_expected {
+            let dialog = self
+                .state
+                .borrow()
+                .confirmation
+                .as_ref()
+                .map(|(dialog, _)| dialog.clone())
+                .ok_or("Reconnection dismissed the pending close question")?;
+            if dialog.is_response_enabled("save") == conflict {
+                return Err("Prompt did not follow snapshot revalidation".into());
+            }
+            dialog.response("cancel");
+            if self.state.borrow().confirmation.is_some() {
+                return Err("Reconnecting stranded the editor confirmation".into());
+            }
         }
         let buffer = self.edit_view.buffer();
         let text = buffer
@@ -114,7 +143,7 @@ impl Reader {
             }
             buffer.insert(&mut buffer.end_iter(), "Typed after conflict\n");
             return Ok(
-                serde_json::json!({"conflictProtected":true,"dirtyEditRetained":true,"undoRetained":true}),
+                serde_json::json!({"closePromptRestored":prompt_expected,"conflictProtected":true,"dirtyEditRetained":true,"undoRetained":true}),
             );
         }
         if !self.session_valid.get() || !self.save.is_sensitive() {
@@ -146,7 +175,7 @@ impl Reader {
             glib::timeout_future(Duration::from_millis(20)).await;
         }
         Ok(
-            serde_json::json!({"snapshotRevalidated":true,"dirtyEditRetained":true,"undoRetained":true,"undoRedoRoundTrip":true,"explicitSave":true,"expectedText":text,"start":start_offset,"end":end_offset}),
+            serde_json::json!({"closePromptRestored":prompt_expected,"snapshotRevalidated":true,"dirtyEditRetained":true,"undoRetained":true,"undoRedoRoundTrip":true,"explicitSave":true,"expectedText":text,"start":start_offset,"end":end_offset}),
         )
     }
 }

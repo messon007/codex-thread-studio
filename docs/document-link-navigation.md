@@ -1,0 +1,59 @@
+# Linked-document Back navigation
+
+[Studio issue 82](https://github.com/messon007/codex-thread-studio/issues/82)
+defines the return behavior. The [Web Desktop reference on main](https://github.com/messon007/codex-thread-studio/blob/main/docs/document-link-navigation.md)
+describes its SDK and browser tests. This branch exercises the native GTK
+Markdown reader independently.
+
+A cross-file Markdown link pushes the departing visit into a four-entry
+history. In the sequence A → B → C → D → B → C → D → A, Back returns to D,
+C, B and D. The button then resumes the host's return or close action.
+Reload preserves the chain. Same-file links and external URLs add no
+entries. A fresh host open, closing the reader or changing sessions clears
+the chain. The history stores root, path, revision, view and source line in
+memory. Each document opens through the normal authorized file service.
+
+## Following links in GNOME
+
+Use Ctrl+click or Ctrl+Enter in Preview. Local file queries are separate
+from the filename. Escape a literal question mark in a path as %3F.
+The Rust index worker resolves heading labels, including Unicode, repeated
+labels with -1, -2 and later suffixes, and heading IDs. A missing heading
+shows a notice. The reader can also follow a line reference such as #L12.
+A link to an anchor in the saved Preview leaves in-memory edits untouched.
+
+Back and reload restore the source location only for a matching revision.
+Wheel scrolling may leave the insertion mark far outside the viewport.
+The reader uses a visible caret or samples a line near the top of the view.
+Continuous Preview uses the same mapping for the footer when the user
+scrolls. The footer samples once per painted frame and only changes when
+the mapped line changes. Programmatic positioning keeps its requested
+anchor during layout. For mode switches the Source and Edit buffers retain cursor priority to
+preserve editing context and undo history. Preview positions resolve to
+source blocks. A wrapped paragraph, tall table or diagram can have many
+screen positions for one source location. Exact pixel restoration is not
+guaranteed.
+
+When leaving a modified document, Cancel keeps the edit buffer and return
+target. Discard abandons the in-memory edit. Save completes the write
+before opening the next document. Editing a different file on disk while
+away invalidates its saved coordinates.
+
+## Regression checks
+
+Run each command separately in the native source worktree. Use an isolated
+output directory with sufficient space. Each run owns its Wayland display,
+local providers and temporary files.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits-zh
+```
+
+Inspect the screenshots beside `visits.json`. Compare `wheelFooter` with
+the visible source paragraphs and check the file size before following a
+link, in the linked document and on return. Verify that the same paragraphs
+are visible after a wheel scroll and reload, the second identical heading
+is on screen, the Back control identifies its destination, and the revised
+file reopens at the beginning. The separate debug fixture
+`reader_workspace_selection_acceptance.rs` covers cyclic history eviction.

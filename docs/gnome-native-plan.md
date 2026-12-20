@@ -38,18 +38,16 @@ review. Sol may execute small, explicitly specified edits or test cases with a
 fixed write scope. Sol does not decide the overall design, choose parity waivers,
 or certify the application's usability. No new user prioritization is required.
 
-### User review gates
+### Consolidated user review
 
-At each substantial milestone, stop development and present the exact runnable
-bundle, changed workflows, evidence and remaining limitations to the user.
-Do not begin the next milestone until the user reviews the result and authorizes
-continuation. The user may stop the project if the experience is unacceptable.
-Automated checks and coordinator screenshot review do not replace this gate.
+On 2026-12-19 the user authorized continuous implementation against R4.3 and
+will review the result together. Maintain the exact runnable bundle, changed
+workflows, evidence and limitations at each milestone. Keep earlier results
+associated with the build tested. Automated checks and coordinator review
+cannot establish user acceptance. Pause if the user requests it.
 
-The current review milestone is sidebar navigation and session switching:
-visible primary scopes/counts, project/pinned sections, loaded-workset semantics,
-and draft retention. Cross-backend aggregation and transcript composition are
-subsequent work and must not be represented as delivered by this milestone.
+The [current inventory](gnome-native-status.md) tracks the unified session
+catalog, conversation, shared workspace and remaining reader integration.
 
 ### Differences verified at the redesign baseline
 
@@ -57,7 +55,7 @@ subsequent work and must not be represented as delivered by this milestone.
 | --- | --- | --- |
 | Session navigation | `app.rs` constructs a flat list, a provider selector and a five-option scope dropdown; `session_list.rs` sorts pins but supplies no project sections. | `ui/index.html`, `ui-src/thread-catalog.mts` and `ui/app.js` expose All/Active/Attention with counts, pinned sessions and project groups. Restore visible primary filters and meaningful grouping. |
 | Session identity | The row label prepends Working/Attention/Pinned to the literal title. | Keep the title stable. Use a separate status indicator, pin marker and provider badge with accessible labels; show project context without consuming the title. |
-| Attention semantics | `session_list.rs` uses `Activity.attention`; `Activity::read` clears it and offscreen completion sets it. | `ui/app.js::markThreadLoaded` and `thread-workset.mjs` maintain a process-local loaded workset. Attention membership must be independent of unread completion status, backend-keyed, and cold on restart. Explicit invalidation/release must follow the reference lifecycle. |
+| Attention semantics | `session_list.rs` uses `Activity.attention`; `Activity::read` clears it and offscreen completion sets it. | `ui/app.js::markThreadLoaded` and `thread-workset.mjs` maintain a process-local loaded workset. Attention membership must be independent of unread completion status, backend-keyed, and cold on restart. Invalidation must follow the reference lifecycle. |
 | Provider scope | Native session rows are prepared from the selected backend's `State.threads`; the Web catalog aggregates backend-keyed entries. | Preserve the ability to find/switch workspace sessions without losing provider identity. Aggregate metadata using existing gateway contracts; never fetch every history merely to populate navigation. Implement connection/generation routing before exposing combined rows. |
 | Conversation hierarchy | `chat_ui.rs` gives every Item an equally prominent role/action header and transparent user/assistant rows. | Make the user's request, assistant narrative and tool activity visually distinct. Group activity by Turn; preserve errors and pending input as actionable states. Copy/Favorite/detail actions must not dominate the reading flow. |
 | Validation dataset | Recent captures primarily show two short messages and small documents. | Review dense, multi-turn work with long/CJK titles, activity, code, tables, loading/error states and repeated navigation. Successful rectangle checks alone do not establish usable hierarchy or interaction. |
@@ -86,8 +84,9 @@ fails. Retain existing protocol/security evidence with its exact scope.
    semantics. IME composition, attachments and per-session drafts remain intact.
 5. **Workspace:** use consistent document/terminal/Git actions and close/back
    behavior. Ordinary document work retains conversation context where readable.
-   Compare owns the content area and restores Reader/chat on exit. Opening and
-   closing a panel must preserve the previous source position and draft.
+   Keep Markdown in the shared right pane. Studio excludes standalone document
+   Compare. Git Review and commit diffs remain available. Opening and closing
+   a panel must preserve the previous source position and draft.
 6. **Visual language:** a shared spacing/type/control hierarchy, native theme and
    focus states, consistent action placement, and restrained status emphasis.
    Inspect light/dark, normal/wide and larger-text layouts using real GTK captures.
@@ -105,9 +104,9 @@ fails. Retain existing protocol/security evidence with its exact scope.
   source mappings. Keep expansion state separate from backend history and preserve
   user reading position while a background Turn streams.
 - **Astra: workspace consistency.** Consolidate panel action placement, focus
-  return and minimum readable allocations. Preserve the verified Compare fix and
-  existing file/save authorization. Reuse common controls rather than styling each
-  viewer independently.
+  return and minimum readable allocations. Preserve existing file and save
+  authorization. Reuse common controls across viewers. Older comparison checks
+  below record earlier builds and do not define the current Studio scope.
 - **Sol: bounded implementation only.** Assign a fixed file/selector edit or a
   supplied input/expected-output test matrix after the contract is settled. The
   coordinator reviews the diff and actual result. No open-ended design/audit task.
@@ -142,12 +141,13 @@ indexed ownership metadata before evaluation; it does not load hidden replies
 or start a provider. Current-turn menu status and Stop remain scoped to their
 actual source and generation.
 
-The current integration baseline is main `c73fdf4` (integrated 2026-11-05).
-Its updated-source qualification is tracked in the
-[current integration follow-up](gnome-native-status.md#main-integration-and-initial-remote-checks).
+The [current R4.3 work](gnome-native-status.md#r43-independent-build--2026-12-20)
+is a selective port of [main through `7f8241e`](gnome-native-status.md#main-sync-checkpoint-1--2026-12-18)
+to the independent native branch. The earlier [full integration](gnome-native-status.md#main-integration-and-initial-remote-checks)
+used `c73fdf4` on 2026-11-05.
 The earlier main `38e27e0` checkpoint's shared
 Codex-daemon transport and SQL/jq services are integrated and validated against
-the native client. Explicit session release now has native controls and guards.
+the native client. The obsolete manual session release action has since been removed.
 JSON jq now uses GTK controls and the shared supervised Rust evaluator.
 Markdown-table SQL reuses that query shell and the existing bounded SQLite
 service, along with the native column picker, cell styles and SQL formatter;
@@ -155,11 +155,11 @@ native CSV/XLSX SQL retains its existing importer. Keep
 source/result identities, read-only query output and explicit reload/save
 semantics distinct, with the computation in the existing bounded Rust services.
 
-The integrated optimized pair at `3cf1427` now passes ten sequential installed
+The earlier optimized pair at `3cf1427` passed ten sequential installed
 checks on Ubuntu 26.04.1 Wayland, including shared SQL/jq controls, the native
 core workflow, an actual 8.4 MiB report, 32 MiB LF/CRLF editing and session release
 in both languages. The candidate and exact scope are in the
-[current release checkpoint](gnome-native-status.md#optimized-integrated-release-checkpoint).
+[historical release checkpoint](gnome-native-status.md#optimized-integrated-release-checkpoint).
 Finish the feature/compatibility review against the inventory; physical desktop,
 fresh-machine and remote CI validation remain explicitly separate.
 
@@ -238,9 +238,9 @@ bindings and full installed acceptance, with shared adaptive UI choices, literal
 source preservation and a reproduced/fixed EPUB section-input relayout race.
 See [reader/search/terminal language](gnome-native.md#native-reader-search-and-terminal-language-controls).
 
-Next finish the status/inspector and remaining control audit, review and commit
-the migration sources, then complete renderer compatibility and release/distribution
-acceptance. Explicit pending-alignment wheel interruption, physical desktop and real-
+The migration sources and standalone packaging are recorded in local commits
+`7c4831e` and `4c271ec`. Continue the status and control audit, renderer
+compatibility and release validation. Explicit pending-alignment wheel interruption, physical desktop and real-
 provider acceptance remain separately recorded. The entire-application goal remains
 active; the prompt-navigation checkpoint is not full migration completion.
 
@@ -248,7 +248,8 @@ The notes below are chronological checkpoints; later work
 supersedes their older “remaining” lists. Structured-file and passive HTML
 Preview and generic-file Reload are implemented. HTML persisted comments and
 focused translation now have private workflow acceptance; menu assistive-client
-activation remains unverified. Continuous native Preview is now the normal reader, including comparison panes.
+activation remains unverified. Continuous native Preview is the normal reader.
+Standalone document comparison is excluded from Studio. Git Review retains diffs.
 Native session Resources now covers latest-turn indexing, search/type filters,
 occurrences, viewer returns and shared favorites. Native session information now
 supports opening-question editing/copy, explicit shared-store saves and same-session
@@ -915,7 +916,7 @@ regression remains passing. Full migration and physical/provider gates stay open
   400% texture-ready time from 2,875 to 281 ms. Format-specific accessible names
   support independent inspection in the all-format installed-release fixture.
 - Native text/image/CSV/XLSX/PDF/EPUB viewing, reading state, selection/comments,
-  SQL querying, charts, copy/export, and read-only comparison.
+  SQL querying, charts, copy/export and source navigation.
 - Benchmark private copies of the real acceptance reports under
   `/home/rui/downloads/openresource/anything/auto-req-dsl/models/dcdc_unified/validation/latest/`
   and the >30 MiB wide-table fixture. Measure open/outline/navigation latency,
@@ -1041,7 +1042,7 @@ change highlighting. Advanced aligned review and non-Markdown formats remain.
   file-manager handoff, comments, and current project selection.
 - GTK4 VTE Terminal using existing environment/network policy and process cleanup;
   preserve shell behavior, resizing, clipboard, and focus.
-- Git Review: staged/unstaged filters, history, changed files, line-anchored
+- Git Review includes All, Unstaged and Staged filters, history, changed files, line-anchored
   text/Markdown/CSV diffs, stage/unstage, and no destructive discard action.
 - Exclusive right workspace panels and a responsive divider that avoids costly
   document relayout on every pointer event.

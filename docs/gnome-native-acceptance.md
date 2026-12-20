@@ -22,12 +22,13 @@ repair without substituting a fixture success for the reported experience.
 This is an independent native version on its own development branch. Main keeps
 the Web Desktop application. Native-to-main integration is not an acceptance gate.
 
-The [interface review](gnome-native-status.md#compare-layout-follow-up--2026-11-06)
-records a later Compare clipping defect and its verified focus-layout repair.
-Actual screenshot review rejected a cramped intermediate result despite passing
-rectangle checks; the final evidence includes readable widths, header alignment,
-user-adjusted divider retention and restoration of Reader/chat. This is a scoped
-repair, not a replacement for the acceptance reset above.
+The user authorized continued development and consolidated review after
+the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-independent-build--2026-12-20)
+records the installed GTK and gateway builds and outstanding physical
+desktop checks. The [cross-page search checkpoint](gnome-native-status.md#r43-cross-page-search--2026-12-20)
+includes local Web regression results for this branch. The
+historical remote matrix below covers older commits. Standalone document
+comparison is excluded from Studio. Git Review remains in scope.
 
 The renewed user rejection reopens interaction design and implementation.
 Baseline source review found that native Attention meant unread background
@@ -143,8 +144,9 @@ omit `workflow`, and the connected repository's permissions still report
 The reading-width follow-up passed its scoped GTK allocation/restart checks
 and optimized installed workflow. The subsequent user rejection and source
 review established additional navigation and conversation-design work; those
-checks did not establish completeness or satisfactory usability. The user now
-requires review and explicit continuation at each substantial milestone.
+checks did not establish completeness or satisfactory usability.
+On 2026-12-19 the user authorized continuous work and consolidated review.
+Retain evidence by milestone and keep final usability acceptance open.
 
 The feature branch is now published through SSH and
 [draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50) is open.
@@ -154,7 +156,7 @@ records their scope. Application/workflow inputs at `4788ce3` now have a
 [passing integrated remote matrix](gnome-native-status.md#remote-qualification-of-4788ce3),
 including independent Ubuntu installation and cache-free math rendering.
 Physical desktop results remain required; automated results do not substitute
-for them. Documentation-only follow-ups retain that tested software identity.
+for them. The December changes to the application and packaging still need fresh CI.
 
 The [updated optimized package](gnome-native-status.md#optimized-main-integration-qualification)
 passes its installed workflow, actual/32 MiB LF/CRLF documents and both real

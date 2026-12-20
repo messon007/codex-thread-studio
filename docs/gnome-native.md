@@ -19,25 +19,50 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#interface-redesign-review).
-This is a review build, not a user-accepted release.
+[current inventory](gnome-native-status.md#r43-independent-build--2026-12-20).
+This build is available for consolidated user review.
 
-On the build machine, use the one current optimized bundle:
+Close any other Studio/server instance using the same profile and stores.
+On the build machine, launch under GNOME Wayland.
 
 ```sh
-/media/rui/studio-native-quality-build/package/codex-thread-studio-gnome
+cd /media/rui/studio-native-quality-build/r43-workspace
+bash ./install.sh --verify
+GDK_BACKEND=wayland ./codex-thread-studio-gnome
 ```
 
-Close another Studio/server instance first because the applications share their
-existing profile and stores. Use GNOME Wayland without an X11 override. See the
-[startup and installation guide](gnome-native-desktop-check.md) for copying the
-complete bundle to another Ubuntu 26.04 machine and installing its dependencies.
-The bundle's `INTERFACE-REVIEW.json` identifies its source, binary hash and exact
-validation scope; `SHA256SUMS` covers its contents. Its optimized frontend now
-includes the [navigation milestone](gnome-native-status.md#navigation-milestone-review--2026-11-06)
-and the earlier Compare/table layout repairs over the unchanged gateway and
-engines. This checkpoint awaits user review before further development. Earlier
-provider, large-document and platform checks retain their recorded identities.
+The [startup and installation guide](gnome-native-desktop-check.md) covers
+copying the complete bundle to another Ubuntu 26.04 machine and installing
+dependencies. See `review/build.json` for the current GTK and gateway hashes
+and `review/index.html` for the combined gallery. The current screenshots and checks are in
+`review/workspace-focus/`. Earlier draft checks are in
+`review/draft-caret/`. Typing latency samples are in
+`review/typing-stream/`. Earlier session and launch checks are in
+`review/chat-return/` and `review/initial-input/`.
+The previous EPUB and image checks are in
+`review/raster-epub/`. Earlier image navigation is in `review/image-visit/`.
+HTML preview checks are in `review/html-visit/`.
+Earlier source header checks are in `review/source-header/`.
+Source search checks are in `review/source-visit/`.
+EPUB checks are in `review/epub-visit/`.
+PDF checks are in `review/pdf-visit/`.
+Git checks are in `review/git-visit/`.
+Table checks are in `review/tabular-visit/`.
+Favorites checks are in `review/favorites-scope/`.
+Reader navigation checks are in
+`review/outline-visit/`. File tree checks are in `review/file-tree/`.
+The preceding normal and large-text session tests are in
+`review/session-workspace/`. Earlier captures include keyboard input in
+`review/composer-keys/`. See `review/composer-feedback/` for document drag and
+error placement, `review/page-match/` for cell search and
+`review/turn-order/` for earlier provider runs.
+See `review/reading-modes/` for the compact reader menu and `review/pager/`
+for Router reply navigation in English and Chinese. See `review/plot/` for
+field selection, signed bars, clipboard, SQL and actual GNOME chooser checks. Earlier long-cell search captures are in `review/cell-search/`. See `review/templates/` for settings
+and comment templates. Earlier private Shell,
+IBus and local-model checks are in `review/activity-text/desktop/`.
+The earlier reader and desktop checks in `review/formulas/` and `review/desktop/`
+retain their original build identities.
 
 The remaining candidate sections are historical validation records. Their
 `target/gnome-native-candidate-*` paths and older archives may have been removed
@@ -167,9 +192,9 @@ dependency/build directories remain under `/media/rui`; the standalone installer
 does not require Python or a sibling MarkNoria project. Final parity/compatibility
 review, physical desktop and fresh-machine/remote CI acceptance remain separate.
 
-## Current-main transport and reader integration
+## Transport and reader integration at 38e27e0
 
-The feature branch integrates current main through `38e27e0`, including shared
+This earlier checkpoint integrated main through `38e27e0`, including shared
 Codex-daemon connections, SQL/jq services, reader interactions and dependency
 updates. The native workspace keeps raw text replies through a separate
 authenticated `/studio/native/review-file` endpoint. The browser endpoint can
@@ -207,11 +232,10 @@ library/reader source plus provenance reproduces exactly in an isolated
 directory: **43 files, no differences**. The separate MarkNoria checkout remains
 unchanged. Existing optimized candidates are preserved and predate this merge.
 
-Current main also adds JSON jq, Markdown-table SQL and an explicit session-release
-action. Their services are integrated, but native controls are still missing.
-These are the next parity tasks; browser reader embedding cannot replace the
-requested native interface. The optimized merged release, remaining renderer
-audit, remote CI and separately documented physical checks remain outstanding.
+The native reader subsequently gained [JSON jq](gnome-native-status.md#native-json-queries)
+and [Markdown-table SQL](gnome-native-status.md#native-markdown-table-sql)
+controls. The [later main port](gnome-native-status.md#main-sync-checkpoint-1--2026-12-18)
+removed the obsolete session release action.
 
 ## Native pending navigation and layout timing
 
@@ -1562,15 +1586,16 @@ bash scripts/build-gnome.sh
 ./target/gnome-native/package/codex-thread-studio-gnome
 ```
 
-Markdown Preview uses the continuous native text view by default, including
-both read-only comparison panes. Source/Edit and the document toolbar remain
-native and paged. For renderer comparisons, `STUDIO_GNOME_CONTINUOUS_PREVIEW=0`
-selects the retained block adapter; normal launches need no renderer variable.
+Markdown Preview scrolls continuously by default. Source and Edit use pages.
+Studio provides file diffs in Git Review and excludes standalone document
+comparison. For renderer tests, `STUDIO_GNOME_CONTINUOUS_PREVIEW=0` selects
+the retained block adapter. Normal launches need no renderer variable.
 
 The executable dynamically links GTK4, libadwaita, GtkSourceView, VTE and WebKitGTK
 6. Those system libraries are required even before a content viewer is opened;
 WebKit's content processes start only for actual HTML, EPUB or browser content.
 Node.js, Python and an external browser are not Studio runtime requirements.
+Git Review uses the system Git executable.
 Configured AI backends retain their own installation requirements. The development
 installer adds headers and build tools to the same runtime package list.
 The Rust gateway still embeds the existing browser assets because it shares the normal
@@ -1596,7 +1621,22 @@ later. Developers using separate executables can set
 `STUDIO_GNOME_PDFIUM_LIBRARY` to the absolute `libpdfium.so` path. There are no
 runtime downloads or browser requirements for PDF reading.
 
-To keep build output and Cargo downloads on another disk:
+The build caches PlantUML, D2 and PDFium archives under
+`$CARGO_TARGET_DIR/runtime-cache` (default `target/gnome-native/runtime-cache`).
+Set `STUDIO_GNOME_RUNTIME_CACHE` to choose another directory or to the empty
+string to disable this cache. Each cached archive must match the pinned digest
+before use. A damaged entry triggers a fresh download. Offline builds with
+all engines need those three archives, the locked Rust dependencies and the
+system build tools available locally.
+
+The build prepares a new directory and verifies it before replacing the
+previous build. A failed download leaves the previous package available.
+Keep review material and local files outside the generated package. The
+builder refuses to replace review bundles and modified installations.
+Adding diagram or PDF engines later verifies the original bundle and updates
+its manifest. Reinstall to select the updated version.
+
+To keep build output and Cargo downloads on another disk, set the following variables.
 
 ```bash
 export CARGO_TARGET_DIR=/media/rui/studio-gnome-deps/build
@@ -1633,15 +1673,19 @@ bash scripts/install-gnome.sh
 For an extracted bundle, a source checkout and build toolchain are unnecessary:
 
 ```bash
+bash ./install.sh --verify
 bash ./install-runtime-deps.sh       # Ubuntu 26.04; --print / --simulate also work
 bash ./install.sh
 ~/.local/bin/codex-thread-studio-gnome
 ```
 
-The installer uses `~/.local`; optional arguments select a different bundle
-directory and installation prefix. `SHA256SUMS` is checked before installing and
-again after staging. It detects incomplete/modified files, not an untrusted
-release publisher. Versioned files, gateway and engines live under
+The installer defaults to `~/.local`. Optional arguments select the bundle
+directory and installation prefix. Run `bash ./install.sh --verify` for a
+read-only check. Installation verifies the exact file set and checksums before
+copying, after staging and when reusing an existing version. Extra files,
+symlinks and missing executable permissions cause verification to fail.
+Obtain the bundle from a trusted publisher. Checksums alone cannot authenticate
+the source. Versioned files, gateway and engines live under
 `PREFIX/libexec/codex-thread-studio-gnome/`; only Studio's executable links enter
 `PREFIX/bin`. Existing `d2`, Java, PDF libraries and the Tauri application/launcher
 are left intact. Reinstalling the same checked bundle reuses its version; updates
@@ -2793,7 +2837,11 @@ Implemented native workflows:
   isolated page content, private sessions and shared source-linked comments.
   See [native browser scope and gates](#native-browser-workspace).
 
-Ctrl+Enter sends a message; ordinary Enter preserves native multiline/IME input.
+In the chat composer, Enter or Ctrl+Enter invokes the current primary action
+(Send or Steer, or Run for a shell command). Shift+Enter starts a new line.
+The input method gets the first chance to handle Enter. An active suggestion
+takes priority over sending. Ctrl+Shift+Enter keeps the configured Continue
+behavior, which requires an eligible session and an empty draft.
 
 The full migration remains in progress. Use the
 [current parity inventory](gnome-native-status.md) for present gaps and next work.
@@ -2820,8 +2868,10 @@ The document reader retains its separate bounded file/index/edit pipeline.
 
 The native application now exposes **Session Map** from the main menu. Its
 virtualized topic list retains the complete supported map, with goal, completion
-definition, current ancestor trail, progress and revision. Topic buttons set the
-current subject; Done, Undo, Reload and confirmed Delete use the shared store.
+definition, current ancestor trail, progress and revision. Select a title
+to make it current. The topic menu also offers **Set current** and **Done**.
+The header menu groups AI generation or update on supported backends,
+undo, reload and confirmed deletion. All changes use the shared store.
 Imported labels remain literal, with NUL replacement confined to GTK display.
 
 Create Map accepts an optional goal, completion definition and structure. With
@@ -3055,8 +3105,15 @@ all pass with zero model turns; sampled native/gateway peaks were
 
 ## Native Git Review
 
-Git Review has native Unstaged, Staged and History scopes, explicit Stage/
-Unstage, and paged commit retrieval. The file filter matches current and previous
+Open **Git Review** to see the current branch and choose **Changes** or
+**History**. Changes opens on **All**. Use **Unstaged** or **Staged** to
+narrow the list. If a file has both kinds of edits, All shows its working
+diff. Staged shows the index diff. Check the selected file title before
+using **Stage file** or **Unstage file**. Both actions affect the whole file.
+History loads commits in pages of 100 and is read-only. Drag the horizontal
+dividers to change the space available for the lists and diff.
+
+The file filter matches current and previous
 rename paths. In History it instead searches loaded commits by full/short hash,
 subject, author name and email; its placeholder/counts explicitly describe that
 retrieved scope. Matching is literal and case insensitive, with surrounding query
@@ -9219,10 +9276,17 @@ stay outside the repo.
 
 ## Native browser workspace
 
-The application menu's **Browser** action opens a GTK4/libadwaita workspace with
+The **Browser** action under **Local workspace** or the main menu opens a GTK4/libadwaita workspace with
 native tabs, address entry, Back/Forward, Reload/Stop, page search, zoom and a
-Downloads dialog. Ctrl+L focuses the address, Ctrl+F searches, and Ctrl+T/Ctrl+W
-open/close tabs. **Comment on selected text** opens the shared native session
+Downloads page in the same right pane. With the webpage focused, Ctrl+L focuses
+the address, Ctrl+F searches, and Ctrl+T/Ctrl+W open or close tabs. From the
+browser menu choose **Downloads**. **Back to page** and Escape in the download
+pane return to the selected tab. Hiding this pane keeps the browser session
+and its current view. **Show in Files** reveals a successfully saved file in
+its chosen location. Removing one record or clearing finished records leaves
+files on disk and running transfers intact.
+
+**Comment on selected text** opens the shared native session
 comment library with the page URL/title and quote. It supports explicit saving,
 note editing, source reopening, prompt insertion and the ordinary acknowledged
 submission workflow described below. Capturing a selection sends no model turn.
@@ -9432,7 +9496,10 @@ uploads/downloads and GTK's FileChooser portal transport. Sixteen chooser calls
 cover single/multiple selection, exact Unicode/CRLF contents, cancellation, empty
 and nonlocal results, same-URL reload, closing an owner with another tab alive,
 Save, destination errors, Download Cancel, Exit/reopen, an existing destination and
-a pending destination revoked by policy. Six held requests receive Close and six
+a pending destination revoked by policy. The R4.3 fixture adds a seventeenth
+portal call to verify OpenDirectory with the exact published file and a
+read-only descriptor. It also checks localized errors, row removal, clear,
+and returning to the same selected tab. Six held requests receive Close and six
 deliberately late responses write nothing. It verifies exactly 196,632 downloaded
 bytes, unchanged source/existing files, absence of owned temporary files, zero
 model turns, and owned provider/content-process cleanup. A real owned stage is held
@@ -9459,7 +9526,7 @@ fix (`file-portal-ui-fo280k_7`). Real portal presentation, physical clipboard,
 persistent profiles and broader browser parity remain migration work. See
 [opt-in address restoration](#native-browser-tab-restoration) for the later restore-tabs increment.
 
-The final screenshot/close run also passes (`browser-files-rlte3lsi`); its mapped
+The earlier dialog screenshot/close run also passed (`browser-files-rlte3lsi`); its mapped
 Downloads dialog shows the existing-destination explanation without changing that
 file. The polled close-state marker uses atomic publication. Final native tests
 remain 195 passing (two ignored), and Rust 1.92 checking passes. Browser policy
@@ -11827,8 +11894,9 @@ Use the existing installed workflow with `--gnome-shell --orca`; add
 `--shell-interactions` for the combined check. The shared private-Orca context
 uses actual installed screen-reader/SSIP code, private profile/socket/dconf and
 PID/network/mount namespaces, and no `--replace` or login-process control. Speech
-Dispatcher's standard generic module executes only `/usr/bin/true`; its audio
-initializer uses the ALSA null device. Both processes have a private `/dev` with
+Dispatcher used the generic module with `/usr/bin/true` in this historical
+run. The [updated test](gnome-native-status.md#r43-desktop-integration--2026-12-19)
+uses eSpeak NG with the ALSA null device and line-buffered Orca diagnostics. Both processes have a private `/dev` with
 no audio hardware. Module initialization is checked through the real private
 SSIP connection before starting Orca. This proves generated speech and focus,
 not acoustic voice quality or every document/widget. It adds no runtime Python,

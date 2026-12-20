@@ -14,7 +14,7 @@ fixes belong in shared components; UI-specific behavior stays in the native
 frontend. The [closing audit](gnome-native-acceptance.md#reuse-and-static-analysis-review)
 records the checked implementation boundary and static-analysis results.
 
-## Current acceptance state: failed user acceptance
+## Current acceptance state: redesign in progress after rejection
 
 The user rejected the native candidate as unusable and explicitly assessed this
 attempt as a failed delivery. The implementation inventory and green automated
@@ -38,9 +38,3758 @@ implementation tasks, so physical-desktop feedback is not the sole blocker.
 Astra owns their design and complex implementation; Sol receives only precisely
 specified small tasks. Earlier passing checks remain valid only within scope.
 
+## R4.3 Independent build — 2026-12-20
+
+Application sources are in `7c4831e` and packaging in `4c271ec` on the
+independent GNOME branch. The [current local package](gnome-native-desktop-check.md)
+retains the optimized [workspace focus](#r43-workspace-focus--2026-12-20)
+GTK executable, gateway, diagram engines, PDFium and gallery. The new
+installer, runtime dependency list and README travel with this package.
+`review/distribution.json` records the source revisions and hashes.
+All 2,014 manifest entries passed verification. The SHA-256 of the manifest is
+`18eea9946df71c05ef132e28c2e9430de5f3bd058a8d7d61af95ea91655635d3`.
+
+### Source checks
+
+On Ubuntu 26.04.1 x86_64, two debug builds from the same Git archive of
+`4c271ec` produced identical package manifests. Both used an existing
+Cargo cache with Cargo offline and a failing curl substitute. Each reused
+verified PlantUML, D2 and PDFium archives. The worker was built with its
+own locked graph in release mode. The builds required no repository
+metadata, neighboring checkout or private source access. This checks
+repeatability in one build environment. The first build on another host
+still needs dependencies and runtime archives.
+
+```sh
+bash scripts/build-gnome.sh --debug
+bash scripts/install-gnome.sh --verify "$BUNDLE"
+python3 scripts/test-gnome-install.py "$BUNDLE"
+python3 scripts/smoke-gnome-gateway-startup.py "$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --git --all-diagrams
+```
+
+Clean and upgraded gateway profiles passed concurrent first use, restart
+and standalone server checks. Installed viewer, Git Review, math, Mermaid,
+PlantUML and D2 checks used simulated providers on private Wayland.
+The debug build still emits deprecation and unused code warnings.
+
+### Optimized package
+
+```sh
+bash ./install.sh --verify
+bash ./install-runtime-deps.sh --simulate
+```
+
+Installation to a temporary prefix, reinstall, upgrade and the GNOME
+desktop entry check passed. Fixtures rejected undeclared files, links,
+corrupt contents and corrupt cache entries. A failed download retained
+the previous package. Rebuilding without optional engines removed their
+old files. The apt simulation made no changes to system packages.
+
+`scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --shell-interactions`
+verified keyboard search in GNOME Shell, notification focus and deduplication,
+cold notification activation, opening a file in the existing process
+without losing a draft, cold file opening and Preview/Source switching.
+This used an isolated Shell with a virtual monitor. Private session
+services logged teardown warnings. The [physical checklist](gnome-native-desktop-check.md#physical-checks),
+external accounts, a clean machine, updated cross-platform CI and user
+review remain open.
+
+## R4.3 Workspace focus — 2026-12-20
+
+The [local Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`12526f79fdd7abf6b74ae7d21871d070db7c0a3b519f491d153340ba42297fe4`.
+Gateway and diagram worker hashes are unchanged. See
+`review/workspace-focus/` for the baseline failure, six optimized
+screenshots, build identity and checks.
+
+On `a10ed5c4163e`, closing a Markdown preview and then Files left
+the draft visible without keyboard focus. The final workspace close now
+returns focus to the mapped, enabled, editable composer if focus belonged
+to the workspace or had already cleared. The handler leaves focus elsewhere
+when another control or dialog owns it. Returning to a parent, ignoring
+a stale close and hiding tools during session changes retain their own
+navigation behavior.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --workspace-focus
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --workspace-focus --large-type
+```
+
+Both sizes passed seven assertions in isolated GNOME Shell sessions on
+Ubuntu 26.04.1. Enter reopened the selected file after closing the child.
+A pointer click closing Files returned input to the caret after an emoji
+and space. Direct desktop open and close preserved the two selected
+Chinese characters for replacement. A separate accessibility action
+closed Files with keyboard focus in sidebar search. The next character
+continued that query. Neither journey started a model turn.
+
+The release also passed draft navigation, nested file tree restoration
+and cross-session workspaces including protected edits and independent
+terminals. All 486 regular and four optional GTK tests passed. Clippy
+completed with warnings. The integrated debug workflow passed.
+
+The packaged application passed Ctrl+O via a private file portal,
+desktop file handoff, draft retention, Git return, viewer navigation,
+English and Chinese controls, and Mermaid, PlantUML, D2 and math.
+The simulated portal lacks Registry and Inhibit. GDK reported those
+interfaces, and the sandboxed WebKit helper logged a bus-name warning
+at exit. The fixture verified provider and content process cleanup.
+
+```sh
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --git --all-diagrams --language
+python3 scripts/smoke-gnome-workspace-navigation.py "$DEBUG_GTK" "$GATEWAY" --continuous
+```
+
+Five initial continuous runs failed at the divider. In the traced
+reproduction the first GTK pointer event was at x=857.5 during motion.
+The client received the release without the press at x=895. The owned
+Mutter driver now initializes its virtual pointer before positioning it
+for the first click. The revised trace contains both button events.
+All four subsequent continuous runs and the regular viewer run moved
+the divider from 895 to 745 and retained it across Files and document
+return. The application divider code did not change. The isolated
+compositor still logged stack-position assertions during repeated
+primary-selection reads, including successful runs. See `pointer.json`.
+
+Installation, upgrade, rejection of corrupted bundles and 2,013 checksums
+passed. WebKit loaded all 374 images at 420 and 1320 px without horizontal
+overflow. All 421 links resolved. These checks use synthetic input,
+private profiles and simulated providers. Physical desktop testing,
+external providers, updated remote CI and consolidated review remain open.
+
+## R4.3 Draft caret — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`a10ed5c4163e22eb2fcac23a46834d6bbaa51be9c5e6ff0dfd41d450f9c52399`.
+The gateway and diagram worker are unchanged. See `review/draft-caret/`
+for source digests, the previous failure, current reports and six
+full-window screenshots.
+
+Earlier navigation tests compared the draft text. On `6c1f1f0ea38e`,
+a cursor at character 5 after an emoji and space moved to position 34
+on return. Enter in the list left keyboard focus there. A draft now
+owns its Unicode insertion and selection-bound offsets along with the
+text. Removing a draft removes its marks. Existing send, queue, command
+and Router acknowledgement checks still compare the submitted text.
+There is no new disk persistence. Single clicks and arrow keys keep the
+list usable for browsing. Explicit GTK activation enters the composer
+only for the matching selected live session and backend. A delayed
+history response does not move focus.
+
+Run on an isolated Ubuntu 26.04 GNOME desktop with the test dependencies.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --draft-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --draft-visit --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA"
+```
+
+Both sizes passed nine checks using virtual keyboard and mouse input.
+Enter focused the composer without sending. Inserting a letter at offset
+5 and selecting the next two Chinese characters gave a caret at 8.
+The selection survived a visit to a second draft with its own caret at
+3. Replacing the selection during a delayed refresh left the caret at 7.
+The 33 navigation checks included arrow selection, hover, profile lock
+release on restart and distinct offsets 7 and 3 for Codex and OpenCode
+sessions with the same ID. The installed IBus libpinyin test passed
+candidate commit, cancellation, shortcut safety and one explicit send
+to a simulated backend. The long incoming stream retained all 72 typed
+characters. The debug Router queue check passed.
+
+In a separate installed run, a draft caret at character 21 stayed there
+after automatic provider restart and again after recovery from 13,701
+missed events. The test stopped only its private GTK process temporarily
+while the simulated provider continued publishing. The gateway fetched
+authoritative history without restarting the replacement provider.
+The same workflow checked native backend settings, Git Review, source
+edits and explicit save with a disposable project.
+
+```sh
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --recovery --event-gap
+```
+
+The [SDK review](design/gnome/marknoria-sdk-review.md) records the
+comparison between the M4 delivery and native-desktop at `15db75c`.
+The current Studio build keeps its existing shared Rust reader.
+
+The installed pair also ran with Codex CLI 0.174.0 and OpenCode 1.18.31.
+Each used its own network and PID namespaces, isolated profile and
+loopback model. Each issued six expected model requests. Consecutive
+turns returned to idle without a manual Stop. Restart loaded history
+without replay. Interrupting an active response paused queued work,
+Resume sent exactly once, and a separate draft survived both actions.
+These results describe the tested clients and local model.
+
+```sh
+export STUDIO_NATIVE_QA_DIR="$QA"
+python3 scripts/smoke-gnome-ime.py "$BUNDLE" --engine-root "$PINYIN"
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend codex
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend opencode
+```
+
+486 native tests and four separately run optional checks passed.
+Clippy completed with warnings. The debug integrated workflow passed
+including delayed send acknowledgement, queue editing and restart,
+both provider histories, Markdown, diagrams, source edits, terminal,
+settings and agent restart. It also checked lazy browser and EPUB startup.
+Installation, upgrade, corruption checks and 1,990 package checksums
+passed. All 368 images loaded at 420 and 1320 px without horizontal
+overflow. All 414 gallery links resolved.
+
+Ubuntu 26.04.1 virtual Wayland cannot establish physical display,
+keyboard, GPU or suspend behavior. The isolated client runs reported
+EGL driver discovery warnings. They did not use external accounts.
+Updated remote CI, other platforms and consolidated review remain open.
+
+## R4.3 Typing during streaming — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`6c1f1f0ea38eea9e1058f3da7642ad29b52ca329d22b3e7473cbff476a9157e3`.
+The gateway and diagram worker are unchanged. See `review/typing-stream/`
+for individual timings, source digests and six optimized screenshots.
+
+On the previous build, the same GTK tick could enqueue Markdown parsing
+and lay out the entire raw reply in a TextView. The next tick would
+replace the raw widget with formatted blocks. Chat tables also replaced
+the same rows during construction and mapping.
+
+When the worker accepts the first active reply snapshot above 8 KiB,
+give it one 33 ms tick before falling back to the raw layout. If the
+worker is busy, this does not wait for it. Short deltas, previous turns,
+existing formatted content and explicit paging bypass the delay. A table
+now checks the actual first row index and row count before replacing its
+contiguous page. Search may already have changed the requested row.
+Column controls and the status label still update.
+
+Run this command on an Ubuntu 26.04 GNOME host with the desktop test
+dependencies and a private output directory.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --stream-input
+```
+
+The private provider sends 23,685 bytes including a long paragraph,
+80 table rows, Mermaid and math, then 120 Unicode chunks 25 ms apart.
+The virtual keyboard enters 12 ASCII characters at idle, 46 during the
+stream and 14 around completion. Samples run from key injection until
+AT-SPI reads the expected text, including IPC and polling. These are
+sequential samples with a 44 ms pause after each observation. They
+measure neither pixel presentation nor maximum input throughput.
+
+| Release | Run | Median during stream, ms | P95, ms | Maximum, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bd83637a59b3 | 1 | 12.05 | 19.4 | 168.9 |
+| bd83637a59b3 | 2 | 12.30 | 20.3 | 173.6 |
+| bd83637a59b3 | 3 | 11.65 | 19.1 | 58.8 |
+| 6c1f1f0ea38e | 1 | 11.55 | 20.0 | 51.3 |
+| 6c1f1f0ea38e | 2 | 11.35 | 29.9 | 71.2 |
+| 6c1f1f0ea38e | 3 | 11.45 | 20.7 | 31.8 |
+
+The largest early stalls decreased in these samples. The 95th percentile
+did not consistently improve. The first two baseline runs used a temporary version of
+the probe with the same keyboard loop. The checked-in version also reads
+the last delta and completed text after the respective typing samples.
+Baseline run 3 used the same script as the three new runs and illustrates
+how much the maximum can vary on a virtual monitor. All runs kept 72 characters, restored Send and started no real turn.
+
+The current Release also passed direct turn navigation and both normal
+and enlarged chat-return tests. The matching debug probe retained
+selection, paragraph position, table paging, widths, wrapping and
+diagram instances. It reported a maximum heartbeat gap of 169 ms and
+13 parse requests for 80 increments. The main-loop gap is independent of
+the Release AT-SPI keyboard measurement.
+
+486 native unit tests passed. The four optional diagram, worker and
+network checks passed separately. Clippy completed with warnings.
+The updated package passed install and upgrade checks, corruption detection,
+1,972 checksums and 407 gallery links. All 362 images loaded at 420 and
+1320 px without horizontal overflow.
+
+The GTK tests used Ubuntu 26.04.1 and a private virtual Wayland display.
+Physical keyboard, IME and compositor latency on this build, actual
+provider traffic, updated remote CI, other platforms and consolidated
+user review remain outside these results.
+
+## R4.3 Chat return — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`bd83637a59b31a42414733196aaca02f6ee9f1aa523d9b7e2366d4c3ac272bea`.
+The gateway and diagram worker are unchanged. See `review/chat-return/`
+for the previous failure, current measurements, twelve Release images
+and source digests. Native development stays on the independent branch.
+Local main `7f8241e` contains GitHub main `015a585` at the time of this check.
+
+With Release `d0f2cbfdcf0a`, leaving turn 3 of 8 and returning jumped to
+turn 8 in memory and then to turn 9 when a new reply arrived. Clearing the
+list during selection made it look like an initial visit. The previous
+navigation check only exercised leaving at the end. A first attempt to
+time the cached stage waited for Fast, which only became available after
+the provider delay expired. The regression now holds the item response
+and checks that the old total of eight is visible before releasing it.
+
+Ordinary chat visits now reuse the Router reading point and list alignment
+code. A bounded in-memory cache stores up to 128 positions by backend and
+session, using turn ID, item ID, message part and viewport offset. It
+retains no transcript bodies or GTK objects. Apply the point to cached
+history and recheck it after refresh. Explicit navigation or scrolling
+cancels the pending alignment. At the end, follow new output. A missing
+row after verified refresh falls back to the latest turn. The paged
+history viewer and Router keep their own navigation.
+
+On a 1600×1000 private Wayland monitor with simulated providers, the
+following headings stayed at the same window coordinates through both
+history stages. These are observations for an unchanged window and font.
+
+| Profile | Before leaving | Cached | After refresh | Heading Y in pixels |
+| --- | --- | --- | --- | --- |
+| Normal | 3 / 8 | 3 / 8 | 3 / 9 | Turns 3 and 4 at 98 and 589 |
+| 20 px UI, 24 px content | 4 / 8 | 4 / 8 | 4 / 9 | Turn 5 at 646 |
+
+Both runs also checked manual input during a delayed refresh, independent
+drafts, following turn 10 from the end, and a complete replacement with
+ten different turns. Repeat with the following commands.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --chat-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --chat-visit --large-type
+```
+
+The installed navigation suite passed 32 checks. Both provider fixtures
+kept the tenth question visible after returning. Router restored the
+question at Y 132. The standalone wheel check covered cancellation. It
+initially failed to compile when navigation depended on the chat module.
+A generic position type now lets standalone lists use the same controller.
+
+The streaming probe used a direct GTK scroll that raced a queued follow
+operation. The previous build lost the selection or scroll check and the
+new build could not map the paragraph. The debug probe now uses explicit
+navigation just as the UI does. Three runs retained the selection, scroll
+offset, table controls, diagrams and draft through 80 deltas and completion.
+Each requested 13 parses. The largest heartbeat gap per run was 291, 187
+and 245 ms. These debug measurements warrant follow-up in Release. Paged
+history passed again with the updated debug build. Only the debug probe
+and its caller changed after compiling Release.
+
+485 native library tests passed. The four optional checks passed separately.
+Clippy completed with warnings. All 58 targeted Web transcript checks
+passed. Installation, upgrade, corruption checks and all 1,954 checksum
+entries passed. The gallery loaded 356 captures at both 420 and 1320 px
+without horizontal overflow. All 400 links resolved.
+
+This check covers ordinary live history in one process. Reading positions
+are not persisted across restarts. Physical GNOME input, actual provider
+accounts, other platforms, updated remote CI and consolidated user review
+remain outside this test.
+
+## R4.3 Initial input — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`d0f2cbfdcf0ad4458440c7e3fcf21d972a017f6f116462b36b8d28c8a7c5390b`.
+The gateway and diagram worker are unchanged. See `review/initial-input/`
+for the baseline, eight current captures, checks and source digests.
+
+With a saved chat and a delayed history response, the previous Release
+`bb9a7dc43cd3` gave a scroll pane focus. Wayland delivered A and the
+composer stayed empty. The first virtual runs had no keyboard seat until
+the first key. The controlled runs now send Escape to the private Shell
+before launch to establish the keyboard. They never click the composer.
+
+Set the initial focus once before showing the ordinary window. File opens
+keep their workspace destination. Loading history and presenting an already
+open window leave the user's chosen focus alone. Run the following on
+Ubuntu 26.04 with the [desktop dependencies](gnome-native-desktop-check.md).
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --startup-input
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --startup-input --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --startup-search
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA"
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --shell-interactions
+```
+
+Each input run starts twice with the same private profile. Send remained
+disabled while history was held. Typing before restore and after a second
+activation produced `ab` at both type sizes. In the search case the draft
+stayed `a`, the search reached `dcdc` and one row matched. No turn started.
+All six exits released the profile lock. The navigation run also passed 32
+checks. The installed activation test initially assumed a separate Source
+button. It now uses the shared adaptive reading-mode helper. Cold D-Bus
+Open and Activate, Source preservation, launcher search and notification
+activation passed. Real IBus libpinyin candidate selection, cancellation
+and one explicit send to a simulated backend also passed.
+
+| First Wayland event to first presentation feedback, ms | New profile | Restart |
+| --- | ---: | ---: |
+| Ordinary | 1536 | 1167 |
+| Large type | 1630 | 1062 |
+| Maximized search | 1428 | 1137 |
+
+Single observations on Ubuntu 26.04.1 with private GNOME Shell, virtual
+Wayland displays and simulated providers. The interval from requesting
+the toplevel surface to attaching its first buffer was 327–508 ms on
+first use and 55–60 ms on restart. Initial setup still took about one
+second. These intervals exclude earlier process startup. The input script
+waits for accessibility queries and holds each key for 60 ms. Its
+observation times cannot establish physical keystroke latency.
+
+483 library tests passed and the four optional cases passed separately.
+Clippy finished with warnings and the optimized build reported 154 warnings.
+Installation, upgrade, 1,927 checksum entries and 387 offline gallery links
+passed. WebKit loaded 344 images at 420 and 1320 px without horizontal
+overflow. Private desktop services logged startup and teardown warnings.
+Physical input, display timing, live accounts and current cross-platform
+CI remain outside this check.
+
+### Renderer comparison on a virtual monitor
+
+A diagnostic copy of the debug executable (`c275b07c9fcd`) traced
+construction separately from presentation. On restart, building widgets
+took 107 ms and the interval covering initial focus and
+`window.present()` took 929 ms. The normal debug output was restored and
+matched its original SHA-256. The Release above has no phase markers.
+
+For the following Release observations, the private harness set
+`GSK_DEBUG=renderer` in the app child. It left the renderer unset or set
+`GSK_RENDERER` to `gl` or `cairo` for that child. The log identified the
+actual renderer on both launches. Times in ms use the same Wayland
+interval as above. Each column pair shares a fresh private profile.
+
+| Renderer | 1280×850 first | Restart | Maximized first | Restart | Longest upward / downward frame gaps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vulkan (automatic) | 1389 | 1126 | 1437 | 1132 | 127 / 37 |
+| OpenGL | 967 | 529 | 864 | 510 | 148 / 34 |
+| Cairo | 232 | 243 | 235 | 234 | 18 / 37 |
+
+The maximized test used a 1600×1000 virtual monitor. After restart and
+typing `ab`, the pointer hovered over the chat. The harness sent 28
+discrete wheel events up, then 28 down, at 32 ms intervals with a pause
+and screenshot between directions. For each direction, match presentation
+feedback IDs to the toplevel surface and compare successive presentation
+timestamps received between the first wheel event and 16 ms after the last.
+The median interval was 16.7 ms in all six samples. Screenshots showed
+turn 3 of 8 and then turn 7 of 8 with the draft intact. Identical event
+counts did not return to the absolute bottom. No exact scroll distance
+or physical frame rate is inferred.
+
+These single runs isolate part of the delay to the rendering path on
+this host. Physical GPUs, power use, high-DPI scaling, sustained scrolling
+and browser content require separate checks. Leave the renderer selection
+to GTK. Local diagnostic runs are under
+`/media/rui/studio-native-quality-build/tmp/r43-launch-profile-dec20/`.
+The normal logs are `auto.log`, `gl.log` and `cairo.log`. The maximized
+logs use the prefix `wheel-`. Each identifies its own screenshot directory.
+
+## R4.3 Raster and EPUB — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`bb9a7dc43cd3ee79f91159f3481d4a1db6fa1a388d744d3de4d6a5ffe5a005dc`. The gateway and diagram worker are unchanged.
+`review/raster-epub/` contains the evidence, including 15 Release images.
+This work stays on the native branch. The Web reference is local main
+`7f8241e`, which includes upstream `015a585`.
+
+A regression run on `80dbd86fd82d` reproduced an EPUB returning one
+line early with Find and Contents open. The private SQLite bookmark
+moved from character 81 to 51 of p17 even though both screenshots showed
+the same paragraph. WebKit can place a collapsed caret at the trailing
+edge of the preceding line. In the isolated EPUB content world, measure
+the character starting at that offset with a temporary range. Keep the
+original CFI, text selections, end positions and non-text fallbacks.
+With the same pane width, the normal and enlarged runs retained p17:81
+and p16:81 respectively. Small differences in vertical pixel alignment
+remain because the saved location identifies text. New editions still
+clear stale visits. To reproduce, run the following once with default
+type and again with `--large-type`.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --epub-visit
+```
+
+A sized gateway response now reserves its buffer once after checking
+the 32 MiB cap. Each incoming chunk is checked independently. The GTK
+client shares validated static pixels with GDK using the already locked
+`bytes` crate. PDF pages use the same path. The client detaches the
+pixels if retaining the allocation would keep more than 64 KiB of other
+data. Embedded originals and animation frames keep independent ownership.
+Tests check pointer identity for ordinary packets, malformed inputs and
+detachment with large prefixes or excess capacity.
+
+### Image measurements
+
+Use the debug GTK executable and packaged gateway with separate private
+profiles. The default opens the PNG during startup. The second command
+waits for a window frame first. The optional third run seeds only the
+verified fixture's graphics caches.
+
+```sh
+python3 scripts/smoke-gnome-images.py "$DEBUG_GTK" "$GATEWAY"
+python3 scripts/smoke-gnome-images.py "$DEBUG_GTK" "$GATEWAY" --after-shell
+python3 scripts/smoke-gnome-images.py "$DEBUG_GTK" "$GATEWAY" --after-shell --graphics-cache-from "$PREVIOUS_FIXTURE"
+```
+
+Medians of three runs per instrumented build, interleaved in order
+A B B A A B on private Ubuntu 26.04.1 GNOME Wayland with GskVulkanRenderer.
+All six used fresh profiles and waited for a shell frame. Both builds
+precede the EPUB correction. The fixture checks both PNG hashes, and the
+only differences allowed in the SVG comparison are the disposable project
+path and loopback canary port. The measured transfer includes gateway
+rendering. Validation includes worker dispatch. Readiness polls every
+20 ms and the paint observation waits for the next GTK after-paint signal.
+
+| Measurement | Before | Shared raster |
+| --- | ---: | ---: |
+| Wait for shell paint | 488 ms | 488 ms |
+| First PNG request, 5,595,160 bytes | 64.63 ms | 61.15 ms |
+| First PNG validation | 2.279 ms | 0.095 ms |
+| SVG raster validation, 10,067,992 bytes | 4.094 ms | 0.098 ms |
+| First PNG ready / painted | 107 / 151 ms | 63 / 108 ms |
+| Second PNG ready / painted | 68 / 108 ms | 66 / 94 ms |
+| SVG ready / painted | 40 / 87 ms | 41 / 86 ms |
+| Largest GTK interval for first / second PNG | 42 / 20 ms | 41 / 17 ms |
+| Peak GTK RSS over the full image suite | 459,068 KiB | 449,532 KiB |
+
+The initial startup probe measured a 505 ms GTK gap before the change.
+A concurrent run after it measured 584 ms. These overlap shell drawing.
+The repeatable savings are in raster handling. Scheduling and frame
+boundaries affect the wall times, and the cold window cost remains open.
+The harness initially tried to run one debug file during copying. The
+OS rejected that start. Timings use completed, checksummed builds.
+
+### Verification scope
+
+The Release used private Mutter displays and simulated providers on
+Ubuntu 26.04.1. Normal and large-type runs passed eight image checks and
+15 EPUB checks each. PDF passed nine and tabular data passed 14.
+The isolated installation ran with no application test hooks. Language
+switching and reading, original saves, native editing and zooming math,
+Mermaid, D2 and PlantUML to 400% passed. The debug runs also checked
+animations, image history, document and table images, original bytes,
+caption source lines, clipboard, pagination and restart.
+
+483 library tests and four optional diagram and public HTTPS tests passed.
+The private Wayland and graphics-cache helpers passed 21 and four tests
+respectively. Clippy completed with warnings. The optimized build reports
+154 warnings, including deprecations. The private portal stubs logged
+GDK warnings for unavailable Registry and Inhibit interfaces.
+Some early GUI checks overlapped compilation or other displays.
+The separate `serial-*` reports repeat normal and enlarged EPUB,
+PDF and image visits, image controls and EPUB restart sequentially
+after compilation. Both EPUB pairs again kept the identical character.
+Installation, reinstall, upgrade and damaged-package rejection passed.
+All 1,910 checksums and 378 gallery links verified. WebKit loaded all
+336 images at both 420 and 1320 px without horizontal overflow.
+
+Physical GNOME input, displays and driver behavior, live provider accounts,
+fresh installation on another host, current cross-platform CI, the
+[fixed MarkNoria GTK delivery](design/gnome/marknoria-sdk-review.md) and
+consolidated user acceptance remain open.
+
+## R4.3 Image visit — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`d748247835340df5a98dd399db43df3dd32ac6e3d7fd6dfc9806ef7039a537aa`. The gateway and diagram worker are
+unchanged. See `review/image-visit/` for reports and 11 Release captures.
+The Web reference is local main `7f8241e` including `015a585`. Native
+changes remain on the dedicated branch.
+
+The previous Release returned to Fit after switching chats. The same
+file in two chats now retains independent Fit, manual zoom, two scroll
+offsets and explicit play or pause choices. State lasts within the
+bounded session history. Only file locations can be reopened. No decoded
+pixels, animation frames, attachment tokens or document leases enter that
+history. The gateway's original content identity gates restoration, even
+on Reload. Replacing the file resets the view. A scope check rejects late
+results for the same path. GTK applies offsets after layout, with normal
+clamping if the window size changes. Playback resumes from the beginning,
+without a saved frame number.
+
+The file heading uses Source's shared presentation for images, tables,
+PDF and opening EPUBs. Both labels expose the complete path. EPUB title
+and author replace the file heading when available. The shared scaled
+picture now reports the height at its minimum width as the unconstrained
+minimum. Using the full natural width for both heights previously reserved
+blank space below a chat image and produced two GtkBox warnings in the
+fixture. The current fixture tests three constrained widths, checks for
+recurrence of the warning and exercises the real chat factory.
+
+```sh
+for mode in image pdf tabular epub
+do
+  python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --"$mode"-visit
+done
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --image-visit --large-type
+for suite in images image-save history-images table-images embedded-images
+do
+  python3 scripts/smoke-gnome-"$suite".py "$DEBUG_GTK" "$GATEWAY"
+done
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --language --all-diagrams
+```
+
+Ubuntu 26.04.1, private GNOME Wayland, virtual displays, disposable profiles
+and simulated providers. The image navigation test uses Python Pillow to
+inspect the rendered quadrants. Both font sizes passed eight checks each.
+The other three Release runs passed 9 PDF, 14 table and 15 EPUB checks.
+The debug viewer verified rapid reopen at a non-edge position and explicit
+GIF pause with the system preference changed. The image and history
+fixtures use private headless Mutter displays. PDF, table and EPUB
+navigation, original-image saves and the installed language and viewer
+workflow passed. 482 native tests, four additional diagram and HTTPS
+tests and 21 private Wayland helper tests passed. Clippy completed with
+warnings. Release still reports 154 warnings, including deprecations.
+Private portal stubs emitted GDK warnings. The image debug run recorded a
+491 ms maximum main-loop gap on cold open and 17 ms on steady open.
+This is a debug measurement and remains a responsiveness concern.
+
+Two older debug checks required repair. The table test scrolled immediately
+after returning from the SVG viewer while the offscreen row model was
+detached. This also failed before changing height measurement. It now
+waits for the restored SVG and a nonzero scroll range, checks the last
+row image, returns to the first and checks the next page. The embedded
+image test previously searched only for GTK labels. It now selects the
+continuous preview image anchor, dispatches the existing comment action
+to a test capture target and verifies the exact caption and source line 3.
+A further run of the embedded image fixture with `--large-source --references`
+verified link activation and saving the original after closing the reader.
+These test-only changes do not affect the optimized build.
+
+Clean install, reinstall,
+upgrade and damaged package rejection passed. All 1,857 checksums and
+362 gallery links verified. WebKit loaded 321 images at 420 and 1320 px
+without horizontal overflow.
+
+Physical GNOME input and graphics, live accounts, a fresh host, current
+cross-platform CI, [MarkNoria GTK delivery](design/gnome/marknoria-sdk-review.md)
+and consolidated user acceptance remain open.
+
+## R4.3 HTML visit — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`670e5b9e6ec31660489966af64955e692b873fd4b40762e93a2841760de2880e`. Gateway and
+diagram worker are unchanged. See `review/html-visit/` for test reports
+and eight optimized captures. The selective Web reference remains local
+main `7f8241e` including `015a585`. Main is unchanged.
+
+The previous package lost the HTML Preview search bar on returning to a
+chat. Reproduced with two conversations opening the same file and using
+different queries and case settings. The GTK controls now reuse the
+ordinary file visit and its revision check and 4 KiB query limit.
+An unchanged file restores the bar, text and case preference. WebKit
+counts matches without moving the reader or activating a selection.
+The first explicit Next or Previous starts a fresh search in that
+direction. Changing the query or Aa also starts a search. The view
+restores a mapped heading, without promising pixel position or an exact
+WebKit hit ordinal. An updated file drops the stale search. The original
+passive content policy and isolated WebKit surface are unchanged.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --html-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --html-visit --large-type
+for suite in html source-reload source-search edit-find
+do
+  python3 scripts/smoke-gnome-"$suite".py "$DEBUG_GTK" "$GATEWAY"
+done
+```
+
+Ubuntu 26.04.1, GTK 4.22.4, private GNOME Wayland, virtual displays,
+disposable profiles and simulated providers. Each Release run passed
+11 assertions. Normal and enlarged screenshots show the same second
+heading before and after the switch. The first explicit forward search
+moves to the first occurrence. The English single-result label now reads
+`1 match`. The debug fixture also measured the heading offset in the
+rendered document and checked WebKit's backward search option. A check
+that assumed Source always opened on page one failed at the restored
+chapter. The fixture now verifies the second heading's byte position and
+original tag, goes back a page, then checks the root tag. Original HTML
+and CRLF save checks, isolated clipboard, renderer recovery and passive
+resource checks passed.
+
+482 native tests and four separate diagram and HTTPS tests passed.
+Clippy completed with warnings. Release reported 154 warnings including
+deprecated APIs. Some sandboxed WebKit subprocesses logged GLib-GIO
+warnings when releasing bus names after disconnection, including on the
+baseline. The debug fixture verified owned WebKit processes exited.
+The optimized installed workflow passed with no application hooks using
+`python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --language`.
+It covered viewer return, language switches, original HTML and structured
+file saves, source editing, PDF, table and image controls. Private portal
+interfaces emitted GDK warnings. Clean install, reinstall, upgrade and
+damaged bundle rejection passed. All 1,831 checksums and 350 gallery links
+verified. WebKit loaded 310 images at 420 and 1320 px without horizontal
+overflow.
+The [source timing report](#r43-source-header--2026-12-20) belongs to
+the previous build. Physical GNOME input and graphics, live accounts,
+a fresh host, current cross-platform CI, [MarkNoria GTK delivery](design/gnome/marknoria-sdk-review.md)
+and consolidated user acceptance remain open.
+
+## R4.3 Source header — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`5da3be0e1e8bd95b7c044f3916a00d7e59f8739a37672a3ded64769aa521bdf6`.
+Gateway and renderer binaries are unchanged. See `review/source-header/`
+for build information, timings and four optimized captures. Main remains
+Web Desktop. The reference here is local main `7f8241e` including `015a585`.
+
+The previous Source header displayed an abbreviated absolute path that
+obscured the start of the filename. The shared workspace header now shows
+the filename on the first line alongside the mode selector and actions.
+The second line uses the relative directory or root folder. Both labels
+expose the full path on hover. The filename keeps its dirty indication
+through mode and language changes. Embedded Git review keeps its own
+path. The display transformation does not affect request paths.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --source-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --source-visit --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --source-timing
+python3 scripts/smoke-gnome-source-search.py "$DEBUG_GTK" "$GATEWAY"
+# Set FIRST_RUN to the successful source-search directory printed above.
+python3 scripts/smoke-gnome-source-search.py "$DEBUG_GTK" "$GATEWAY" --graphics-cache-from "$FIRST_RUN"
+```
+
+Ubuntu 26.04.1, GTK 4.22.4, isolated GNOME Wayland sessions, disposable
+files and simulated providers. The Release runs passed 15 checks per
+font profile, including two chats sharing a filename with separate
+searches. Reviewed the normal and large type screenshots. The editor,
+edit search, source search and reload workflows passed on the debug build.
+
+The 4,229,226-byte fixture has CRLF, Chinese, emoji, literal trailing
+spaces and a 4 MiB line. The debug harness dispatches the first request
+at window presentation. It then clears and reloads the model three times
+with the pane mapped. The last run measured the following times in ms.
+
+| Graphics cache | First model observed | Next GTK after-paint | Largest opening heartbeat gap | Three reopen frames |
+| --- | ---: | ---: | ---: | --- |
+| Empty | 554 | 623 | 551 | 41, 52, 51 |
+| Six graphics files reused | 83 | 100 | 82 | 39, 36, 53 |
+
+Only driver caches from the successful same-suite run were copied. Each
+run used fresh app and document caches. The earlier pair measured 622 and
+97 ms to after-paint. Temporary diagnostic logging on the prior debug build
+placed the first worker result at 36 ms and GTK handling at 544 ms.
+Graphics startup contributes substantially to the delay here. No renderer
+override ships. These are host observations, not physical display latency
+or a product speedup. Debug native peak RSS across the full search
+workflow was 407,568 and 383,332 KiB. Later search and screenshot steps
+still saw maximum heartbeat gaps of 220 and 66 ms.
+
+With Release already running, the harness closed the pane between
+desktop file activations. The first AT-SPI insert notification was
+missing although the visible text check passed. The next three took
+48, 47 and 48 ms from child launch to text insertion. Subsequent full
+accessibility tree queries alone took 341, 313 and 422 ms. The older
+external activation measurement included these queries. An intermediate
+probe slept for every queued event, adding about 110 ms per activation.
+The checked-in observer sleeps only while the event queue is idle.
+An insertion notification is distinct from GTK paint.
+
+The shared graphics cache helper also passed the continuous Preview
+fixture with a 15,393,870-byte report copy. Opening after the first
+shell frame took 339 ms with a maximum opening heartbeat gap of 30 ms.
+The run covered outline jumps, diagrams, images, wide tables, formulas
+and unsaved edits. Native peak RSS across the mixed workflow was
+503,564 KiB. This was a debug run using GskVulkanRenderer.
+
+482 Rust tests and four additional diagram and HTTPS tests passed.
+21 private desktop and four graphics cache tests passed. Clippy completed
+with warnings. Release reported 154 warnings including deprecated APIs.
+Private desktop services logged startup and teardown warnings.
+Clean install, reinstall, upgrade and damaged bundle rejection passed.
+All 1,813 checksums and 341 gallery links verified. WebKit loaded all
+302 offline images without horizontal overflow at 420 and 1320 px.
+Physical GNOME devices, live accounts, fresh installation on another
+host, current cross-platform CI, [MarkNoria GTK delivery](design/gnome/marknoria-sdk-review.md)
+and consolidated usability review remain open. HTML Preview search
+restoration remains separate from ordinary source search.
+
+## R4.3 Source visit — 2026-12-20
+
+GTK SHA-256 `cd60458fc463c7290b63120a150df7e78a99234ab68fa98a6dbbadc3fd931406`.
+The [Wayland package](gnome-native-desktop-check.md) retains the previous
+gateway and diagram worker. See `review/source-visit/` for the build
+identity and eight optimized captures. The independent GNOME branch
+uses local main `7f8241e` including `015a585` as its Web reference.
+
+A second chat inherited the previous source search's Aa toggle. Searching
+for `reset` missed `RESET` even though it was visible. Returning to a chat
+also lost its query. The source viewer now clears Aa on close and stores
+the query, visibility, case setting and hit offset in the existing
+in-memory reading context. Reopening a file or reloading it checks its
+revision before restoring search. The Rust search worker recalculates
+matches. The viewer keeps the 4 KiB query limit and existing unsaved-edit
+guards. Search restoration excludes the separate WebKit HTML preview.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --source-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --source-visit --large-type
+for suite in source-search source-reload edit-find source-edit
+do
+  python3 scripts/smoke-gnome-"$suite".py "$DEBUG_GTK" "$GATEWAY"
+done
+```
+
+The 1,200-line CRLF fixture includes Chinese and two terminal spaces.
+Each font profile passed 13 checks. The second case-sensitive result at line 782 survives a switch. Previous
+returns to line 5. A second query, dismissal, same-name replacement,
+draft preservation and explicit close passed at default size and 20 px
+UI / 24 px content on Ubuntu 26.04.1 with GTK 4.22.4. The initial test
+used the tooltip as an accessible name. The rendered toggle exposes Aa.
+The large-font test initially expected an always-visible Find button. It
+now uses More actions when necessary. An intermediate capture truncated
+the result count. The shared adaptive toolbar keeps navigation together
+and moves the group to a second line when needed. The debug run also verified the third match beyond 4 MiB in a single
+line. Search, reload, editor and edit-find suites passed.
+
+481 native tests and four separate diagram and HTTPS tests passed.
+Eight Web test files passed 48 checks on this branch. Clippy completed
+with warnings. The optimized library reported 154 warnings including
+deprecated APIs. A 4,229,226-byte debug source search fixture recorded
+a 551 ms heartbeat gap on initial open. In a separate optimized probe
+on the same fixture, three file activations took 854, 591 and 581 ms
+from launching the second process to finding the first line through
+AT-SPI in the running app. The probe closed the pane between opens.
+These observations include launching, routing and accessibility queries.
+They do not measure first paint or main-loop latency. The private desktop
+services also logged startup and teardown warnings.
+The installer passed clean install, reinstall, upgrade and damaged package
+rejection. All 1,796 checksums and 336 links verified. The offline gallery
+loaded 298 images at 420 and 1320 px without horizontal overflow.
+
+Tests used private Wayland displays, disposable files and simulated
+providers. Physical GNOME input, GPU and scale, live accounts, fresh
+installation on another host, current cross-platform CI and consolidated
+user review remain open. The [MarkNoria GTK constraints](design/gnome/marknoria-sdk-review.md)
+still apply. Main is unchanged.
+
+## R4.3 EPUB visit — 2026-12-20
+
+The [Wayland bundle](gnome-native-desktop-check.md) uses GTK SHA-256
+`2bdca1a2c704e54ed9334ee2ce9428ab1a3938f0e708289217d32e45fba1a77d`.
+The gateway and diagram worker are unchanged. The selective port tracks
+local main `7f8241e` including `015a585`. See `review/epub-visit/` for
+the build identity, verification reports and 12 optimized captures.
+
+The PDF checkpoint build left the chapter search bar, text and case
+option visible when a second conversation opened the book. One bookmark
+per book could also displace a previous chat's reading position.
+The GTK view now clears these controls on close. First open still uses
+the shared bookmark. A return to the same conversation restores a small
+descriptor from the running app's 128-session history. The gateway
+reopens the book and validates its edition before the UI uses the saved
+chapter, resource, fragment, reading anchor, layout, contents offset
+and section search. No reader handle or page content goes into history.
+Search text is limited to 512 bytes. WebKit would jump to the first
+match on resuming search, so highlighting waits for explicit navigation
+or a query change. The separate whole-book dialog is outside this history.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --epub-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --epub-visit --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --pdf-visit
+```
+
+Ubuntu 26.04.1 with GTK 4.22.4, private GNOME Wayland displays, disposable
+profiles and simulated providers. Each optimized EPUB run passed 15
+checks including edition replacement and immediate selection after Close.
+Both bookmark pairs had identical character anchors, p17 at default
+size and p16 at 20 px UI / 24 px content. PDF passed 9 checks.
+Virtual wheel input did not move the EPUB reliably. The check uses four
+Next page actions. One trial sampled the third save after 350 ms, before
+the 600 ms save timer fired. Both captures showed the fourth position.
+The fixture now awaits a new bookmark for every move and checks the
+full CFI. An early run overlapped other checks. The recorded EPUB and
+debug runs were repeated serially after compilation. A whole-book dialog
+capture once sampled a blank first frame. Debug-only checks now use the
+existing painted-frame helper with its pixel check. The mock OpenCode
+provider also handles the real startup event subscription.
+
+Debug checks covered paginated page identity, rapid replacement, restart,
+selection, clipboard, 122 matching sections and a separate 24 MiB filler
+fixture. Gateway replacement recovered the supplement at fragment s70
+and 140 paged results. Changed-file recovery rejected stale replies.
+The broader debug run exercised a 589-item chat, draft retention, Send,
+Steer, Stop, reconnection, Git and restart. Some private desktop services
+logged warnings at startup or teardown. The GTK navigation logs were clean.
+
+481 native tests and four separate diagram and HTTPS checks passed.
+Compilation and Clippy still report warnings including deprecated APIs.
+The installer passed clean install, reinstall, upgrade and damaged bundle
+rejection. The local gallery loaded 290 images at both 420 and 1320 px
+without horizontal overflow. All 327 links and 1,779 checksums verified.
+
+Physical input, scaling and GPU behavior, live accounts, installation on
+a second machine, current cross-platform CI and consolidated usability
+review remain open. The [MarkNoria GTK delivery constraints](design/gnome/marknoria-sdk-review.md)
+still apply. Main is unchanged.
+
+## R4.3 PDF visit — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) contains GTK SHA-256
+`551dbd6c48c557ac722dcb001cee4c981b930604aa7cfa2ff4cc0faa91eba13d`.
+The gateway and diagram worker are unchanged from Git visit.
+See `review/pdf-visit/` for screenshots and test evidence. The selective
+port still tracks local main `7f8241e` including GitHub main `015a585`.
+
+The previous build opened the second conversation's first PDF in Text
+with the previous search bar and case setting. On return it had lost
+the query, results and outline. The native viewer now starts a new file
+in Preview and restores a previous visit only after the gateway authorizes
+the file and its path, hash and page match. A changed document starts on
+the first page. The running app keeps page, mode, zoom, scrolling, panel,
+case and queries within the gateway's 256-byte limit. Search reruns for
+the saved result window. Closing search hides its results and clearing
+the query releases the result column. Passwords, selections, page content
+and gateway handles are excluded from the session history.
+
+An intermediate build reproduced a second failure. Activating Close PDF
+via accessibility and selecting another session immediately could close
+that session's PDF. The shared workspace close button now dispatches
+activation synchronously. The normal GTK pointer path and each pane's
+existing edit and close guards still apply.
+
+```sh
+for pane in pdf git tabular favorites
+do
+  python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --"$pane"-visit
+done
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --pdf-visit --large-type
+```
+
+On Ubuntu 26.04.1 with GTK 4.22.4, the optimized build passed 9 PDF
+assertions each with default fonts and 20 px UI / 24 px content, 9 Git,
+14 tabular and 14 favorites assertions. Both the PDF and Git cases
+switch immediately after Close. The tabular case also verifies the
+next grid is available. The fixtures used private GNOME Wayland
+displays, disposable profiles, real GTK and gateway binaries and
+simulated providers. No model turn was started in these navigation tests.
+
+The debug PDF fixture reopened a 70-page document on results 33–64,
+at zoom 1.35 with a vertical offset of 60 px. Further checks covered
+keyboard link activation, drag selection, portal cancellation, encrypted
+gateway recovery, stale replies and changed-file conflicts. The broader
+debug run passed 589-item conversation, draft, Send, Steer, Stop,
+reconnection, Git, file opening and restart checks. Some private desktop
+services logged startup and teardown warnings. The application logs
+for the five navigation tests contained no warnings, criticals or panics.
+
+The native library passed 480 tests plus four separate diagram and
+HTTPS tests. Clippy completed with warnings. The optimized library build
+reported 154 warnings. Clean install, reinstall, upgrade and corrupted
+bundle rejection passed. All 1,755 checksums and 314 gallery links
+verified. The offline gallery loaded 278 images including 10 new captures
+at 420 and 1320 px without horizontal overflow.
+
+The visit is in memory for the running application. The results list
+retains its page window, without a guarantee of the same individual
+row position. Physical input, GPU and displays, live providers, clean
+installation on another host, current cross-platform CI and consolidated
+user acceptance remain open. Main was not modified.
+
+## R4.3 Git visit — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) now contains GTK SHA-256
+`50f358db72b2071b98c89fe2331a6408628f1ea6e35b0d55fbeb82474a9a73cd`.
+The gateway and diagram worker are unchanged from Tabular visit.
+See `review/git-visit/` for screenshots, test evidence and build hashes.
+
+On the preceding package, returning to a historical commit in chat A
+showed the staged diff from chat B, including Unstage file. The two chats
+shared a worktree. The workspace remembered the repository alone.
+
+Each session now records the review mode, changes scope, filter, full
+commit hash, file path, list positions, divider positions and diff page
+line. Switching away clears the old models and invalidates pending reads.
+An outstanding Git write still prevents the switch. Returning reloads
+the status or history, reselects only identities still present in the
+filtered results and requests a fresh diff. A missing file clears the diff.
+No mutation is stored or replayed. The first repair lost the branch subtitle
+in History. A separate status read now supplies the current branch without
+populating the commit file list.
+
+Automatic restoration reads at most five 100-commit pages and stops if
+the server reports no progress. Load more commits remains available for
+deeper history. Filters use the existing 4 KiB limit. On a changed diff
+the page line is clamped to the new length. Exact pixel position inside
+the diff is outside this check.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --git-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --git-visit --large-type
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase git
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase git-zh
+```
+
+Both sizes passed nine assertions in isolated Ubuntu 26.04.1 GNOME
+Wayland sessions. Each run restored a filtered commit across 103 loaded
+entries, the staged scope and the independent draft. External edits
+appeared on return. Removing the unstaged change cleared the old diff.
+The fixture compared the staged patch before and after. An earlier run
+selected a row before the new scope finished loading. The fixture now
+waits for the updated count and removal of the old diff.
+
+English and high-contrast Chinese reviews passed, including an explicit
+unstage of one mixed file in a disposable worktree. The Release passed
+all 14 tabular visit assertions again. The debug smoke passed with GTK
+4.22.4 and simulated providers, covering 589 conversation items, draft
+retention, Send, Steer, Stop, reconnect, stale-turn recovery, Git reads
+and writes, stale responses, opening a document and returning to Git,
+desktop file opening and paused queue restoration on restart.
+
+The GTK suite passed 479 tests plus four separate diagram, Mermaid and
+HTTPS checks. The optimized build reported 154 warnings, mostly deprecated
+interfaces. Clippy completed with warnings. Installation and upgrade
+checks passed. All 1,732 package checksums matched. The offline gallery
+has 10 new captures and 303 verified links. All 268 images loaded without
+horizontal overflow at widths of 420 and 1320 px.
+
+These checks use temporary profiles, virtual monitors and simulated
+providers. Physical display and input, live providers, fresh installation
+on a second machine, remote CI and user acceptance remain open.
+
+## R4.3 Tabular visit — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) now contains GTK SHA-256
+`bd09d094502167213e10065cb4da5b477b1f41c122334dcf64887759ff25dbeb`.
+The gateway and diagram worker are unchanged from Favorites scope.
+The latest screenshots and test reports are in `review/tabular-visit/`.
+
+The preceding build remembered only the table path. Switching away
+from the second SQL page of a semicolon CSV and returning opened the
+first page of Data and discarded the pending SQL. A separate defect made
+Table settings disappear for multi-sheet workbooks because the selector
+inside a closed popover was hidden. File type and sheet count now control
+the button directly.
+
+The native workspace stores a bounded, in-memory view per session.
+The worker reopens the table through the existing gateway and checks
+the authorized path and content hash before rerunning the last submitted
+read-only query for the visible page. It never submits the draft. A changed
+file opens with fresh raw data and a notice. Reconnecting to a stopped
+gateway retains the stricter conflict check. Closing the table clears the
+editor and grid. Cached views hold no rows or gateway leases.
+
+The view records delimiter, sheet, Data or SQL, drafts and Compact per sheet,
+page offset, Wrap, adjusted column widths, grid position and chart settings.
+Drafts above 256 KiB in aggregate block a session switch with a notice.
+The adjusted schema budget is 64 KiB per visit. The session cache evicts
+the least recently used entries at its existing 128-entry limit.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --tabular-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --tabular-visit --large-type
+```
+
+The Release checks used isolated Ubuntu 26.04.1 GNOME Wayland sessions
+and simulated providers. Both text sizes kept the CSV query page and its
+unsubmitted draft, an independent TSV data page, and an XLSX chart and
+second-sheet result. Returning to the first worksheet restored its own
+Chinese draft. Closing the workbook kept it closed. After dragging
+the column divider and scrolling both axes, all sampled row positions matched
+before and after switching. Both runs measured a 459 px column starting at
+x=921. Row 1087 returned at y=658 with regular text and row 1092 at y=645 with
+large text. Each run passed all 14 assertions.
+
+The initial gateway-stop test timed out while opening history with a gateway
+authorization error. Its simulated OpenCode service also rejected the event
+subscription. The fixture now uses the existing idle event stream and handles
+connection refusal during the deliberate stop. Both recovery and conflict
+checks passed twice. The original authorization error did not recur and its
+cause is unconfirmed. No production authorization checks changed.
+
+The debug fixture also exercised column resizing, wrap, full cell copy,
+read-only SQL, 200 columns and a 10,000-row, 40-column CSV. That single
+3,261,041-byte run took 67 ms to open and 50 ms to query. The longest
+observed main-loop gap was 35 ms. These timings describe the fixture only.
+
+The GTK suite passed 478 tests plus the four separate diagram, Mermaid queue
+and HTTPS image checks. The build reported 154 warnings, mostly deprecations.
+Clippy completed with warnings. Release checks passed for chart settings
+and clipboard, 12 reader navigation assertions, 14 favorites assertions
+and the 20-capture light and dark interface test. The local install and
+upgrade checks passed. All 1,713 checksums matched. The gallery has 17 new
+captures and 292 verified links. All 258 images loaded at 420 and 1320 px
+without horizontal overflow.
+Physical display and input, live providers, fresh installation on another
+machine and remote CI remain outside these checks. User acceptance is open.
+
+## R4.3 Favorites scope — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) contains GTK SHA-256
+`60a900314b8c72645804c2fdbb751b8d4c966798dcf56aa16fc1332a84545957`
+and gateway SHA-256
+`efecccf9980e4adc38dd3b44dc8331cf7753f9ad564c2801f8df5139b59b8875`.
+The diagram worker is unchanged. The local package records hashes and
+validation evidence under `review/favorites-scope/`.
+
+In the preceding package both the chat star and the Local workspace menu
+opened the entire collection. With four saved entries, the Codex star
+showed an OpenCode reply first and reported four results. Following
+R4.3 screen 41 (Favorites), the star now
+shows the two matching entries, a complete reply and an excerpt. Only
+Global favorites offers export. Export sits immediately before Close.
+The star count is independent of the search text. Switching sessions
+invalidates outstanding count requests.
+
+The existing Rust gateway accepts optional paired `backend` and
+`threadId` arguments on GET `/studio/favorites` and
+`/studio/favorites/count`. Omitting both keeps the global API. Incomplete
+pairs return HTTP 400. SQLite narrows the rows before body decoding,
+search and the result limit. The counter reads only the count. Global
+export still includes every session.
+
+The workspace retains the scope, query, list offset, selected ID and
+Preview or Source choice. It fetches fresh results and reopens the item
+only if still present. The reader and favorites share GTK list position
+restoration. A dirty editor prevents scope and session changes.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --favorites-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --favorites-visit --large-type
+python3 scripts/smoke-gnome-release-favorites.py "$BUNDLE"
+python3 scripts/smoke-gnome-favorite-source.py "$BUNDLE" --backend codex
+python3 scripts/smoke-gnome-favorite-source.py "$BUNDLE" --backend opencode --language zh-CN
+```
+
+Each font size passed 14 assertions. On a 28-entry list the same visible
+row returned at y=360 with regular text and y=413 with large text.
+An earlier test switched away before verifying the second session's Close
+action, then expected the panel to stay closed. Both sizes restored the
+session's 25 entries. The fixture now waits for dismissal before switching.
+Immediate switching during the button animation remains unqualified.
+
+The 12 reader navigation assertions and workspace, browser and archive
+checks passed. Two general interface attempts ended without a full result,
+one with SIGTERM. The isolated rerun produced all 20 captures and verified
+keyboard selection across the last table row, copying and caret restoration.
+The cause of the interruptions remains unknown. The fake export portal
+logged two GDK warnings about missing Registry and Inhibit interfaces.
+
+GTK passed 476 tests and all four optional diagram, queue and HTTPS
+checks. The gateway passed 288 with two ignored. Both Web favorites and
+review notes test files passed. The optimized GTK and gateway builds
+reported 154 and two warnings respectively. Clippy completed with warnings.
+The local install and upgrade checks passed. All 1,683 package checksums
+matched. The gallery includes 14 new captures and 274 valid links. All
+241 images loaded without horizontal overflow at 420 and 1320 pixels.
+
+The installed Codex and OpenCode checks used English and Simplified
+Chinese respectively. They covered historical responses, full source
+including CRLF and NUL, optional questions, explicit saving, refusal of
+oversized sources and preservation of the chat draft. The bilingual
+workflow covered export cancellation, failure and success. These checks
+used private profiles with simulated providers on virtual GNOME Wayland
+displays under Ubuntu 26.04.1. Physical input, live model behavior and
+other platforms remain outside this checkpoint. Main is unchanged.
+
+## R4.3 Reader navigation — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`152fcc74a8b75eee77659bdd6eeb4efac2aa01e89aa0e75b263665c0cbf2f2a5`.
+The gateway and diagram worker are unchanged. See
+`review/outline-visit/build.json` for source and binary hashes.
+
+The previous package opened an unrelated document with another session's
+drawer still visible. It also cleared queries on every open. Following
+the R4.3 navigation design (screen 14),
+the first row now has separate Table of contents and Search document
+buttons. Each opens a full-height panel with its own close action. Esc
+returns focus to the corresponding button. Ctrl+F is scoped to the reader.
+
+The index worker derives parent positions and lowercase labels from the
+existing gateway outline. Filtering walks that index in reverse to keep
+ancestors. GTK binds only visible rows and activates the original heading
+position. Filtering trims outside whitespace. Exact source search keeps it.
+The session and link history keep queries, submission state, filter and
+viewport offsets in memory, without storing result snippets or GTK models.
+A restored submitted query runs against the current index. Edits to the
+query cancel older replies. A different revision drops old selection,
+scroll offsets, source anchors and table positions. A hidden search can
+still be refreshed when the document returns.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --outline-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --outline-visit --large-type
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REVIEW_MD" --reference-cell 1812 2
+```
+
+Installed checks on Ubuntu 26.04.1 with private Wayland displays and
+simulated providers ran on the optimized binaries above. No live model
+turns, personal profile or physical inputs were used. Normal and enlarged
+text each passed 12 assertions. Filtering Phase 73 retained its parent
+and opened source line 291. The recorded heading and search row positions
+before and after a session round trip were 402 and 840 pixels at normal
+size, 429 and 810 at enlarged size. A revised document replaced the
+previous match on line 57 with the current one on line 3. Fourteen
+captures were inspected and added to the review page. The standalone installer and all 1,657
+package checksums passed. Both 420 and 1320 pixel views loaded all
+227 gallery images without horizontal overflow. All 259 links resolved.
+Earlier gallery groups keep their own build labels.
+
+The old Source page is kept offscreen while new content is pending.
+GTK 4.22 invalidated its vertical scrollbar trough during the first
+snapshot of a wrapped Source page in the 32 MiB test. The new buffer
+keeps the scroll adjustment and defers automatic scrollbar display until
+after a mapped frame. No GTK warnings are filtered out of the large
+reader test. The first keyboard check timed out on the
+initial versus returned character position. Waiting for animations
+alone still showed y=74 initially and y=62 after Ctrl+Home. The initial
+view includes 12 pixels of top margin. GTK aligns an offscreen caret to
+the viewport edge when revealing it. The test now verifies initial
+visibility and two Page Down and Ctrl+Home round trips. On both generated
+files the second trip measured y=62, -605 and 62, with the viewport
+starting at 62. The two-pixel tolerance compares equivalent returns.
+
+Both full runs with fresh profiles passed, including the final
+wrapped page, and neither produced a GTK warning. On the first full pass,
+the 15,393,870-byte report copy opened in 2,364 ms including startup.
+Its last heading opened at line 1837. A hit at line 1812 column 2
+selected 78 visible bytes on the last text page and copied 215,284 bytes.
+The original hash was unchanged. Two generated 32 MiB tables with LF
+and CRLF opened in 823 and 788 ms in the running app, jumped to line
+19818, and passed paged editing, explicit save and column checks.
+The initial Source windows were at most 130,775 bytes. The app and
+gateway peaked independently at 386,740 and 66,960 KiB RSS, with zero
+WebKit content processes observed. The second run observed
+2,581, 839 and 643 ms respectively
+and the same scroll positions. These are individual observations
+through accessibility automation on a virtual display.
+
+Other reruns covered 15 session and terminal checks, table replacement,
+English and Chinese mode menus, long values, links, SQL and comments,
+the installed language and recovery workflow and a 20-image visual
+review including dark mode. The normal library suite passed 476 tests.
+The four optional diagram, rendering queue and HTTPS tests also passed.
+The optimized build emitted 154 warnings. Clippy completed with
+warnings. Registry and Inhibit remain unavailable on the simulated
+portal. Physical devices, display drivers and live provider configurations
+remain outside this checkpoint. See the
+[desktop checklist](gnome-native-desktop-check.md).
+
+## R4.3 File tree — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`3eacfa1ca8940b4c0cec02bc12742681aeea1d1ce01b1e26098c1eafac836d82`. The gateway and diagram worker are unchanged.
+`review/file-tree/build.json` records the build and local source hashes.
+
+On the preceding Release, returning to Files reopened a project with
+its subdirectories collapsed. Projects with the same path could also
+share the previous session's tree. Files now discards the outgoing
+model and reconstructs the saved expansion, paging targets, visibility
+options, filter, selection and scroll offset from small descriptors.
+Only entries returned by current project and shared-folder services can
+be expanded. The existing 64-folder and 20,000-node limits still apply.
+The code waits for current roots and pending listings before restoring
+scroll. It abandons pending restoration on direct list input. A late
+folder chooser reply cannot replace the next session's project.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --tree-visit
+```
+
+The previous Release failed the nested folder check. On the updated
+Ubuntu 26.04.1 Wayland build, the fixture opened validation/builds with
+80 files, changed projects and returned. The row for `build-58.md` was at
+y=340 before and y=340 after switching. The second session on
+the same directory started with descendants collapsed. It retained the
+last file independently of the first session. The two-pixel tolerance
+applies to the unchanged fixture. Tree edits or typography changes can
+move entries. This check does not cover every shared mount or a tree
+at the node limit.
+
+The optimized package also reran the 15 session and terminal checks,
+the 51-row table replacement scenario, Files actions, installed language
+switching, editing and process recovery. All 475 regular and four optional
+library tests passed. The optimized build reported 154 warnings and Clippy
+completed with warnings. The simulated portal lacks Registry and Inhibit.
+The long batch received SIGTERM during the installed test without
+producing its result. The cause remains unknown. A separate run with
+a fresh profile on the same build passed. See `installed-retry.json`.
+The preceding [session workspace](#r43-session-workspace--2026-12-20)
+checkpoint covers large text, Session Map, Web checks and the wider chat
+and navigation suite. Those captures retain the earlier build label.
+
+The offline gallery includes nine captures from this build. The final
+package verified 1,621 manifest entries, 213 images and 244 gallery links.
+The local installer checked fresh installation, reinstall, upgrade,
+desktop registration and rejection of corrupted input. Physical display
+scaling, real accounts, GTK SDK adoption, exact reader outline and search
+restoration and consolidated usability review remain open.
+
+## R4.3 Session workspace — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`cf3a9715cbab0d70849fc3f30dc5990a896fa0c692b1af4745006030f90a7fea`. The gateway and diagram worker are unchanged.
+`review/session-workspace/build.json` records local source and binary hashes.
+Work stays on the independent GNOME branch.
+
+On the preceding package the sidebar, chat title and draft changed while
+the right workspace continued showing the previous project's operations.md.
+One global PTY also served all sessions. The first correction reopened
+the document, but a table with a hidden column returned to page one with
+all columns visible. The two failures have separate regression fixtures.
+
+- The workspace now remembers the navigation path for up to 128 recently
+  used backend and session ID pairs in memory. A closed pane stays closed.
+  Map and Resources can follow selection into an unvisited session.
+  Existing viewers reopen through their regular authorized services.
+  No inactive GTK document trees or Markdown source copies are retained
+  by this history. The shared divider keeps its size.
+- Markdown visits keep the mode, source line, revision, Back history and
+  bounded table settings. Matching versions can restore up to 32 table
+  page and width records and 32 column selections per visit. A changed
+  file starts with fresh table settings. Search results have priority
+  when opening a matching cell. Files remembers its project and filter.
+- Unsaved changes in the document, source editor or comments keep the
+  current session selected. The notice leaves the connection status
+  intact. Saving or discarding remains explicit. In-progress Git writes
+  use the existing close guard.
+- Each live terminal has its own native VTE and gateway PTY. A generation
+  routes input, output, resize and stop events. Returning to a running
+  shell reuses it. Hiding the panel leaves it running. Deleting a session
+  with a live shell requires stopping the shell first. Up to 16 terminal
+  panels can be retained. At capacity an exited panel can be reclaimed.
+  No live shell is evicted to make space. Quit confirms all live shells
+  together when several are running.
+
+Run these checks separately on private GNOME Wayland displays.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --session-workspace
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --session-workspace --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA" --table-visit
+```
+
+All three ran against the optimized package on Ubuntu 26.04.1. Each
+session test passed 15 assertions, including two providers with the same
+ID, unsaved edits, distinct Shell PIDs, canceled quit and writes to the
+same filename in two temporary projects. Stopping one process left the
+other usable. Both were reaped. The separate 51-row table fixture kept
+page two and two of three columns after return. Replacing the file
+restored three new columns. None of these fixtures sent a model turn.
+
+The same build passed Files, Session Map, delayed turn events, 32
+navigation assertions, eight chat table checks, light and dark split
+views, installed language switching, process recovery and draft retention.
+The pager bounds were identical across first, last, previous and typed
+page entry. The simulated file portal logged GDK warnings for missing
+Registry and Inhibit interfaces. The library passed 475 tests plus all
+four optional engine and HTTPS checks. Clippy completed with warnings.
+The optimized build still reported 154 warnings. Six Web test files
+covering session boundaries, state, persistence, the document workspace
+and tools passed 47 checks on this branch. GitHub main was still
+`015a585`, included in the local Web reference `7f8241e`.
+
+The local installer passed clean install, reinstall, upgrade and damaged
+package checks. All 1,604 manifest entries and 234 gallery links verified.
+The offline gallery loaded all 204 images with no horizontal overflow at
+420 and 1,320 pixels. It includes 27 current images.
+
+Scope limits include session history only for the running app, shared
+browser tabs, and incomplete restoration of nested Files expansion,
+exact scroll offsets and reader outline and search state. Column widths
+are captured but the new table fixture only asserts page and column
+selection. The virtual displays and simulated providers leave physical
+GNOME input and scaling, real accounts, fresh macOS and Windows builds
+and final usability review open. The [MarkNoria GTK SDK constraints](design/gnome/marknoria-sdk-review.md)
+still apply.
+
+## R4.3 Composer keyboard — 2026-12-20
+
+The [Wayland package](gnome-native-desktop-check.md) has GTK SHA-256
+`894cf1f5f7cf0f17c9d1965aa258bdb5018bc339bb2703fddd854dc21155b1a8`. The gateway and diagram worker are unchanged.
+`review/composer-keys/build.json` records the local source and executable
+digests. This work stays on the independent GNOME branch.
+
+In the previous release, pressing Enter in a ready composer inserted a
+newline and the fixture timed out waiting for a request. A single GTK
+key controller now gives the input method and the current completion first
+chance at Enter. With neither active, Enter and Ctrl+Enter use the enabled
+primary action. Shift+Enter inserts a newline even with a suggestion open.
+Ctrl+Shift+Enter retains Continue. The placeholder names the current
+backend and the status line shows the idle shortcuts. Router omits the
+shell hint. The copy command uses the shared localized confirmation
+and empty-response text with the current provider name.
+
+Run each check separately on an isolated Wayland display. The IME test
+uses the extracted Ubuntu IBus libpinyin engine described in the
+[IME record](#native-wayland-ime-composition).
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase composer-keys
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase composer-keys-zh
+python3 scripts/smoke-gnome-ime.py "$BUNDLE" --engine-root "$PINYIN"
+```
+
+The two optimized composer fixtures ran on Ubuntu 26.04.1 under private
+GNOME Shell sessions. English used a 1600 × 1000 display. Chinese used
+1280 × 850 with larger text and dark high contrast. Each captured the
+empty input, the two-line draft and the editor beside Markdown. Each
+private provider received exactly two starts with the expected text, one
+Steer and one Stop for the current turn. Empty Enter, choosing /copy with
+either send shortcut, a newline during completion and Continue with a
+draft produced no extra requests. The Chinese run also reproduced a
+hard-coded English copy notice during development. Both optimized runs
+checked the translated confirmation.
+
+With a real IBus candidate popup, neither Enter nor Ctrl+Enter sent a
+partial draft. Space committed the selected candidate. One explicit
+Ctrl+Enter after composition reached the fake provider. The installed
+Continue check initially looked for the retired Sessions category. It now
+opens Chat in the settings dialog and verifies shortcut focus, conflict
+handling, draft retention and cleanup for Codex and OpenCode fixtures.
+It uses a private gateway proxy for the simulated Ollama service.
+
+```sh
+python3 scripts/smoke-gnome-continuation.py "$BUNDLE/codex-thread-studio-gnome" "$BUNDLE/codex-thread-studio-gateway" --installed
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --language --recovery
+```
+
+The installed workflow verified live language switching, accessible
+instructions, process recovery, document editing and preservation of the
+chat draft. The interface, delayed-turn, 32 navigation and eight table
+checks passed. The table pager held its position through both directions
+and direct page entry. The native library passed 473 standard tests and
+four additional tests with the packaged engines and pinned public icon.
+Clippy completed with warnings. The release build reported 154 warnings.
+
+The local installer passed fresh installation, reinstall, upgrade and
+damaged-package checks. All 1,564 manifest entries and 220 gallery links
+verified. At 420 and 1,320 pixels all 191 images loaded without horizontal
+page overflow. Twenty images cover this build. Others retain their original
+build labels.
+The [earlier Web checks](#r43-cross-page-search--2026-12-20) retain their
+original scope. Physical hardware, other input engines, real external
+accounts, fresh macOS and Windows builds and final user review remain
+open. The [MarkNoria GTK SDK review](design/gnome/marknoria-sdk-review.md)
+records the outstanding M4 limitations. No experimental SDK patch ships
+in this bundle.
+
+## R4.3 Composer feedback — 2026-12-20
+
+The preceding package had GTK SHA-256
+`3d9f203d71242fe254c6ed882450a014e9ec864e2b79f3f8aba761a2611c5f8a`.
+The gateway and diagram worker are unchanged. The [previous checkpoint](#r43-cross-page-search--2026-12-20)
+records Web and large-file results for the preceding version.
+See `review/composer-feedback/build.json` for file digests and the identities
+of the release and debug executables. The native changes stay on the
+independent GNOME branch.
+
+### Reproduced problems
+
+With the reader open, a background OpenCode connection failure placed
+Copy error over 31 of Send’s 32 pixels of height across its entire width.
+Transient feedback now sits over conversation history. It can temporarily
+cover part of the last message. The draft, composer buttons and right pane
+remain available. Reader links route copy confirmation to the same area
+through a window action. A dialog with its own toast overlay keeps it.
+
+A separate drag failure lost all 70 table rows, leaving only the heading.
+Starting the drag just to the left of the first letter reproduced this loss.
+The reader required a direct glyph hit while GTK used the nearest insertion
+position and started a plain drag of the underlying buffer. The child table
+had no text there. Drag and click now use GTK’s nearest position
+for the selected range, while keeping embedded controls independent.
+Selection export continues to use the bounded worker and table resolver.
+This does not establish the cause of the earlier drag timeout. Both the
+earlier and updated debug builds completed drops with a simulated HTTP 502.
+
+### Repeatable checks
+
+Run on Ubuntu 26.04 GNOME with the private display dependencies from
+`scripts/smoke-gnome-interface.py`, including PipeWire. Use a debug GTK
+executable for `scripts/smoke-gnome-flow-input.py` with the matching gateway.
+Repeat that check with `--background-error` for the disconnected stream.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+for phase in reader-drag reader-drag-table reader-drag-error reader-drag-error-zh turn-order
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase"
+done
+```
+
+Four private debug runs alternated healthy and failed streams. Each checked
+the first glyph and its leading margin, all 70 exported rows with 50 loaded
+in the visible page, click-to-clear, word and line selection, foreign primary
+ownership, stale transfer rejection and both selection themes.
+
+The release ran on Ubuntu 26.04.1 under isolated GNOME Wayland with
+virtual monitors and private providers. A drag from the title margin to
+the real composer preserved the existing draft and all 1,124 bytes of
+projected text, including 70 TSV rows. No prompt was sent. The prose,
+formula, Unicode and code case transferred 79 bytes. A separate English
+run delivered one message to a local fixture after clicking Send during a
+simulated 502. A Chinese high-contrast run copied the diagnostic with the
+draft intact. The error button moved up 114 and 105 pixels respectively
+as the composer grew. Send stayed in place. A full-screen capture replaced
+the keyboard screenshot shortcut in these tests after an image viewer
+opened over the fixture.
+
+The release also passed the interface sequence including the visible link
+copy confirmation, delayed turn events, 32 navigation assertions and
+eight chat table checks. All 473 regular and four optional GTK tests passed.
+Clippy completed with warnings and the release build reported 154 warnings.
+The four repeated table checks used debug GTK. The
+earlier private backend recovery and compact window checks in this cycle
+preceded the drag fix. The diagnostic compact window is a screenshot check
+only. The released compact interface uses the original application window.
+
+Installation, reinstallation, upgrade and damaged-package checks passed.
+All 1,532 checksums, 213 local gallery links and 185 images passed
+validation. The gallery includes 22 captures of this release. The other
+images retain their build labels. Physical device input, real model services
+and fresh macOS and Windows builds remain outside this run. See the
+[desktop checklist](gnome-native-desktop-check.md#physical-checks) and the
+[MarkNoria GTK review](design/gnome/marknoria-sdk-review.md) for outstanding checks.
+
+## R4.3 Cross-page search — 2026-12-20
+
+The previous [Wayland package](gnome-native-desktop-check.md) had GTK SHA-256
+`338b28512fe3b17880b07401f3e9dd689e799abab373d135ef8724b6fcc1ea15`.
+The gateway and diagram worker remain unchanged. Remote main still pointed
+to `015a585` at review time. The [selective port](#main-sync-checkpoint-1--2026-12-18)
+covers local main through `7f8241e`. See `review/page-match/build.json`
+for the binaries, source hashes and 20 captures. Two narrow chat captures used
+debug GTK. The other 18 came from the optimized build. The combined gallery
+labels earlier builds separately.
+
+Both plain and formula cells on the preceding package promised a continuation
+without selecting the second part of a phrase. GTK now intersects the original
+Unicode character range with each page, reveals the selection after layout and
+keeps the search entry focused. Going back restores the first piece. Replacing
+or clearing the query discards stale selections and continuation hints. A
+second regression reproduced the stale hint on a missing query during development.
+
+An additional keyboard check exposed an incorrect full-page selection on
+formula pages in intermediate build `55e9d708a8`. Escape returned focus to
+the hit and Ctrl+C correctly copied it, but jumping to the last page left
+all its text selected and raised a GTK ancestry warning. The page replacement
+now releases focus before removing a focused child, focuses the new label
+only when the old page held focus and clears GTK's automatic selection
+before applying the actual hit. Both the debug and release runs exercised
+this sequence. The narrow chat and continuous input debug captures predate
+the formula focus change.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+for phase in cell-break cell-break-zh cell-search cell-search-zh long-cell turn-order
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase"
+done
+```
+
+The two boundary cases ran on isolated Ubuntu 26.04.1 GNOME Wayland displays
+with plain text in English UI and formula content in Chinese dark high contrast.
+Both checked exact selection on Next and Previous, an unrelated page, a new
+query, a miss, clearing the entry, Escape followed by Ctrl+C on the second
+page, full cell copy, draft retention and unchanged files. The
+long multiline cases copied 231,849 and 203,303 bytes. The shared pager keeps
+its four buttons together while its explanation wraps. Debug GTK covered
+ordinary and unbroken paragraphs while reducing chat width from 716 to 448
+pixels. That fixture selects the diagnostic paged reader explicitly.
+
+Some preliminary GUI checks overlapped on separate displays. The final
+installed checks ran sequentially. The long batch received SIGTERM while
+testing the large files. That run had no final result. The retained large
+file measurements come from the subsequent independent run. The installed
+continuous reader used a private copy of a real 15,393,870-byte
+report. A hit in the second column of line 1812 was visible and the complete
+cell copied 215,284 bytes. Separate 32 MiB LF and CRLF fixtures exercised
+paged editing and checked saved bytes. See `large.json` in the same directory.
+The test reaches Save through the compact header menu when needed.
+
+| Document | Preview observed | Outline Return to footer |
+| --- | ---: | ---: |
+| Private report | 2,744 ms | 192 ms |
+| Generated LF | 788 ms | 480 ms |
+| Generated CRLF | 808 ms | 492 ms |
+
+These single-run observations include AT-SPI. The report opened during
+startup and profile selection. The two generated files opened in the same
+running instance. The last column measures keyboard activation to the
+updated line number and excludes keyboard traversal of the outline. Opening
+the full cell to confirming its selected suffix took 991 ms. These are
+interaction observations, not frame timings. Peak sampled RSS across this
+sequence was 393,160 KiB for GTK and 68,212 KiB for the gateway. No Web
+content process appeared in 2,055 samples.
+
+The debug input fixture now checks the table anchor allocated by continuous
+preview. One earlier drag timed out. The screen capture shows an OpenCode 502
+notice. The cause of the timeout remains unresolved. After
+using the shared idle OpenCode fixture with the global event stream, the
+pre-focus debug build passed three independent runs including native drop,
+clipboard, accessible selection and light/dark table selection colors.
+The installed interface, 32 navigation checks, eight chat table checks
+and delayed turn events also passed with controlled providers.
+
+GTK passed 473 standard tests. All four optional tests passed separately
+with the packaged diagram engines and the pinned public project icon used
+below. See `review/page-match/optional-gtk.json`. The unchanged gateway
+retains 287 passes and two ignored tests. A separate source copy passed
+753 Web tests, type checking, 452 workspace tests with two ignored and the
+default Linux Tauri check. Native Clippy completed with warnings. The GTK
+and Tauri builds reported 154 and two warnings respectively. Physical desktop
+checks, live external models and fresh macOS and Windows builds remain
+outside this run. The current reader continues to reuse the Rust engine.
+The [M4 GTK binding and long-row issues](design/gnome/marknoria-sdk-review.md)
+remain open.
+
+Installation, reinstallation, upgrade, desktop entry and damaged-package
+rejection checks passed. All 1,495 checksums and 204 local gallery links
+verified. All 177 images loaded at widths of 420 and 1,320 pixels without
+horizontal overflow. The combined gallery includes historical images.
+The [physical desktop checklist](gnome-native-desktop-check.md#physical-checks)
+remains separate.
+
+## R4.3 Turn ordering — 2026-12-20
+
+The preceding GTK build had SHA-256
+`003ea70a4a5069815f14ef04a1624c2eb86f1cb6d1c91a428303a2d86861921e`.
+Its 14 captures and provider reports remain in `review/turn-order/`.
+
+The previous release changed the Active count to zero and restored Send
+when a private provider replayed a completed turn during the next request.
+GTK now checks the backend, session and turn before distributing lifecycle
+events to the sidebar, transcript cache, queue and composer. Each activity
+retains up to 64 completed IDs of at most 256 bytes each. ID-less OpenCode
+completions keep their existing path. A late Stop acknowledgement for an
+already finished turn preserves the terminal status.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase turn-order
+```
+
+The installed test injects both a duplicate completion and a mismatched
+completion, then a replayed start and a late interrupt acknowledgement.
+It checks the actual Steer and Stop request IDs, the 1 → 0 count transition,
+Send, the final status and the exact draft including trailing whitespace.
+The test uses a synthetic provider to force this ordering.
+
+Separate installed checks used Codex CLI 0.174.0 and OpenCode 1.18.31
+in private networks with controlled loopback model streams on Ubuntu
+26.04.1 GNOME Wayland. Each recorded six expected requests. Both passed
+consecutive turns, draft retention on refresh, Stop during a streamed reply,
+queue pause, exactly one dispatch on resume, another manual send, restart
+without replay and process cleanup. These runs do not establish that either
+CLI produces the synthetic event sequence. See `real-codex.json` and
+`real-opencode.json` in the same evidence directory.
+
+Desktop, navigation and chat table checks passed. The broader generated
+workflow used the debug GTK build recorded in `fullSmoke.json`. GTK passed
+471 tests with four ignored. The unchanged gateway retains 287 passes with
+two ignored. The separate source copy passed 753 Web tests, type checking,
+452 workspace tests with two ignored and the default Linux Tauri check.
+The release and Tauri checks still reported 154 and two warnings respectively.
+
+All four opt-in GTK tests subsequently passed on the same library test
+executable. The two diagram tests used the packaged PlantUML JAR and D2
+binary, including a private-file import denial and the D2 stage benchmark.
+`scripts/test-gnome-mermaid-queue.py` verified copied font and worker changes,
+cache reuse and vector zoom without changing installed resources. The public
+HTTPS test fetched the project icon `src-tauri/icons/128x128.png` from
+`015a585e9a24c28e2b2024a2bea5bae978d86672` on raw.githubusercontent.com,
+checked the Git blob's SHA-256 digest and verified in-memory reuse.
+
+The additional `scripts/smoke-codex-shared.py` test passed with a private
+daemon and loopback model. Two Studio connections shared a thread. Studio
+and the actual CLI received completions, and Studio reconnected after
+daemon restart. Codex warned that it skipped PATH aliases under the temporary
+home. The other ignored gateway entry is a process helper exercised by its
+passing parent-death test. Local supplemental logs are under
+`/media/rui/studio-native-quality-build/tmp/r43-provider-check-dec20/`
+in `diagrams.log`, `mermaid-extra/VALIDATED.json`, `https.log` and
+`shared-cli.log`. These checks are separate from the default suite counts.
+
+Install, reinstall, upgrade, corruption rejection and desktop entry checks
+passed. The 1,455 checksums passed. At 420 and 1320 px all 171 current and
+historical gallery images loaded without horizontal overflow. Physical
+input and display checks, external models, new macOS and Windows CI and
+the [MarkNoria M4 GTK limitations](design/gnome/marknoria-sdk-review.md)
+remain outside these results.
+
+## R4.3 Compact reading modes — 2026-12-20
+
+The earlier [Wayland package](gnome-native-desktop-check.md) had GTK SHA-256
+`3b4b0361ae1835717b1f170f067ea6c8c52b30ebe58dc03f14b5dec669c0bed9`.
+The gateway and diagram worker are unchanged. See `review/reading-modes/build.json`
+for the original 24 captures. The compact menu and column selection groups
+remain in the gallery. The current desktop captures have separate evidence.
+
+In an 820 × 780 window, the previous compact menu moved the selected
+label by one icon and a gap. AT-SPI reported three plain buttons.
+The shared header now keeps the check column allocated and mirrors the
+viewer toggle state in a native toggle button. Only the viewer handles the
+command. Selecting an active mode again preserves its check. In wide
+headers, horizontal padding scales with the interface font.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase mode-menu
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase mode-menu-zh
+```
+
+The two phases use private GNOME Shell, PipeWire and Wayland sessions
+on Ubuntu 26.04.1 with simulated providers. They cover English light and
+Chinese dark high contrast with enlarged fonts. They check toolbar order,
+equal top edges and heights, equal menu row sizes, label origins within
+one pixel, exactly one selected mode, Escape, reselection, Tab and Space.
+The test edits a heading, returns to the saved Preview and checks the
+notice, restores the complete edit buffer and verifies the unchanged
+file and chat draft. No model turns are sent.
+
+The desktop, navigation, chat tables, Markdown and CSV charts, column
+selection and SQL checks also passed. One Chinese chart run reported
+success before its shell exited with status 143. A fresh isolated rerun
+completed normally. The GTK library passed 469 tests with four ignored.
+The separate source copy passed type checking, 753 Web tests, 452 Rust
+workspace tests with two ignored and the Linux default Tauri check.
+The unchanged gateway retains its earlier 287 passes and two ignored.
+The GTK release still emitted 154 warnings and Tauri emitted two.
+
+The installed bundle passed the standalone install, reinstall, upgrade,
+corruption rejection and desktop entry checks. All 1,433 checksums passed.
+The review gallery loaded all 169 current and historical screenshots at
+420 and 1320 px without horizontal overflow.
+
+The [MarkNoria GTK review](design/gnome/marknoria-sdk-review.md) documents
+the remaining binding and long-row issues. Physical GNOME input and display
+checks, live providers, fresh macOS and Windows CI and consolidated user
+acceptance are still open.
+
+## R4.3 Reader column selection — 2026-12-20
+
+The earlier column selection build used GTK SHA-256
+`fef964534ba87233eda4b31148ceb919ac4d2ae2dd5c9f2eb201ca6505461a30`.
+Its original evidence remains in `review/column-picker/build.json`.
+
+Markdown tables and their SQL output share the existing virtual GTK picker.
+The interaction follows [R4.3](design/gnome/2026-11-09-r4/visual-rules.md)
+and the bundled MarkNoria table controls. The GTK host still uses the
+shared toolkit-independent reader. The external [M4 GTK widget](design/gnome/marknoria-sdk-review.md)
+still needs compatible bindings and support for long rows.
+
+- Find column matches a literal case-insensitive substring, including
+  trailing spaces. Numbers always refer to source positions. Select all
+  and Clear include columns hidden by search. A draft can hold zero or
+  more than 512 choices, but Apply requires 1–512. Escape closes the
+  menu and returns focus. Reopening the same menu retains the draft.
+  Only Apply changes the visible columns. Width reset is independent.
+  Chat tables keep their lightweight interaction. CSV and workbook
+  imports retain their separate controls.
+- The previous page could reuse column widgets when the first header and
+  count matched even though a later column changed. We now compare
+  the source indices actually rendered against those of the incoming page.
+  Markdown width reset clears saved widths and schedules automatic layout.
+  SQL restores its default 220 px. A failed request submission leaves the
+  previous selection intact.
+- The Chinese toolbar range was clipped at the larger text scale. The
+  shorter range keeps the row count and units together. The English
+  and Chinese installed runs replaced Group/Passed with Group/Failed,
+  checked the header and values, restored all columns from a filtered
+  subset and checked the chart and clipboard. Markdown SQL runs checked
+  aliases, paging, hiding numeric columns and preserving results on errors.
+- Installed tests on Ubuntu 26.04.1 in private Wayland sessions used
+  simulated providers. Escape followed by Space reopened the menu.
+  Earlier, typed and final pages kept the 34 × 34 pager at (1247, 429).
+  Eight chat-table and 32 navigation checks passed. The 15,393,870-byte
+  report was opened on a private copy. Line 1812, column 2 copied all
+  215,284 bytes. The observed initial wait was 6,410 ms including startup
+  and accessibility queries under concurrent load. Return in the outline
+  to the updated footer took 199 ms. These timings describe that run only.
+  Two 32 MiB generated files covered LF and CRLF, explicit paged saves,
+  filtering while on a later page, hidden-column search and Source mapping.
+- The debug preview checked a 256-column table. A separate table test
+  assumes the first table spans two index pages. The real file did not
+  meet that precondition. The standard 768-row fixture covered the width
+  reset and paging. The chat inspector check now matches localized diagram
+  names. It exercised Mermaid, PlantUML, D2 and math. A blank capture of
+  a newly opened favorite exposed a timing issue. The debug checks for
+  history, favorites and inputs now share a bounded wait for GTK painting
+  and still reject blank images.
+- The previous OpenCode test counted only Codex rows in Attention.
+  It now compares visible backend and thread identities against the mixed
+  loaded workset. On OpenCode restore, only initialization and active
+  catalog listing are permitted for Codex. No session resume, history
+  fetch or turn start is allowed. The input suites also verified 29
+  Codex replies and nine OpenCode posts against test services.
+  The debug workflow now waits for a specific offscreen send to settle
+  before inspecting its draft. It also waits for the queued message
+  write and dispatch before restoring inherited permissions. An earlier
+  run raced that write and sent the test prompt without its expected
+  read-only policy. These changes affect the test sequence only.
+  Restoring a Codex child in turn allows the OpenCode health, event and
+  session list GETs. The debug run checks the selected child, its parent
+  and that the other provider's history stays unloaded. Earlier runs
+  exposed stale checks and the timing issues above. One failed debug run
+  logged a GtkGizmo allocation warning during a reader snapshot. The
+  final run passed on a fresh private profile with no GTK warnings.
+  The simulated OpenCode HTTP service logged a disconnected client
+  (BrokenPipeError). This did not fail the recovery or queue checks.
+- The updated package passed installation, reinstallation, upgrade,
+  corruption rejection and all 1,399 checksums. The gallery loaded
+  all 161 images without horizontal overflow at 420 and 1320 px.
+  Sixteen screenshots show this release. The debug flow, input tests
+  and full debug run used separate builds. See `debugGtkHash` in
+  `build.json` for the flow run and the hashes in `fullSmoke.json`
+  for the others.
+- GTK passed 469 tests with four ignored. The unchanged gateway retains
+  287 passes and two ignored. The separate source copy passed typecheck,
+  753 Web tests, the Linux default Tauri build check and 452 Rust workspace
+  tests with two ignored. The GTK release still emits 154 warnings, including
+  deprecated APIs and unused code. Physical GNOME input, mixed-scale
+  hardware, external providers, new macOS and Windows CI and consolidated
+  user review remain open.
+
+## R4.3 Chat and Router labels — 2026-12-20
+
+The earlier [GNOME Wayland review build](gnome-native-desktop-check.md)
+uses GTK SHA-256
+`d719545e0c29d138bd8cf101c2542ecf8d6b2dd39767b629870e66de4cbb377e`.
+The paired gateway and diagram worker are unchanged. See
+`review/pager/build.json` and `review/index.html#desktop`.
+The other gallery groups retain their original build identities.
+
+A 51-row Markdown table exposed a layout shift. Changing from 1–50 to
+the last row moved Next from x=1247 to x=1401 while the y coordinate
+stayed at 429. SQL and Chart wrapped onto another line. The shared GTK
+table toolbar now reserves a minimum for the row range and uses that
+minimum for wrapping. The label expands into free space and has a full
+tooltip. A single row on the final page reads “51 of 51 rows”. SQL
+query progress clears the previous range tooltip and errors replace it.
+
+The default model and effort entries now translate in both the composer
+and the drop-down list. The provider's identifiers stay literal even when
+they match a translation key. Only the labels change. The selection indexes,
+saved options and wire values are unchanged. Known Router phases use the
+existing translated message status line. A browser history preview error
+retains its saved delivery phase and the retry button. A normal status
+never offers a preview retry. Unknown phases retain their literal values.
+
+- The [Router navigation checks](#r43-router-reply-navigation--2026-12-20)
+  ran again on the installed pair in isolated Ubuntu 26.04.1 GNOME Wayland
+  sessions. These used simulated providers. English and Chinese checks
+  covered both composer defaults, the clarification and success captions,
+  reading position, drafts, unread long replies and failed deliveries.
+  The archive check also switched interface language while filtering.
+  Earlier checks incorrectly assumed concatenated sidebar text and an
+  always-mounted header. The final run checked two accessible icons on
+  the same row as the literal title and positioned a question on screen
+  before toggling languages.
+- The chat, document, 32 navigation and eight table checks used
+  generated projects and private profiles. The document pager kept the same
+  34 × 34 allocation at (1247, 429) for first, last, previous and typed
+  pages. Chat paging checks both axes and the following paragraph. The
+  English and Chinese Markdown SQL checks covered paging, charting and
+  preserving results after an error. Inspect the captured views
+  in `review/index.html#desktop` and `review/index.html#router-labels`.
+- GTK passed 467 tests with four ignored. The unchanged gateway retained
+  its 287 passes with two ignored. The separate source copy passed
+  typecheck, 753 Web tests, a Linux build check for the default Tauri
+  application and 452 workspace tests with two ignored. GTK deprecation
+  and unused code warnings remain.
+- The package passed installation, upgrade, corruption rejection and
+  1,368 checksums. The gallery loaded 157 images without horizontal
+  overflow at 420 and 1320 px. Physical desktop, external provider,
+  [M4 GTK integration](design/gnome/marknoria-sdk-review.md), new macOS
+  and Windows CI and consolidated user acceptance remain open.
+
+Repeat the Router commands below and add `--language` to the archive command.
+To exercise ordinary conversations, set QA to a private artifact directory.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase review --output "$QA"
+python3 scripts/smoke-gnome-chat-tables.py "$BUNDLE" --output "$QA"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA"
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql --language zh-CN
+```
+
+## R4.3 Router reply navigation — 2026-12-20
+
+The [review build](gnome-native-desktop-check.md) is on the independent
+GNOME branch. Local main at `7f8241e` includes remote main at `015a585`.
+The [selective port](#main-sync-checkpoint-1--2026-12-18) preserves the
+Web Desktop build. The optimized native executable SHA-256 is
+`2a5ccfafaa5b5f8de91014acc22d143e253da2b97b5a4f9a139763cd3b0bbec4`.
+The gateway and Mermaid worker are unchanged from the chart build.
+See `review/router-attention/build.json` and `review/index.html#router-attention`.
+
+In Current requests the latest routed reply or failure can appear above
+the composer while the reader is elsewhere. Earlier prompts, clarification,
+filtered views and saved browser history do not generate this button.
+The button reuses the transcript width and accessible translated labels.
+It keeps the target name and question as literal text. The transcript
+keeps its previous per-turn unread indicators.
+
+View response saves a message, part and viewport offset before jumping.
+Return to reading position restores that location even after the read
+receipt arrives. Changing page or conversation clears the return action.
+The existing automatic receipt requires the end of the response to remain
+visible in the active conversation for at least 500 ms. Jumping to the
+beginning of a long reply leaves it unread.
+
+- Ubuntu 26.04.1, isolated GNOME Shell Wayland displays, installed GTK
+  and gateway, private SQLite records and simulated providers. There
+  were no inference calls. After visiting request 25, prompt 7 returned
+  to y=132 in English light and y=148 in Chinese dark with large text.
+  Drafts survived. A 90-paragraph response stayed unread after a second
+  at the start and after returning. Failure navigation and page changes
+  passed. Separate receipt and archive runs covered live translation,
+  older records, source switching, manual retry and foreign controllers.
+- GTK passed 465 tests with four ignored. The unchanged gateway retains
+  its previous 287 passes with two ignored. A separate source copy passed
+  TypeScript, 753 Web tests, the Linux default Tauri build check and
+  452 Rust workspace tests with two ignored. Warnings remain.
+- Installation, reinstall, upgrade, corruption rejection and 1,336
+  checksums passed. The local gallery loaded 135 images at both 420
+  and 1320 px without horizontal overflow. Ten show this build.
+- Physical desktop and provider checks, new macOS and Windows CI,
+  [M4 GTK compatibility](design/gnome/marknoria-sdk-review.md) and
+  consolidated user review are still open.
+
+To reproduce on an Ubuntu GNOME host with the desktop test dependencies,
+set BUNDLE to the review package directory and run
+
+```sh
+app="$BUNDLE/codex-thread-studio-gnome"
+gateway="$BUNDLE/codex-thread-studio-gateway"
+for lang in en zh
+do
+  python3 scripts/smoke-gnome-router-unread.py "$app" "$gateway" --installed --attention "$lang"
+done
+python3 scripts/smoke-gnome-router-unread.py "$app" "$gateway" --installed
+python3 scripts/smoke-gnome-router-archive.py "$app" "$gateway" --installed
+```
+
+## R4.3 Chart controls and export — 2026-12-20
+
+The [independent native build](gnome-native-desktop-check.md) follows the
+[selective main port through 7f8241e](#main-sync-checkpoint-1--2026-12-18).
+The local GTK release SHA-256 is
+`fbdca28cae7e17333d49702b54fcecfd725aa55ea057d1497e0aea1975ba2958`.
+Its paired gateway SHA-256 is
+`bf9e76044daad98ad13f221bb260f17db6f126307c69fb0700fe87f04839bedb`.
+Use both files from the same bundle. The native chart reply now includes
+field names and the selected field indexes. See `review/plot/build.json`
+for source digests and `review/index.html#plot` for the current captures.
+
+- In the right workspace choose Chart, then Chart settings. The same
+  controls work for Markdown tables, Markdown SQL, spreadsheets and their
+  query results. A horizontal bar chart opens automatically when a numeric
+  series is detected. Choose vertical columns, a label field or row numbers
+  and one numeric field. Indexes disambiguate repeated column names.
+  Selecting a text field leaves the settings available to choose another.
+- The projection uses the current visible Markdown page or up to the first
+  100 finite points from a sheet or query. Field names and labels are
+  limited to 160 characters. Copy chart data copies this two-column series
+  as tab-separated text. Export writes a static SVG to a new local path.
+  The image abbreviates long labels and includes per-point titles.
+  Both operations use the rendered data snapshot. Grid returns to the
+  original table. Changing page or query discards the chart.
+- Wayland captures caught vertical progress bars clipping category labels
+  and scrolling controls off screen. The columns now adapt to the available
+  height and the controls remain above the scrolling plot. The private
+  GNOME Shell fixture exercises dropdowns via keyboard focus and checks
+  exact clipboard contents, draft retention and unchanged sources.
+- On Ubuntu 26.04.1, GTK passed 464 tests with 4 ignored and the gateway
+  passed 287 with 2 ignored. Existing deprecation and unused code warnings
+  remain. Debug checks covered stale query IDs, field bounds, worksheet
+  changes, SQL and wide tables. The optimized pair passed English light
+  and Chinese dark high-contrast large-text chart and SQL runs. The actual
+  GNOME chooser test exercised nine dialogs including SVG cancel and save.
+  The exported file was parsed to check the title and signed values.
+- The installed pair opened a private 15,393,870-byte report copy and
+  two generated 32 MiB files. The first report took 7,042 ms from the
+  initial conversation check through the automation's ready check.
+  Other fixtures were running concurrently. This includes conversation
+  startup and automation overhead. Opening the outline, traversing it by
+  keyboard and jumping took 6,799 ms. Return to the matching visible
+  footer took 61 ms. The two generated files took 566 and 474 ms for
+  that last step. These measurements do not time final paint.
+  Line 1812, column 2 copied all 215,284 bytes. Checks covered search,
+  numbered pages, column filtering, explicit paged saves on copies,
+  draft retention and the original report digest. No model turns or
+  Web content workers were observed.
+- Installation, reinstall, upgrade, corruption rejection and 1,321
+  checksums passed. The gallery loaded all 125 images at 1320 and 420 px
+  without horizontal overflow. It includes ten new captures. At large
+  text sizes narrow columns abbreviate category labels. Hover for the
+  chart label or copy the series.
+- Physical keyboard, screen reader, pointer and multi-monitor testing,
+  live provider accounts, the [M4 GTK integration limits](design/gnome/marknoria-sdk-review.md),
+  fresh cross-platform CI and consolidated user review remain open.
+
+Repeat the chart and SQL commands in the next section with the current
+bundle. Popup capture uses a private PipeWire instance and WirePlumber.
+To repeat the file chooser check on Ubuntu GNOME, run
+
+```sh
+python3 scripts/smoke-gnome-desktop-portal.py "$BUNDLE/codex-thread-studio-gnome" "$BUNDLE/codex-thread-studio-gateway"
+```
+
+## R4.3 Inline table charts — 2026-12-20
+
+The [local review bundle](gnome-native-desktop-check.md) on the independent
+native branch at `9b8a1ba` with local changes uses GTK SHA-256
+`65ab59e59894c27a103968dbb0c678514c2811531ce552230f333ef489e9d372`
+and gateway SHA-256
+`9e4179648c7d0a1256656fd5a865778392ea8914b356049505522836940d1e0c`.
+See `review/charts/build.json` for source hashes and the unchanged Mermaid
+worker. Main retains Web Desktop.
+
+- Chart replaces the grid in its existing pane. Grid returns to the same
+  data. The reader toolbar keeps SQL next to Chart when it wraps. The
+  spreadsheet header still groups Chart, Copy and Wrap under More actions
+  when space runs out. Signed bars share a zero baseline.
+- The GTK frontend and gateway reuse the same Rust projection. The reader
+  and its SQL results use visible columns on the current page. The default
+  Markdown SQL projection skips the SDK's leading `_row` and `_line` fields.
+  Result row ranges now start at 1. Paging, changing columns and replacing
+  the query discard the chart. CSV, TSV and XLSX use the gateway's existing
+  limit of 100 numeric points across the sheet or result. The first column
+  with two finite numbers qualifies, or one number on a single-row result.
+  This initial build provided horizontal bars. The following build added
+  [field selection, chart types and export](#r43-chart-controls-and-export--2026-12-20).
+- In Ubuntu 26.04.1 private Wayland sessions the optimized build passed
+  English light and Chinese large-text dark high contrast table and chart
+  checks. The Chart and Grid button bounds differed by at most one pixel.
+  The six new screenshots use synthetic data. The earlier debug spreadsheet
+  fixture also checked a signed SQL result, paging, Compact, read-only SQL,
+  clipboard, wide files and worksheet changes before the button width fix.
+- Installed SQL tests covered the default projection, sorting, charting
+  two different pages, hiding the only numeric field, restoring the grid,
+  clipboard, wrapping, rejected writes and source replacement in English
+  and Chinese. The first release probe looked for the old icon tooltip.
+  The accessibility tree exposed the new button as `SQL`. The updated
+  test activates that button and separately verifies the translated window.
+- The installed large-document check repeated the real-file search and
+  both generated 32 MiB checks from the [previous build](#r43-long-cell-search--2026-12-20).
+  Source line 1812, column 2 opened on the visible suffix in 1,089 ms,
+  including automation. Full copy returned 215,284 bytes. The long-cell
+  fixtures retained the draft and source in both languages. One batch
+  ended with SIGTERM before reporting the Chinese result. Both remaining
+  phases passed on a separate run against the same binaries.
+- GTK passed 462 tests with four ignored. The gateway passed 286 with two
+  ignored. Existing build warnings remain. Installation, reinstall, upgrade,
+  corruption rejection and all 1,301 checksums passed. The gallery loaded
+  115 images at both 1320 and 420 px without horizontal overflow. Earlier
+  images retain their own build labels. Physical desktop input, independent
+  screen reader use, live providers, the [fixed MarkNoria GTK SDK](design/gnome/marknoria-sdk-review.md),
+  fresh cross-platform CI and consolidated user acceptance remain open.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase charts
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase charts-zh
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql --language zh-CN
+```
+
+## R4.3 Long cell search — 2026-12-20
+
+The [local Wayland package](gnome-native-desktop-check.md) uses GTK SHA-256
+`5970518357860dd0fde444c5914a5d04de1f8b33cf4a4e5e1800fc0fffcbb93b`
+on the independent native worktree at `9b8a1ba` with local changes.
+The gateway remains
+`637836b13b96157c0c1e584868dcf1734a20954cb13f774eace9f501c0910e1c`.
+The Mermaid worker also remains unchanged. See `review/cell-search/build.json`
+for the changed source hashes and the previous build identity.
+
+A search near the end of a large table cell found the correct row, but
+Read full cell opened page 1 of 27. The reader now uses the worker's inline
+source map to carry the exact match from the original column to its rendered
+text. Opening the cell selects the corresponding page. Hidden Markdown
+syntax and matches without a valid rendered range retain cell navigation
+without selecting a different occurrence. Ordinary opens still start at
+the beginning.
+
+The first fix selected text below the viewport while GTK measured wrapped
+paragraphs. The reader now checks the text position after allocation for
+up to eight frames and stops early on stable placement or a changed selection.
+The full-cell pager uses the UI language. The multiline table excerpt keeps
+separate paragraphs without wrapping each single-line excerpt again.
+
+- On Ubuntu 26.04.1 in private GNOME Wayland sessions the installed release
+  opened a copy of the 15,393,870-byte review document. The search on
+  source line 1812, column 2 selected the last 78 bytes on the final page.
+  Both ends were visible after 1,078 ms from activating Read full cell,
+  including automation overhead. Copy complete cell text returned all
+  215,284 rendered bytes. Closing the dialog preserved the source line.
+- The same run checked two generated 32 MiB Markdown files with LF and CRLF,
+  outline navigation, Source, explicit paged saving, table pagination and
+  restoring filtered columns. No model turns or WebContent processes were
+  observed in the document run. `review/cell-search/large.json` contains
+  measurements without report text.
+- English light and Chinese large-text dark high contrast tests used a
+  1,900-line cell with mixed scripts and emoji. Each opened page 29 of 29,
+  preserved the draft and file and copied all 231,849 bytes. A second
+  wrapping test copied 203,303 bytes and revealed the suffix on page 25.
+  The four new gallery images use generated text. Earlier groups retain
+  their original build identities.
+- GTK library tests passed 461 with four ignored. Deprecation and dead-code
+  warnings remain. All eight release chat table checks passed, including resizing
+  and preserving the toolbar position during pagination. The debug checks exercised chat and document
+  comments, Find, source reopening and stale selections. The isolated code
+  revision probe uses the retained block adapter. The checks now wait for
+  the original row to reappear after the comments panel closes.
+- Installation, upgrade, corrupt-package rejection and all 1,286 package
+  checksums passed. All 109 gallery images loaded at 1320 and 420 px
+  without horizontal page overflow.
+  Physical input, independent screen reader testing, live providers, fresh
+  cross-platform CI and consolidated user review remain open. This uses
+  Studio's existing native reader. The [MarkNoria GTK SDK review](design/gnome/marknoria-sdk-review.md)
+  records the binding and large-row limits of the fixed M4 delivery.
+
+Use a reference document with the same row, column and unique suffix for
+the optional real-file check. Omit both reference arguments for generated
+documents only.
+
+```sh
+for phase in cell-search cell-search-zh long-cell
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-chat-tables.py "$BUNDLE" --output "$QA_DIR"
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REVIEW_MD" --reference-cell 1812 2
+```
+
+## R4.3 Settings and comment templates — 2026-12-20
+
+The independent native worktree at `9b8a1ba` with local changes follows
+the [selective port through local main `7f8241e`](#main-sync-checkpoint-1--2026-12-18).
+GitHub main was `015a585` at the time of this check, six commits behind local
+main. The [desktop guide](gnome-native-desktop-check.md) describes the local
+review bundle. The optimized GTK SHA-256 is
+`bbbc8b24d6413c0ed8a6af0760d3dc20fe09480f0ce1e762ff9504dc4efa8554`
+and the gateway is
+`637836b13b96157c0c1e584868dcf1734a20954cb13f774eace9f501c0910e1c`.
+The gateway build predates rustfmt sorting one module declaration.
+`review/templates/build.json` records both source hashes and the unchanged
+Mermaid worker identity.
+
+- The settings sidebar follows the six R4.3 categories. A narrow dialog
+  offers the same selection in a dropdown. Typography and Translation
+  load their existing GTK controls on first use. Changes stay in the
+  editor while switching categories. Project environment and browser
+  navigation open from their respective menus.
+- Comments uses the Web Desktop defaults from `ui/i18n.mjs`. The native
+  gateway reads and updates `annotationPromptTemplates` under the preferences
+  lock. Each language has a separate revision. The gateway checks the
+  32 KiB limit and the required `{{annotations}}` token. Include
+  `{{additional}}` to place the overall note. Insert and Send resolve the
+  current interface language and saved template when building the prompt.
+  A substitution never interprets quoted placeholders. Expansion stops at
+  4 MiB. Generated prompts keep the PDF and EPUB read-only instructions and
+  include SQL context for table results.
+- Installed checks used Ubuntu 26.04.1 and private GNOME Shell/Mutter
+  Wayland sessions with disposable providers and profiles. They covered
+  English light at 1600×1000 and Chinese dark high contrast at 1280×850.
+  The release tests exercised category changes, invalid input, cancelling
+  a close, preserving the draft, a stale write, reload, explicit restore,
+  opening the project and browser settings and inserting custom prompts
+  in both languages. The comments check requested no model turns.
+  Recovery, backend configuration, Git and live language checks passed.
+- Early automation used a page-switch shortcut that did not select tabs,
+  then raced button animation and matched partial status text. It now
+  clicks the category in the owned display and checks exact saved feedback
+  within the dialog. An initial inline template check expected a trailing
+  newline after trimmed note text. It now tests the actual trimmed value
+  and checks the stored note independently. The first debug appearance
+  run lacked its required sibling Mermaid worker. The fixture now checks
+  for the worker before opening the application. With the packaged worker,
+  the debug run passed the chart styles, font changes and restart checks.
+  The debug appearance and translation runs predate the final narrow
+  layout change. The diagram test uses the retained block adapter.
+- On the private compositor, tiling did not narrow the large-text window.
+  The test now restores a window with 640 px requested width. GTK may
+  allocate a wider window. An initial allocation warned about measuring
+  the sidebar before collapse. Startup now applies the compact split first.
+  The settings breakpoint is 740sp. AT-SPI reports the dropdown by its
+  selected value on this build. The test checks the visible combo box
+  inside the dialog and navigates using Tab, Space, End and Enter.
+- The review package passed fresh installation, upgrade, corruption
+  rejection and SHA-256 verification of 1,275 files. All 21 new settings
+  captures and 84 earlier screenshots loaded without horizontal overflow
+  at 1320 and 420 px. The narrow run selected Comments using the keyboard.
+  The two settings runs logged no GTK or Adwaita warnings.
+- The packaged app opened seven genuine Nautilus dialogs using the GNOME
+  portal on isolated Mutter. Cancelling, opening Markdown, explicitly
+  saving a shared folder and exporting an original image with Unicode
+  filenames preserved the draft and source bytes. No model turns ran.
+  The old test looked for an always-visible Open document button. It now
+  uses Ctrl+O and Ctrl+comma, then Chat and Shared folders. Direct AT-SPI
+  activation of the folder button logged one GtkText focus-out warning.
+  Traversing the path entry with Tab and activating the button with Enter
+  passed without that warning. Physical pointer and screen reader behavior
+  still need verification.
+- Native tests passed 460 with 4 ignored. Gateway tests passed 285 with
+  2 ignored. Existing deprecation and dead-code warnings remain.
+  All 12 Web test files for comments, settings and language passed.
+  The translation fixture exercised local and provider paths with private
+  test services. Physical input, independent screen reader use, live
+  providers and other platforms still need their own checks.
+
+```sh
+for phase in templates templates-zh
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-release-comments.py "$BUNDLE"
+python3 scripts/smoke-gnome-desktop-portal.py "$BUNDLE/codex-thread-studio-gnome" "$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --recovery --event-gap
+python3 scripts/smoke-gnome-control-language.py "$BUNDLE"
+# The debug executable needs the packaged Mermaid worker in its directory.
+python3 scripts/smoke-gnome-appearance.py "$DEBUG_GTK" "$GATEWAY" --headless
+python3 scripts/smoke-gnome-translation.py "$DEBUG_GTK" "$GATEWAY"
+```
+
+## R4.3 Files and Terminal — 2026-12-20
+
+The independent GNOME worktree at `9b8a1ba` with local changes includes
+[selective ports through main `7f8241e`](#main-sync-checkpoint-1--2026-12-18).
+The optimized GTK SHA-256 is
+`7fc7610965bb857efef0882a9885e9ea5af885fc1d167c086c5ec6999a3cc4f1`.
+The gateway and Mermaid worker are unchanged. Use the
+[desktop guide](gnome-native-desktop-check.md) and `review/files/` in the
+local test package. Its build report lists the exact source hashes.
+
+- Files uses the shared header, a literal project path, lazy folder expansion
+  and a filter on expanded paths. The name, type, size and read-only state
+  share the tree row. The same file classification drives opening from Files
+  and Git. File visibility includes the project file-manager action, which
+  was previously unreachable after the header moved into a window handle.
+- Terminal shows the starting directory and keeps a single gateway PTY.
+  × hides the pane. Returning focuses the same VTE. The menu provides
+  Clear scrollback, Restart and Stop. Restart, Stop and application quit
+  ask before ending a live shell, including a hidden one. Cancel is the
+  default. The prompt protects the shell even at an idle command line.
+  A rejected resize can leave the shell alive and is handled as a warning.
+- The release checks used Ubuntu 26.04.1 and private GNOME Shell Wayland
+  sessions at 1600×1000 in English light and 1280×850 in Chinese dark high
+  contrast with larger text. They used disposable projects, a real
+  `/bin/sh` process and fixture providers. No model turns were requested
+  by the Files checks. The gallery includes seven captures in each mode.
+  The folder, filter and draft survived the tested viewer transitions.
+  A command entered after switching panes wrote a marker in the same
+  project. Cancel, Escape, restart, stop and shutdown were checked by PID.
+- The first tree automation attempt could only scroll an AT-SPI list item.
+  The release check now uses a pointer on the filename in the owned virtual
+  display. Early attempts to select a confirmation by name could race a
+  menu with the same label. The check scopes actions by menu or alert.
+  This does not establish screen-reader activation of every tree row.
+
+```sh
+for phase in files files-zh
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --recovery --event-gap
+```
+
+GTK library tests passed 459 cases with 4 ignored. The release workflow
+covered Git, backend settings, reconnect and an event gap. The installed
+language test passed with a running shell, SQL buffer, delimiter selector,
+conversation search, EPUB position and drafts. It now opens Table settings
+and checks the live accessibility tree after dismissing the popup.
+A debug run of `scripts/smoke-gnome-files.py` with `--headless --shared`
+verified pagination during refresh, literal whitespace, filesystem changes,
+symlink confinement, keyboard and pointer copy, and read-only shared
+documents. It did not invoke Nautilus. The bundle passed installation,
+upgrade and integrity checks on 1,246 files. All 84 images in the combined
+review page loaded at 1320 and 420 pixels without horizontal overflow.
+
+Physical input, real Nautilus handoff, fresh cross-platform CI, complete
+MarkNoria GTK integration and consolidated user review remain open.
+
+## R4.3 Git Review — 2026-12-20
+
+The independent GNOME worktree at `9b8a1ba` with local changes includes
+[selective ports](#main-sync-checkpoint-1--2026-12-18) through local main
+`7f8241e`. The optimized GTK executable has SHA-256
+`01b782b2af8d4420c0bdaf909d8df3c725d7b0889408b4c1a2b820a47e3d9889`.
+The gateway and Mermaid worker are unchanged. The
+[desktop guide](gnome-native-desktop-check.md) covers launching the package.
+The gallery and reports for this build are in `review/git-review/`.
+
+The previous scope selector omitted All, clipped the branch name and
+left little space for the diff at large text sizes. Changes and History
+now share a right pane with a read-only branch subtitle. File and commit
+lists sit above the shared source viewer. Drag the horizontal dividers to
+adjust their heights. The file title groups its actions and search.
+Choose All, Unstaged or Staged in Changes. A mixed file appears once in
+All and opens its working diff. Select Staged to inspect its index version.
+The button and operation both follow the loaded diff. History is read-only.
+
+### Wayland verification
+
+The checks below use owned GNOME Wayland sessions and disposable
+repositories with Git hooks disabled. Set `BUNDLE` to the release directory
+and `STUDIO_NATIVE_QA_DIR` to a private artifact directory.
+
+```sh
+export STUDIO_NATIVE_QA_DIR
+for phase in git git-zh
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --recovery --event-gap
+```
+
+- Ubuntu 26.04.1, English light at 1600×1000 and Chinese dark high contrast
+  with larger fonts at 1280×850. Both runs showed five files in All, four
+  unstaged and two staged. They checked mixed file content, counts, history
+  without mutation actions, return to the working scope and draft retention.
+  Loading the remaining three of 103 commits preserved the diff. The
+  oldest commit was searchable, and a filter hiding the selected commit
+  cleared its diff. Unstaging one mixed file kept both edits on disk and
+  the other file staged.
+- The installed release exercised keyboard file selection, filtering,
+  Markdown handoff and return, staging and opening the staged diff in All.
+  Backend settings, recovery and event-gap checks also passed.
+  The same GTK and gateway binaries passed the installed Session Map
+  workflow and all 32 pointer and keyboard navigation checks.
+- The GTK library passed 458 tests with four ignored. The release build
+  still emits warnings, including deprecated libadwaita API use. Earlier
+  map, gateway and shared Markdown results retain their original scope.
+- The disposable installation, upgrade and checksum tests covered a
+  1,226-file manifest. The gallery loaded all 70 screenshots at widths of
+  1320 and 420 pixels without horizontal overflow. The initial window
+  capture timed out in the Git fixture. The successful runs used the
+  owned compositor’s private PipeWire monitor stream.
+
+Physical device scaling, real provider accounts, full MarkNoria GTK SDK
+integration, new cross-platform CI and final user review remain open.
+
+## R4.3 Session Map — 2026-12-20
+
+The independent GNOME worktree at `9b8a1ba` with local changes follows the
+[selective main port](#main-sync-checkpoint-1--2026-12-18) through `7f8241e`.
+The optimized GTK executable has SHA-256
+`c0a7a43790f2d337e557d970d0d083dff59f74df219e9a4690e411f44b3045f8`.
+The gateway and Mermaid worker are unchanged. The
+[desktop guide](gnome-native-desktop-check.md) gives the launch command.
+The gallery and reports for this build are in `review/session-map/`.
+
+The previous tree exposed completion as an identical checkmark on every
+row, kept summaries in tooltips and used another toolbar for Map commands.
+The native panel now shows a status marker aligned with the first line,
+a summary, depth, current path for nested tasks, progress, sync feedback
+and revision. The single header menu contains AI update on Codex, undo,
+reload and deletion. Generation can be cancelled from the header.
+Click a title to make it current, or use its menu for Set current and Done.
+The virtualized list ties each action to its originating snapshot. The
+existing gateway validates the map ID and revision before a write.
+The higher-contrast style also outlines popovers over same-color content.
+
+### Wayland verification
+
+Run the following checks sequentially with separate QA storage, an
+optimized package and a debug client built from the same native sources.
+
+```sh
+: "${BUNDLE:?Set BUNDLE to the release directory}"
+: "${NATIVE_DEBUG:?Set NATIVE_DEBUG to the debug GTK executable}"
+: "${STUDIO_NATIVE_QA_DIR:?Set STUDIO_NATIVE_QA_DIR to a private test directory}"
+export STUDIO_NATIVE_QA_DIR
+for phase in map map-zh
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-release-map.py "$BUNDLE"
+for case in session-map map-sync router-map
+do
+    python3 "scripts/smoke-gnome-$case.py" "$NATIVE_DEBUG" "$BUNDLE/codex-thread-studio-gateway" || exit 1
+done
+```
+
+- The GNOME Shell release checks on Ubuntu 26.04.1 used private profiles
+  and virtual monitors at 1600×1000 in English and 1280×850 in Chinese
+  with larger fonts and dark high contrast. Keyboard activation changed
+  the current task and completed it. Undo restored the path and 2/6
+  count at revision 4. Cancelling deletion kept the Map and draft.
+  Both the tree and the popup surfaces were inspected.
+- The installed pair exercised two Codex and OpenCode round trips using
+  the same thread ID. The providers retained separate drafts and revisions
+  4 and 1. OpenCode offered manual refresh without AI generation. No model
+  turns were sent in the manual Map workflows.
+- The debug client with private provider fixtures covered creation,
+  generation cancellation, switching, restart, deletion, seven source
+  turns, duplicate tool delivery, fallback and conflict handling.
+  The routed checks covered nine gateway cases and two UI turns.
+  These used synthetic responses and no personal accounts.
+- The GTK library passed 457 tests with four ignored. Deprecated API
+  warnings remain. The packaged release also passed the 32 navigation
+  checks and the bilingual Favorites workflow.
+
+Physical input, fractional scaling, configured accounts, full MarkNoria
+GTK SDK integration and fresh cross-platform CI remain unverified.
+User acceptance remains open.
+
+## R4.3 session pagination — 2026-12-20
+
+The independent GNOME branch at `9b8a1ba` with local changes includes
+[selective ports](#main-sync-checkpoint-1--2026-12-18) through local main
+`7f8241e`. The remote main tip was `015a585` when checked on December 20.
+The optimized GTK SHA-256 is
+`924c9bf4749efec9fb32862f8f501b7fb78ab2c483fb68c8fa5b863b58408293`.
+The gateway and Mermaid executables are unchanged from the preceding
+checkpoint. See [desktop checks](gnome-native-desktop-check.md) for the
+local launch command and `review/archive-pages/` for evidence.
+
+The old build showed a total after the first archive page. The original
+Wayland check failed at that badge. The current menu withholds it while
+the catalog is loading, failed, stopped early or has more pages. The
+count covers visible unique sessions before search filtering across the
+participating providers. Search distinguishes no matches so far from
+no matches in the complete archive. Until a selection is made, the center
+shows a read-only history prompt without the previous conversation's
+provider badge. Large text wraps above the centered retry button.
+
+Active and background providers use the same Rust pagination state.
+The cursor history follows its rows when providers swap. The list keeps
+new rows from the last response, stops on a repeated opaque cursor, and
+bounds each provider at 100 pages or 10,000 sessions. Refresh starts a
+fresh chain. Archive lookup still follows only the original provider.
+
+### Reproduction on Ubuntu 26.04.1
+
+Run these in sequence with a private artifact directory and the packaged
+release. The CLI checks require the installed Linux executables, the Codex
+package, Node and Bubblewrap. The archive checks use synthetic providers.
+The real CLI processes use isolated homes and network namespaces with a
+local model fixture. No personal account is involved.
+
+```sh
+: "${BUNDLE:?Set BUNDLE to the release directory}"
+: "${STUDIO_NATIVE_QA_DIR:?Set STUDIO_NATIVE_QA_DIR to a private test directory}"
+export STUDIO_NATIVE_QA_DIR
+for phase in archives-pages archives-large archives-mixed
+do
+    python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$STUDIO_NATIVE_QA_DIR" --phase "$phase" || exit 1
+done
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend codex
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend opencode
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$STUDIO_NATIVE_QA_DIR"
+python3 scripts/smoke-gnome-release-map.py "$BUNDLE"
+python3 scripts/smoke-gnome-release-favorites.py "$BUNDLE"
+```
+
+- The private GNOME Wayland test traversed three archive pages ending in
+  a cycle, retained the final matching row and search, then retried with
+  a terminating chain. Exactly three eligible sessions were counted,
+  despite duplicates and a hidden directory. The first automation attempt
+  activated the next button before GTK completed the preceding activation.
+  The harness now waits for each requested cursor and uses injected mouse
+  clicks for both pages after retry. A deliberately delayed
+  reply after leaving the archive did not affect the normal list or draft.
+- Large dark high-contrast text at 1280×850 covered failure and retry,
+  archived history with a table, the read-only footer, returning to a
+  second-page conversation, and restore. The separate mixed-provider
+  run recovered the OpenCode selection and unsent draft after a Codex
+  archive visit. The navigation run passed 32 keyboard and pointer checks.
+- Codex CLI 0.174.0 and OpenCode 1.18.31 each issued four local model
+  requests including setup. Both passed streaming, consecutive sends
+  without Stop, refresh with a draft, startup history without replay and
+  child process cleanup. The isolated Codex daemon survived the window
+  close and was stopped by the fixture at teardown.
+- Follow-up checks on the same GTK binary used synthetic providers and
+  issued no model turns. The original Map check passed despite six
+  assertions from the fake OpenCode event endpoint. The revised harness
+  uses the shared idle event stream and fails on provider tracebacks.
+  Its first attempt to switch providers timed out on All because opening
+  Map at 1280×850 collapses the sidebar. The corrected check expands it
+  using Toggle session sidebar when needed. With both raw session IDs set
+  to `target`, two round trips retained independent drafts and maps.
+  Codex persisted revision 4 after selecting a topic, marking it done
+  and undoing. OpenCode remained at revision 1. The installed application
+  log was empty. Keyboard menu access, pane close and Settings dismissal
+  passed. The separate packaged Favorites check passed bilingual metadata
+  edits, save and discard guards, clipboard and export checks.
+- GTK library tests passed 457 cases with four ignored. Warnings remain,
+  including deprecated libadwaita APIs. The install and upgrade check
+  used disposable prefixes. The evidence gallery loaded 56 images at
+  1320 and 420 px without horizontal overflow.
+
+Physical device behavior, real account configurations, custom archive
+providers, full MarkNoria GTK SDK integration and fresh cross-platform
+CI remain open. These results do not establish final user acceptance.
+
+## R4.3 multiline table cells — 2026-12-20
+
+The native Rust Markdown renderer now recognizes bare inline `<br>`,
+`<br/>` and `<br />` case insensitively. The same parser event drives
+plain text, escaped GTK markup, styles, links and source offsets. A break
+takes one displayed character while retaining the original tag byte range.
+Inline code, entity-escaped tags and tags with attributes stay literal.
+The Web frontend and stored Markdown are unchanged.
+
+The existing preview byte limit alone could allow hundreds of explicit
+breaks. GTK applies its wrapped line limit per paragraph. The worker now
+bounds the literal prefix at five paragraphs as well as 256 bytes.
+The shared native label divides the five-line allowance over those
+paragraphs. Selection and formula offsets still address the original
+prefix. **Read full cell** keeps the entire styled value available.
+Multi-page tables retain their stable viewport, so a short page can leave
+space below the last row.
+
+### Wayland verification
+
+The optimized local build on `9b8a1ba` plus local changes has GTK SHA-256
+`0147758e8ac1ff331bfe5149ed0de9113886a2aa0ea510c15d2329c9edc63e12`
+and gateway SHA-256
+`07d2e173e9b1ad5c86b140aef4400bd8cc3025401f58f43492376e25160a94e2`.
+The Mermaid worker is unchanged. The local bundle includes source hashes,
+results and eight screenshots in `review/cell-breaks/`. Earlier screenshots
+in the gallery retain their own build identifiers. On Ubuntu 26.04.1
+private Wayland with simulated providers the following checks passed.
+
+- `scripts/smoke-gnome-interface.py BUNDLE --phase long-cell --output DIR`
+  used the same CRLF sample as the separate GTK SDK probe. The first run
+  showed literal markup at character offset 98. After correcting the break
+  the excerpt occupied 12 visual lines. The final 189 px column content
+  area showed three lines in 83 px. The first full-cell page had 8,158
+  bytes and cited source line 6. Copy from page 25 matched the entire
+  203,303-byte value including 1,899 newlines, CJK and emoji on the
+  compositor's private clipboard. Closing returned to the table with
+  the draft and file intact.
+- `scripts/smoke-gnome-chat-tables.py` passed eight checks.
+  `scripts/smoke-gnome-release-comments.py` covered English and Simplified
+  Chinese using isolated installs. Markdown unit tests passed 107 cases,
+  GTK passed 455 with four ignored and the gateway passed 283 with two
+  ignored. Builds still report warnings including deprecated GTK APIs.
+- `scripts/smoke-gnome-release-large.py` exercised an installed pair.
+  A private copy of the 15,393,870-byte report reached the observed
+  preview at 2,689 ms, including session startup and test interaction.
+  Return on the final outline entry updated the footer to line 1837 after
+  201 ms. These are single observations, not paint timings. The 33,555,074
+  and 33,574,894-byte generated LF and CRLF files both reached line 19818.
+  Tests covered paged edits, undo, explicit save, column filtering and
+  table search. The original report hash stayed unchanged. Peak sampled
+  RSS was 392,548 KiB for GTK and 69,320 KiB for the gateway across the
+  run. No Web content process was observed.
+
+See the [SDK review](design/gnome/marknoria-sdk-review.md) for the
+independent experiment. The formal GTK SDK handoff, physical device
+checks, real provider configurations and fresh cross-platform CI remain
+open. This package is for consolidated review on the native branch.
+
+## R4.3 workspace status — 2026-12-20
+
+The bottom-left **Local workspace** menu shares GTK action handling and
+keyboard navigation with the conversation menu. Opening it requests a count
+from the existing `/studio/favorites/count` service. Newer requests supersede
+older replies. Saving or removing a favorite also refreshes the count.
+The [pagination update](#r43-session-pagination--2026-12-20) now waits for the complete catalog before showing an archive total. Opening the menu does not start an archive fetch. Unknown,
+incomplete or zero counts stay hidden. The browser indicator and accessible
+description reflect the embedded browser's visibility and launch state.
+
+The optimized GTK build on `9b8a1ba` plus local changes has SHA-256
+`8fca50b45ff16fb9288f4fd4f7e2a822c83e7281faeaf0f28e62c10b42f1e1eb`.
+The gateway and Mermaid worker are unchanged. See `review/workspace-status/`
+for build hashes, test reports and 26 screenshots. The local review page
+identifies earlier builds separately. GTK library tests passed 455 cases
+with four ignored. The build still reports warnings including deprecated
+libadwaita calls.
+
+Private GNOME Wayland on Ubuntu 26.04.1 used isolated data and simulated
+providers. The following phases of `scripts/smoke-gnome-interface.py` take
+the complete local package as the first argument and a private `--output`
+directory.
+
+- `--phase browser` checked visible labels and AT-SPI descriptions. Two
+  favorites matched the library. External fixture changes to 100 and 101
+  kept the badge at 99+ and updated the exact accessible count. The first
+  implementation compared only badge text and missed the second change.
+  Screenshots also exposed a wrapped Connections & accounts item. Menu
+  labels now use their natural width. Checked browser visibility, Escape,
+  downloads and draft retention.
+- `--phase archives-large` used 1280×850, dark high contrast and 20 px
+  UI text. Both archive checks excluded a hidden project, reported two
+  loaded records after a one-match search, and cleared the badge on restore.
+- `--phase archives-mixed` opened an archived Codex conversation from
+  OpenCode and returned to the original messages and draft. The saved
+  provider and session ID matched. No turn was submitted.
+
+The same executable passed 32 navigation and eight table checks, backend
+settings, Git Review, process and event-gap recovery. The temporary shell
+runner reported an error after the table script exited when the runner
+itself changed during execution. The table run passed again with a stable runner.
+The package passed all 1,171 checksum entries, isolated installation,
+reinstall, upgrade retention, corruption rejection and desktop entry
+validation. WebKitGTK loaded all 47 review images without horizontal
+overflow at 1320 and 420 px.
+
+The [pagination update](#r43-session-pagination--2026-12-20) covers cyclic archive pages.
+Physical devices, real provider configurations, custom archive providers,
+full MarkNoria GTK SDK integration and a fresh
+cross-platform CI matrix remain outside this verification. See the
+[desktop checklist](gnome-native-desktop-check.md) and
+[SDK review](design/gnome/marknoria-sdk-review.md).
+
+## R4.3 archived sessions — 2026-12-20
+
+The GNOME branch uses the same backend operations and sidebar workflow
+as the Web session library at `7f8241e`. Open **Local workspace → Archived
+sessions** to search the archive separately. The sidebar keeps project
+grouping and backend badges. The archive glyph comes from
+`ui/session-management.mjs`. Dates use the provider update time, which
+can differ from the actual archival date. OpenCode has no archive list.
+
+Archive selection uses `thread/read` and leaves the last normal startup
+selection intact. An updated title from a direct read replaces the older
+catalog title. The read-only footer replaces the composer. Archived reads
+do not release queued work. **Back to sessions** restores the normal scope,
+query and original draft after checking provider, identity and visibility.
+Only the original provider is paged automatically. Lookup stops on repeated
+cursors, failure, a new selection, or the catalog budget of 100 requests
+or 10,000 sessions. **Restore session** opens the restored conversation
+after a successful unarchive even when the first normal page omits it.
+
+### Wayland verification
+
+The optimized GTK executable built from `9b8a1ba` plus local changes has SHA-256
+`644b0bfadee6ac554851ab6f09e37cbc90f643cedf41d1520773df14d9f9c264`.
+The existing gateway and Mermaid worker are unchanged. Source hashes,
+results and screenshots are in `review/archive-return/` in the local bundle.
+The GTK library suite passed 453 tests with four ignored. The build still
+reports warnings including deprecated libadwaita calls.
+
+- On Ubuntu 26.04.1 private GNOME Wayland, the `browser` and
+  `archives-large` phases of `scripts/smoke-gnome-interface.py` used an
+  isolated profile with synthetic Codex and OpenCode services. Both tested a
+  failed archive fetch, retry, no matches, read-only history with a table,
+  a second-page return, two independent search terms, Fast, an unsent draft
+  and explicit unarchive. The 1600×1000 run used injected pointer clicks
+  for Retry, Back and Restore. The 1280×850 run used accessibility actions,
+  a dark high-contrast profile, 20 px UI text and 24 px body text.
+- The first simulated restore timed out checking a stale catalog title.
+  The accessibility tree showed the newer name in both places after
+  restore. The fixture now deliberately has different list and read titles
+  and checks both surfaces before and after unarchive. Earlier screenshots
+  also exposed a stale error toast over the footer after retry. The sidebar
+  now owns that error and clears it on success. A subsequent injected
+  pointer click on Retry opened the first archived row unexpectedly.
+  Moving focus alone did not fix it. GTK single-click activation
+  selects rows on hover and the sidebar already opens on selection.
+  The sidebar now uses normal selection without hover activation.
+  Both archive and normal navigation tests hover before clicking and check
+  the provider log for unexpected reads.
+- The release passed 32 navigation and eight chat table checks, plus
+  backend settings, Git Review, process and event-gap recovery. Interrupted
+  combined runs were rerun separately. Only completed runs are counted.
+  These checks use the same binaries and isolated synthetic sessions.
+
+The [desktop checklist](gnome-native-desktop-check.md) still covers actual
+devices, input methods and configured providers. The [pagination update](#r43-session-pagination--2026-12-20) covers the OpenCode return path and cyclic pages. Custom providers still need exercise.
+This checkpoint is for consolidated review on the native branch.
+
+## R4.3 browser downloads — 2026-12-20
+
+The independent native branch at `9b8a1ba` plus local changes now has a
+bottom-left **Local workspace** menu. Global favorites, Archived sessions,
+Browser, Connections & accounts, Settings and About reuse the existing
+window actions or session scope. The menu keeps its original Web order.
+The main menu continues to offer Browser when the sidebar is collapsed.
+The later workspace status check covers counts and browser indicators.
+
+The archive round trip exposed a lost selection. Returning to All left
+the editor blank while the draft remained in memory. Studio now remembers
+the backend and session ID and restores through the normal selection path
+after checking the new catalog and directory visibility. That build was limited to the first refreshed page. The later archived sessions
+checkpoint above supersedes this limitation.
+A newer selection takes precedence. The archive view no longer shows the
+previous conversation's title while waiting for a selection.
+
+The R4.3 downloads design (screen 46)
+now uses a browser subpage in the shared right pane. **Back to page**
+returns to the selected tab. **Hide browser workspace** preserves both the
+session and its current page. Escape works inside Downloads. Native tab
+shortcuts are scoped to the browser page. The chat remains usable.
+
+A row keeps the chosen filename separate from translated status text. It
+offers Cancel during the transfer, Show in Files after successful publication
+and Remove for finished records. Clear removes only finished records.
+A user cancellation, a nonlocal destination and an existing file have
+separate messages. The folder action uses the actual published location,
+since the user chooses where each file goes. The browser menu and address
+entry have explicit accessible names. The menu and download controls use
+the existing Studio icon masks and Adwaita styling.
+
+### Evidence and remaining checks
+
+The optimized GTK executable has SHA-256
+`2f4a91a56899b65f5b17121ed503cb653e511ac0825e216fedf923b78a767937`.
+The gateway and Mermaid worker are unchanged. The local review package
+records executable and source hashes in `review/browser-downloads/build.json`.
+The [desktop checklist](gnome-native-desktop-check.md) includes the launch
+command and physical checks. The application remains a work in progress.
+
+- On Ubuntu 26.04.1, the optimized package ran under private GNOME Shell
+  and Mutter Wayland with synthetic profiles and providers. The browser
+  workflow passed twice and checks the bottom menu, archived scope, favorites, collapsing
+  the sidebar, typing during Downloads, focus, Escape, Back, Hide and
+  returning to an unsent address. The Back and Clear controls' vertical
+  centers differed by 0 logical pixels. The navigation run passed 31
+  assertions, the table run passed eight, and the installed workflow
+  covered backend file saving, Git review, process recovery and event gaps.
+- Native library tests passed 453 cases with four ignored. The release
+  build still emits warnings. The debug executable
+  `a94eb8a0312e5db8d10e4fbbb0d9063c68c4563e3ac45a509213d978cf85b24e`
+  exercised local HTTP pages, private storage, tab history, search, zoom,
+  selection comments and WebKit process recovery in isolated Mutter.
+  Its file fixture made 16 chooser requests and one read-only OpenDirectory
+  request through a private portal. It verified six cancellations with late
+  responses, exactly 196,632 downloaded bytes, preservation of an existing
+  file, localized errors and cleanup at exit. These transfers used debug
+  hooks. File manager presentation on a physical desktop remains unverified.
+- The first release accessibility run could not locate the unnamed address
+  entry. An explicit label fixed that. An earlier debug attempt timed out
+  before the first chooser call. The WebKit trace showed no pointer event.
+  The unchanged binary passed a rerun, and the later sidebar build passed
+  again. The cause of the intermittent input miss is unresolved.
+  An early WebKit snapshot of the first test page was blank even though
+  DOM checks passed. A later capture showed the page. This run does not
+  establish first-paint timing.
+- The window screenshot shortcut timed out with a popup grab. The stock
+  screenshot tool also failed on the private compositor. The browser test
+  now obtains one frame from its own GNOME Shell through a dedicated
+  PipeWire socket using the WirePlumber policy profile and GStreamer.
+  The ordinary window checks still use Alt+Print. These tools are test
+  dependencies only. A separate release workflow run was interrupted
+  before its result and was rerun in a new profile.
+- Real provider accounts, physical GNOME hardware, the full native reader
+  SDK handoff and a fresh cross-platform build matrix remain open.
+  No work from this branch was merged into Web Desktop.
+
+```bash
+python3 scripts/smoke-gnome-interface.py BUNDLE --phase browser
+python3 scripts/smoke-gnome-browser.py DEBUG_NATIVE GATEWAY
+python3 scripts/smoke-gnome-browser-files.py DEBUG_NATIVE GATEWAY
+```
+
+## R4.3 reader position — 2026-12-20
+
+The optimized GTK binary for the independent GNOME review package is
+`e652249f753e58c4c9c1f445f57128373d8c4a7520d432c27a3d8e509bfeae3f`.
+It uses the gateway and Mermaid worker from the [previous review](#r43-reader-links--2026-12-19).
+The worktree is at `9b8a1ba` with local changes. The package records the
+source digests and previous executable in `review/reader-size/build.json`.
+The [desktop checklist](gnome-native-desktop-check.md) includes the launch
+path. Open `review/index.html` in the package for current and historical
+screenshots grouped by build.
+
+Two defects were visible in screenshots. Small Markdown files showed
+`0.0 MB`, and a wheel scroll away from the title left the footer on line 1.
+The reader now uses the Files size formatter from 1,000 bytes upward
+and an exact byte count below that threshold. Continuous Preview samples
+the same source position as Back after painting a scroll frame. It leaves
+the keyboard insertion point and the Source and Edit mode switch logic alone.
+A wrapped paragraph or embedded object can map to a single source block.
+
+The installed Ubuntu 26.04.1 Wayland checks used private GNOME Shell and
+Mutter sessions. English/light and Chinese/dark both showed 2.4 kB and
+138 B on the two linked documents. The caret stayed at offset 2 during
+wheel scrolling. The new footer pointed to source line 51 with paragraphs
+19–35 visible. Reload, Back and the unsaved edit dialog passed in both
+languages. See [link checks](document-link-navigation.md) for reproduction.
+
+| Input | Open observed (ms) | Return to footer (ms) | Source destination |
+| --- | ---: | ---: | ---: |
+| 15,393,870-byte private report copy | 2,516 | 193 | 1,837 |
+| 32 MiB generated LF | 791 | 468 | 19,818 |
+| 32 MiB generated CRLF | 806 | 465 | 19,818 |
+
+These individual observations include accessibility polling. The Return
+measurement begins at activation of a focused outline row. It excludes
+browsing the outline and does not measure time to the final paint.
+The large-file suite checked table paging, hidden column search, Source
+navigation, explicit saves and undo. The GTK library passed 453 tests
+with four ignored. Compilation still reports 154 warnings, including
+deprecated libadwaita APIs. A test-only import caught during the first
+build was moved to the module that uses it.
+
+The same package passed bilingual comment checks, eight chat table checks,
+Git Review, backend file saves, draft retention, process recovery and
+event gap recovery. The standalone installation check verified reinstall,
+upgrade, rejection of corrupted files and preservation of unrelated tools.
+All 1,087 checksums passed. The local review page shows ten current and
+twelve historical screenshots. System WebKit loaded all 22 without
+horizontal overflow at 420 and 1,320 pixels. Chromium failed to initialize
+its sandbox and two other headless browser checks timed out. WebKit was
+used only to verify the static review page.
+
+The [separate SDK experiment](design/gnome/marknoria-sdk-review.md)
+exercises a disposable extraction. The review package still uses the
+Studio GTK reader over the shared Rust engine. Adoption requires a
+compatible upstream delivery. Physical hardware, live providers, remote
+platform checks and consolidated user acceptance remain outstanding.
+
+## R4.3 reader links — 2026-12-19
+
+The preceding review package used optimized
+GTK `18f3b5f59949cb1629b00aa7ef43845e47f5f31336dcce825cd6109d40b8c1b1`
+on the independent native branch at `9b8a1ba` plus local changes. It retains
+the same gateway and Mermaid worker as the previous release. The latest
+[selective main port](#main-sync-checkpoint-1--2026-12-18) covers local main
+through `7f8241e`. The source digests and prior executable identity are in
+`review/reader-links/build.json`. The [previous release](#r43-activity-text--2026-12-19)
+has its own desktop, display, IBus and provider results.
+
+The [linked-document checklist](document-link-navigation.md) covers
+the original reader controls. The Rust index worker resolves the Web
+reader's duplicate and Unicode heading fragments. On the native side,
+return, close and exit share a translated save dialog. The same-file path
+retains the current edit buffer, even for a missing anchor.
+
+### What failed and how it was verified
+
+- On the previous GTK release a wheel scroll left the caret near the title.
+  Reload displayed paragraphs 0–15 in place of 19–35. The first correction
+  captured the correct source line, but the first GTK allocation reported
+  896 px of content. It grew to 1878 px on the next frame. The reader now
+  rechecks the target for up to four more paints while layout changes.
+- The first optimized repair (`8ec05f4e`) passed the link checks but lost
+  Undo after saving at EOF and switching through Source. Mode switches
+  now use the insertion point for Source and Edit. Only visit capture
+  samples their viewport when the caret is offscreen. The original
+  installed large-file test passed without weakening the undo assertions.
+- The English light and Chinese dark runs used an isolated GNOME Shell
+  on Ubuntu 26.04.1 Wayland, a 1600 × 1000 virtual display and generated
+  documents. Both preserved visible paragraphs 19–35 on reload and Back.
+  The test measures glyph positions and records screenshots. It uses
+  Mutter wheel input, Ctrl+click and Ctrl+Enter, AT-SPI caret placement
+  and control activation. Cancel retained edits, Discard left disk content
+  unchanged and Save wrote the linked file before returning. A changed
+  previous revision reopened at its updated heading. No model turn ran.
+
+### Installed large Markdown
+
+| Input | Open observed (ms) | Return key to footer (ms) | Destination line | Initial Source bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 15,393,870-byte report copy | 2,202 | 191 | 1,837 | 47,686 |
+| 32 MiB generated LF | 798 | 477 | 19,818 | 130,690 |
+| 32 MiB generated CRLF | 742 | 465 | 19,818 | 130,775 |
+
+Single observations. The first timing includes initial session setup.
+The generated files opened in the running process. The full outline
+interaction took 7.49–7.78 s including keyboard focus, traversal and AT-SPI
+polling. The Return measurement includes a 60 ms key hold and ends when the
+footer changes. It does not measure final paint. Both generated files passed
+explicit save, undo, redo, exact source navigation, paging and hidden-column
+search. Peak sampled RSS was 393,992 KiB for GTK and 64,852 KiB for the
+gateway. No Web content process appeared. Only measurements from the
+report copy are included in the package.
+
+The Rust library suite passed 453 tests with four ignored. The optimized
+build emitted 157 warnings including deprecated libadwaita interfaces.
+The Wayland checks also covered eight chat table assertions, bilingual
+document comments, Git Review, backend file save, draft retention and
+recovery after process exit or a gap in events. Run each separately.
+
+```sh
+export STUDIO_NATIVE_QA_DIR="$QA"
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT"
+python3 scripts/smoke-gnome-chat-tables.py "$BUNDLE" --output "$QA"
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --recovery --event-gap
+python3 scripts/smoke-gnome-release-comments.py "$BUNDLE"
+python3 scripts/test-gnome-install.py "$BUNDLE"
+```
+
+[Physical GNOME testing](gnome-native-desktop-check.md), live account turns,
+the remote platform matrix and combined user review remain open. The native
+reader still uses the shared Rust engine with Studio GTK controls, subject to
+the [MarkNoria GTK compatibility review](design/gnome/marknoria-sdk-review.md).
+
+## R4.3 activity text — 2026-12-19
+
+This earlier review build used the dedicated
+native worktree at `9b8a1ba` with local changes, including the selective
+[main port through 7f8241e](#main-sync-checkpoint-1--2026-12-18).
+GTK SHA-256 is `a949ff7b25dc9925d030ad971138990dbd595b9261207530c96cf1b305d38425`.
+The gateway and Mermaid worker match the [previous binaries](#r43-native-formulas--2026-12-19).
+See `review/activity-text/build.json` for source digests and the preceding build.
+
+The old enlarged-type screenshot showed Markdown delimiters in the expanded
+reasoning summary and proportional text in short shell output. The Web
+reference in `ui/app.js` renders the provider summary as Markdown. The GTK
+client now uses the existing escaped Markdown formatter on the Rust worker
+for live snapshots, restored history and older pages. Both the source and
+formatted markup must fit the 8 KiB inline limit. Large, truncated and
+empty-rendering summaries retain a literal fallback. Command output, tool
+text and diffs use the Code profile for short labels and longer text views.
+Copy, search and the snapshot inspector retain the source.
+
+The Ubuntu 26.04.1 release passed both navigation profiles with 31 checks
+each. In the expanded multi-step turn, the heading and body displayed
+检查会话恢复 and the private Wayland clipboard contained `**检查会话恢复**`.
+The 20 navigation captures include the normal and enlarged text views.
+Five chat table captures accompany eight checks, including the split layout
+and the fixed position of content after a short final page. GNOME Shell
+activation, notifications and Orca passed again on this GTK executable.
+Installed checks covered saving, Git Review, process and event gap recovery.
+GTK unit tests passed 451 with four ignored. The optimized build emitted
+179 warnings. Reproduce with the navigation and table scripts in AGENTS.md,
+repeating navigation with `--large-type`. Use the combined Shell command below.
+
+The same optimized GTK executable also repeated the [desktop tests](#r43-desktop-integration--2026-12-19)
+for eight virtual monitor placements, IBus libpinyin and both real provider
+CLIs. See `review/activity-text/desktop/index.json`, the 16 paired captures and
+the per-provider reports. The installed CLIs used isolated local model
+fixtures. Each finished consecutive turns without manual Stop, kept the
+draft across a refresh, and restored history on restart without replay.
+The [large document measurements](#r43-native-formulas--2026-12-19) refer
+to the previous GTK executable. Physical GNOME, real account turns, the remote
+platform matrix and consolidated user review remain open. See the
+[MarkNoria GTK compatibility review](design/gnome/marknoria-sdk-review.md)
+for the limits of the standalone widget delivery.
+
+## R4.3 desktop integration — 2026-12-19
+
+The [desktop bundle](gnome-native-desktop-check.md) used the same three
+[optimized binaries](#r43-native-formulas--2026-12-19) on Ubuntu 26.04.1.
+See `review/desktop/index.json` for identity, fixtures and scope. After adding
+16 screen captures and seven reports, all 982 checksums passed. The isolated
+installer exercised fresh install, repeat install, upgrade keeping the old
+version, desktop entry validation and rejection of a damaged package.
+
+- A private GNOME Shell exercised launcher search, D-Bus file forwarding,
+  keyboard notification activation, focus return, duplicate suppression and
+  notification center activation after process exit. The draft survived.
+- Two virtual monitors covered eight placements at 100%, 125%, 150% and 200%.
+  The draft, exact source and conversation survived each document round trip.
+  The reported geometry is in logical pixels. Screenshot dimensions include
+  the virtual desktop.
+- Real IBus libpinyin produced a candidate popup. Enter and Ctrl+Enter during
+  composition sent no partial turn. A subsequent explicit send reached the
+  fixture once. This used Wayland input with no forced GTK input module.
+- Two initial Orca runs timed out. The generic speech module exited during
+  the first run. Switching to eSpeak NG with a private ALSA null device kept
+  it alive, but Orca buffered debug output while waiting for more input.
+  A disposable Orca customization now flushes lines. The combined launcher,
+  Orca and notification run checked the accessible names spoken after focus
+  changes, keyboard Settings activation and dismissal, and draft preservation.
+  It measures generated announcements. Speech clarity still needs a listener.
+- Real Codex CLI 0.174.0 and OpenCode 1.18.31 used local model fixtures in
+  isolated network namespaces. Each exercised four requests including setup,
+  streamed consecutive turns without manual Stop, refresh with a draft and
+  restart without replay. The result is scoped to these provider paths.
+- Standalone gateway readiness took 11 ms and 9 ms for fresh and legacy
+  profiles. Nine injected 500 ms sync delays raised it to 4,533 ms. These
+  single observations exclude GTK startup and painting.
+
+Run the checks sequentially. Set `BUNDLE` as in the next section and
+`PINYIN` to the extracted Ubuntu libpinyin engine root.
+
+```sh
+python3 scripts/test-support/test-private-wayland.py
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --orca --shell-interactions
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --displays
+python3 scripts/smoke-gnome-ime.py "$BUNDLE" --engine-root "$PINYIN"
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend codex
+python3 scripts/smoke-gnome-real-backend.py "$BUNDLE" --backend opencode
+python3 scripts/smoke-gnome-gateway-startup.py "$BUNDLE/codex-thread-studio-gateway" --slow-disk
+```
+
+[Physical desktop checks](gnome-native-desktop-check.md), real account turns,
+combined user review and a current remote platform matrix remain open.
+
+## R4.3 native formulas — 2026-12-19
+
+On Ubuntu 26.04.1, use the [Wayland launch instructions](gnome-native-desktop-check.md).
+This checkpoint uses the independent native worktree at `9b8a1ba` with local
+changes including the [selective main port](#main-sync-checkpoint-1--2026-12-18)
+through `7f8241e`. The bundle's `review/build.json` identifies the current
+release. See `review/formulas/build.json` for source digests, debug binary
+identity, tests and screenshot names. Earlier reports identify their own builds.
+
+| Optimized program | SHA-256 |
+| --- | --- |
+| GTK client | `4269c491ce2d434c600c951d83efd94ad8b5d2a56e7652ccd822ee55e31780a7` |
+| Gateway | `96c12be5e047b109048367e6f10da9f53bb72b4087851c4e8c9e1d3432fe59d1` |
+| Mermaid | `39e3c2ece5a8b80e79bf88c0d47650185e3b37bf3b40888c30094e0bc9cbe4fa` |
+
+### What to check in the reader
+
+1. Open a Markdown document with inline `\(x^2\)`, a display equation
+   delimited by `\[` and `\]`, dollar math and a table. Compare
+   `math-light.png` and `math-dark.png`. The inline glyphs follow the
+   text size and baseline. Their monochrome pixels take the GTK foreground
+   at paint time. Explicitly colored rasters keep their worker colors.
+2. Switch to Source and back. The parser adapts MarkNoria's TeX normalization
+   in Rust and preserves the original byte offsets. Inline code, protected
+   link and image spans, raw code tags and escaped delimiters stay literal.
+   Backslash pairs containing dollar signs are left alone. The Wayland fixture
+   uses the opening of main's `scripts/smoke-reader-math-links.mjs` through
+   the literal code sample. It checks both inline allocations for visible
+   glyphs and verifies the positions of the last table row and next paragraph,
+   exact source and chat draft. It covers a subset of the Web fixture.
+3. A preview context allows 32 eager rendering jobs. Identical formulas in
+   the same style share a job. Exceeding the limit leaves the explanation
+   in the reader and keeps Source available. Changing files clears the
+   notice. Deferred images and Mermaid diagrams use separate queues.
+
+### Verification and failure history
+
+The first captures showed 30 px inline objects beside 15 px text. After
+baseline correction, an interrupted screenshot run was repeated in a fresh
+session. The next dark capture still showed black equations. The old two
+image bounds had zero bright pixels. The final screenshot test uses the
+AT-SPI allocations and measures actual foreground pixels in each PNG.
+The pixel check measures glyph visibility. A formal contrast audit remains open.
+The first dense debug run lacked the adjacent Mermaid executable. The
+fixture now checks for that dependency and uses the idle OpenCode event
+stream. A later capture revealed the previous document's error toast on
+top of a new document. The regression now inspects mapped labels as well
+as the document notice.
+
+The private Ubuntu 26.04.1 GNOME Shell and Mutter sessions used synthetic
+provider replies and disposable profiles. The native Markdown library passed
+104 tests, GTK passed 449 with 4 ignored and the gateway passed 283 with
+2 ignored. The release compiler emitted 179 warnings. Formatting and locale
+checks passed.
+
+- Release checks covered 22 interface captures, eight chat table checks,
+  backend file save, Git Review, event gaps, process recovery and diagram
+  inspection. Both inline glyph regions passed in each theme. The last row
+  label ended at y=601 and the following paragraph started at y=627.
+- Both navigation profiles passed 29 checks each. The message markers
+  were within 0.5 px of the first text line. The failure icon differed
+  by up to 1 px from Worked and by 1.5 px from the mixed-language line.
+  Expanded diagnostic text retains the original Markdown punctuation.
+  The final bundle passed all 959 checksums, isolated installation,
+  upgrade and damaged-package rejection. Its current evidence directory
+  contains 38 screenshots and 21 reports.
+- Debug probes confirmed 64 identical formulas rendered once and reused
+  63 times, exact copy and a successful Source round trip. A separate
+  mixed view had 16 formulas and eight tables. Of 64 images and 64 diagrams
+  in separate documents, five images and one diagram had loaded at first
+  measurement. Scrolling reached the last object in each. A 15,393,870-byte
+  report copy had 779 index pages. Inside the running debug process, the
+  reader became ready after 334 ms with a 24 ms maximum heartbeat interval.
+  This measurement excludes startup and final screen painting.
+
+The installed release was tested separately. Only the first row includes
+application startup. The generated documents opened through file handoff.
+These are single observations, in milliseconds except the last column.
+
+| Input | Observed Preview | Full outline workflow | Enter to footer update | Initial Source bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Report copy | 2,450 | 7,519 | 199 | 47,686 |
+| Generated 32 MiB LF | 765 | 7,418 | 470 | 130,690 |
+| Generated 32 MiB CRLF | 903 | 7,543 | 465 | 130,775 |
+
+The outline workflow includes keyboard focus and accessibility polling.
+The Enter measurement includes a 60 ms key hold and ends before final
+paint verification. The destination lines were 1837 and 19818 respectively.
+The generated inputs passed explicit paged save, undo/redo, wide-table
+search and column-filter restoration. The original report hash stayed
+unchanged. Peak sampled RSS was 391,676 KiB for GTK and 68,464 KiB for the
+gateway. No Web content process appeared during the installed Markdown run.
+Private report text and its screenshots are excluded from the review bundle.
+
+Reproduce sequentially, after compilation, using disposable Wayland sessions.
+`DEBUG_NATIVE` must be a debug GTK executable with the packaged Mermaid
+worker and resources beside it. The reference is a local Markdown report
+between 4 and 128 MiB. Tests work on copies.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase formulas
+python3 scripts/smoke-gnome-flow-preview.py "$DEBUG_NATIVE" "$BUNDLE/codex-thread-studio-gateway" --reference "$REPORT"
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --large-type
+```
+
+Physical desktop checks, real account turns, combined user review and a
+fresh remote platform matrix remain open. Browser, HTML and EPUB content
+can still use WebKitGTK. See [the SDK review](design/gnome/marknoria-sdk-review.md)
+for the GTK binding and large-row limits, and [the previous checkpoint](#r43-turn-activity--2026-12-19)
+for SQL comment interchange with Web Desktop. No change to main is required
+to run this bundle.
+
+## R4.3 turn activity — 2026-12-19
+
+The previous [Wayland review package](gnome-native-desktop-check.md) ran from the
+independent native branch at `9b8a1ba` with local changes. It includes the
+[main sync through 7f8241e](#main-sync-checkpoint-1--2026-12-18). Main stays
+on Web Desktop. Use `review/build.json` for the current pair and
+`review/activity/` for the evidence from this run.
+
+| Component | SHA-256 |
+| --- | --- |
+| GTK client | `470b28814a224636672659de0ece0314128942d6fbf00d561c0b63c65cbd063a` |
+| Gateway | `7526c8d5cace7aede1ed8e7890cc1d85952f61015de68015c64807cc04782e54` |
+
+### Reviewing a turn
+
+1. Open a conversation that contains several consecutive tool calls.
+   The summary shows the current step and counts for exploration, commands,
+   tools, searches, changed files and failures. User commands, answers,
+   routed sources and attachments retain separate rows. The classifier
+   recognizes common shell commands heuristically. Compound commands can
+   be counted differently from the Web client.
+2. Activate the summary or its trailing arrow. The first run stayed at the
+   reply and scrolled the disclosure out of view. Manual expansion now uses
+   the same navigation controller as turn jumps to show the summary at the
+   top. Inspect or copy individual entries. A live update keeps unchanged
+   rows and the disclosure state. Raw reasoning details retain literal
+   formatting. Single activities keep their direct snapshot button.
+3. Search for a command output in the loaded conversation. A valid hit
+   opens its group and targets the matching item. A stale source range
+   leaves the group closed. Search and history still use original item
+   identities. A unit test verifies that 400 consecutive commands start
+   as one list row and that the last item is reachable.
+
+### Evidence and limits
+
+The optimized build ran on Ubuntu 26.04.1 in private GNOME Shell and
+Mutter Wayland sessions. All accounts, workspaces and provider responses
+were isolated fixtures. Debug runs used a separate GTK build with probes.
+The previous [table and startup results](#r43-table-search-and-message-alignment--2026-12-19)
+identify their own binaries, including the Linux Web Desktop regression
+run and the unchanged gateway tests.
+
+- The GTK library passed 449 tests with 4 ignored. Formatting, locale
+  generation and Clippy completed. The optimized build emits 179 warnings.
+- Both navigation profiles passed 29 checks each, including expansion,
+  collapse, draft retention, switching between providers, keyboard return
+  to turn 8 of 8 and restart. See `nav-activity.png` and
+  `large-type-activity.png`. In the maximized captures the question and
+  reply markers were within 0.5 px of the first text line. The failure
+  marker was 1 px from the center of the adjacent Worked label in both
+  profiles. The combined English and Chinese line differed by up to 1.5 px.
+- Release checks covered 20 workspace screenshots, eight table assertions,
+  backend file save, Git Review, process recovery, event gaps, both SQL
+  languages and native clipboard transfers. The bundle passed 900 manifest
+  checks, clean installation, upgrade and rejection of a damaged copy.
+- Debug Codex and OpenCode fixtures preserved immutable snapshots, per-item
+  inspection, exports and the draft. All nine long-output cases exported
+  exactly, including an assistant message built from a 15,393,870-byte
+  report plus test markers. The report and its captures stay outside the
+  package. Debug peak RSS across those cases reached 674,776 KiB in GTK
+  and 101,088 KiB in the gateway.
+- The SQL comment fixture now passes a real GTK selection through the
+  **native branch's** Web comment provider before GTK restarts. It checks
+  exact SQL, excerpt, worksheet, cell, header and delimiter, and exercises
+  legacy, changed, mismatched and rejected queries. Run
+  `python3 scripts/smoke-gnome-annotations.py DEBUG_GTK GATEWAY --headless --source table --table-kind sql`.
+  Node runs only in this test. Main at `7f8241e` omits SQL, header and
+  delimiter in `normalizeTableAnchor`. Avoid editing native SQL comments
+  in that version. This test does not establish main's ability to reopen
+  a queried cell.
+- The native math worker, inline-label and paged-math checks passed.
+  Physical displays, personal accounts, input devices, screen-reader
+  use and consolidated user acceptance remain open. The
+  [desktop checklist](gnome-native-desktop-check.md#physical-checks)
+  records how to test them. The GTK reader uses the packaged Rust engine
+  and Studio controls. The standalone MarkNoria GTK SDK remains excluded.
+
+## R4.3 table search and message alignment — 2026-12-19
+
+Use the [Wayland launch and installation guide](gnome-native-desktop-check.md).
+These optimized binaries come from the independent native worktree at
+`9b8a1ba` with local changes. The [main sync](#main-sync-checkpoint-1--2026-12-18)
+selectively ports functionality through `7f8241e`. The main worktree and
+its default Web Desktop build remain separate.
+
+| Component | SHA-256 |
+| --- | --- |
+| GTK client | `3f833d9a974a92f9f8ae835d0047e74cd52f12e6d4e0083c28edfb9e1bd7b702` |
+| Gateway | `7526c8d5cace7aede1ed8e7890cc1d85952f61015de68015c64807cc04782e54` |
+
+### Changes and reproduction
+
+- Search the exact Markdown source with a trailing space. The Rust table
+  worker resolves the original cell from its source range, even beyond the
+  result snippet. A match in a hidden column temporarily reveals that column
+  within the 512-column budget. The last 128 explicit table filters are held
+  in memory for the document revision. The next search starts from those
+  filters. Ordinary line links still navigate by section.
+- A search used to start a table page at the hit, so page 2 could display
+  rows 63–104 and skip earlier rows. Search now requests the numbered page
+  containing the hit. For 12 columns, row 63 belongs on page 2, rows 43–84.
+  Changing columns manually retains the current starting row. Only search
+  requests use the new gateway option.
+- One earlier run reached line 128 but failed to show the last column. GTK
+  now waits for layout and gives a pending search priority over restoration
+  of an offscreen table. Recycled cells lose the old highlight. A hit in a
+  separator or a transformed image can still have only a row destination.
+  Open a clipped cell for the full text.
+- Message markers use the first line’s Pango ink bounds. The earlier fixture
+  showed offsets of 4.5 and 6 pixels in normal text and 10 and 13.5 pixels
+  in large text. Non-text content uses a fallback position.
+- A prior keyboard return displayed turn 1 of 8 even though the draft came
+  back. A pending scroll to the latest turn now survives the refresh from
+  cached to server history. Explicit navigation and wheel input cancel it.
+  The fixture checks both the restored draft and the settled turn counter.
+
+### Validation on the release pair
+
+The final GUI suites ran sequentially in private GNOME Shell or Mutter
+Wayland sessions on Ubuntu 26.04.1. Earlier diagnostic runs sometimes
+overlapped builds or other fixtures. Their timing is excluded here.
+The private test accounts do not make live provider requests.
+
+- GTK passed 444 tests with 4 ignored. The gateway passed 283 with 2 ignored.
+  Formatting, locale generation and Clippy completed. The GTK release still
+  emits 179 warnings. The Linux default Tauri target passed an offline Cargo
+  check with 2 warnings. Web type checking and 753 tests passed. No Web GUI,
+  macOS, Windows or WSL run is claimed for this pair.
+- On a temporary profile the gateway responded to preferences in 11 ms
+  (clean) and 9 ms (legacy). The independent slow-disk check injected a
+  500 ms delay at each of 9 sync calls and observed 4,530 ms. This measures
+  only the initial authenticated response. Storage contention can still
+  exceed the startup timeout.
+- Both standard and high-contrast large-text runs passed 27 navigation
+  assertions, including returning by keyboard to turn 8 of 8 and releasing
+  the profile lock on exit and restart. In these two 1600×968 captures, the
+  prompt and answer marker centers were within 0.5 px of the first line.
+  The failure marker was within 1 px. The eight chat table checks passed.
+- The interface run recorded 20 captures and their control bounds.
+  The 34×34 pager button stayed at (1361, 429) on first, last, restored
+  and typed pages. The dark fixture exposed Decision in column 12 and
+  highlighted Ready for rollout on page 2 of 4. Both English and Chinese
+  opened the translated outline and exact search field and exercised SQL.
+  The jq and SQL checks retained the draft and original sources.
+- Each generated table hid column 2. Searching its contents revealed it,
+  then searching column 12 restored the 11-column filter. Six searches
+  checked horizontal bounds through all enclosing scroll panes, body row
+  120 and line 128. Next and Previous returned to the same numbered page.
+  Both generated files passed explicit save, undo/redo, Source and clipboard
+  checks. The original report was read from a copy and its hash rechecked.
+
+Single observations on the virtual desktop, in milliseconds
+
+| Input | Open to observed Preview | Outline workflow | Return to footer update | Source window bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Report copy, 15,393,870 bytes | 2,679 | 7,970 | 192 | 47,686 |
+| Generated 32 MiB LF | 708 | 7,814 | 492 | 130,690 |
+| Generated 32 MiB CRLF | 730 | 7,655 | 480 | 130,775 |
+
+Only the first open includes application startup. The other opens use
+desktop file handoff to the running instance. The outline workflow includes
+focus traversal, keyboard selection and accessibility polling. Return to
+footer update includes a 60 ms input hold and excludes confirmation of the
+final paint. The sampled process peaks across all three documents were
+390,788 KiB for GTK and 66,656 KiB for the gateway. No Web content process
+was observed. The browser and EPUB content surfaces still use WebKitGTK.
+
+The installed pair also passed viewer and language checks, backend file
+saving, Git Review, process and event-gap recovery, comments, session map
+and favorites. The final bundle passed all 851 manifest entries and a fresh
+isolated installation, upgrade and corruption-rejection check. See
+`review/build.json` under `latestRelease` and `review/table-search/` for
+24 screenshots and 24 JSON reports. Older evidence belongs to earlier builds.
+The original report and its screenshots are excluded.
+
+[Physical validation](gnome-native-desktop-check.md#physical-checks) and
+consolidated user review remain open. The release retains the packaged
+MarkNoria Rust engine and Studio GTK reader. The [M4 GTK consumer review](design/gnome/marknoria-sdk-review.md)
+records the binding conflict and large-row limit. The separate GTK SDK
+is not part of this release. The later [turn activity checkpoint](#r43-turn-activity--2026-12-19)
+groups consecutive tool calls.
+
+### Repeating the checks
+
+Run each fixture separately on Ubuntu 26.04 after the build has finished.
+Use an existing Markdown report between 4 and 128 MiB for `REPORT`.
+The test copies the report, checks its hash and edits only synthetic files.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --large-type
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase search
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT"
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql --language zh-CN
+python3 scripts/smoke-gnome-reader-query-ui.py "$BUNDLE" --sql --language en-US
+```
+
+## R4.3 managed startup and sidebar input — 2026-12-19
+
+This earlier checkpoint used GTK release `2e7516a6c2da` with gateway release
+`4b8575f2a08370f37e0de2c111e6456c08bacd0f0e0167ed14a7e5b42e1020ac`.
+See `review/startup/` for 21 screenshots and 31 reports from this pairing.
+Its 803-file manifest and isolated
+installation, upgrade and corruption checks passed. The ordinary launch uses the
+shared Studio profile. The tests used disposable profiles.
+
+The old managed child could time out before printing its endpoint. Two failed
+profiles show the lock file followed by SQLite writes 18–20 seconds later.
+A separate failed control capture shows the gateway timeout label. The
+managed child now initializes session state before the handshake, including
+the queue used by Router reservation. Favorites, session maps and EPUB state
+initialize on first access using the existing store locks. The count endpoint
+uses the same lock as other favorite operations. Standalone `--serve` and the
+Web desktop still initialize all stores at startup. Schema changes for each
+store, including Router receipt and unread migrations, commit in a transaction.
+The 15-second handshake limit, WAL durability settings and profile lock remain
+unchanged. First use can still incur storage latency.
+
+Single local samples on the external disk, timed from spawning a gateway to
+an authenticated native preferences response, including tracing overhead
+
+| Profile and condition | Earlier gateway | Current gateway | Sync calls before response |
+| --- | ---: | ---: | ---: |
+| Clean | 1,824 ms | 339 ms | 45 → 9 |
+| One existing turn option | 1,699 ms | 334 ms | 44 → 9 |
+| Same seed, 500 ms added to each sync | 23,779 ms | 4,833 ms | 44 → 9 |
+
+The injected delay applied only to the traced child processes. It reproduces
+a storage bottleneck without establishing the cause of every earlier timeout.
+With the same delay on a virtual GNOME desktop the previous GTK pair showed
+the timeout label. The current pair showed Connected at 8,906 ms and loaded
+the session list. This observation includes GTK startup and AT-SPI polling.
+The delay test used a wrapper around the packaged child. Ordinary tests
+launched the unmodified sibling binary. Sustained host contention, hung
+storage, a physical display and live provider accounts remain unqualified.
+
+To repeat from the native worktree, run the first command on Ubuntu 26.04.
+Add `--slow-disk` for an optional Linux strace check of the gateway handshake.
+Only the normal startup check runs in the native CI workflow.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-gateway-startup.py "$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --large-type
+```
+
+The startup fixture covers an empty profile, legacy turn options, eight
+concurrent first requests per profile, denied anonymous access, independent
+map and EPUB creation, saved state across restart and standalone Web server
+initialization. The two navigation runs used a pointer click on a grouped row,
+refocused the selected row in Attention and pressed Up to return to the first
+session. Both verified the provider request and restored draft. The remaining
+switches use the accessibility selection API. Both runs passed 26 assertions
+and checked lock release twice. The six-cycle restart probe also passed.
+
+The gateway test suite passed 283 tests with two ignored, including new
+rollback checks for interrupted schema upgrades. Eight Router and supervision
+suites passed, including concurrent writes during a 5,001-job search, restart
+without replay and preservation of ownership. The final pair passed the
+large-document, viewer, language, file, Git, recovery, comments, favorites,
+map, table, SQL, jq, input method and display checks. Both real provider CLIs
+used private model fixtures. The branch passed a Linux Tauri build check
+with two warnings, frontend type checking and 753 tests. macOS and Windows
+were not rerun. See [physical checks](gnome-native-desktop-check.md#physical-checks)
+for outstanding manual validation.
+
+## R4.3 release pair and exact search — 2026-12-19
+
+This earlier checkpoint used the following Cargo release builds from the
+independent native worktree. The 19 screenshots and 29 reports under
+`review/optimized/` belong to this earlier pairing.
+
+| Component | SHA-256 |
+| --- | --- |
+| GTK client | `2e7516a6c2da240297594b0c3b678ad5d8af69689168778d649c8a0b6c6764fa` |
+| Gateway | `e7e5508103c40a4fc8e574a9ed3f9e642fc9c5d1b1d4c121bd21047e18deab03` |
+
+- The right workspace keeps the mode selector separate from the action
+  buttons so Undo and Redo cannot displace it. Narrow headers use the
+  existing mode menu. HTML and structured file checks covered explicit save.
+- A literal Markdown search result uses the SDK page and original table
+  row, with bounds checks. Activating a match closes the outline, restores
+  default columns and scrolls the matching row into view after allocation.
+  That version could reset visibility choices and require horizontal
+  scrolling. The [newer search flow](#r43-table-search-and-message-alignment--2026-12-19)
+  supersedes this behavior. Regular line links retain section navigation. The
+  LF and CRLF tests hid the second column, searched for text ending in a
+  space, checked the visible match on body row 120 and verified line 128
+  in Source. Changing the query drops stale results.
+- A fast restart could encounter the previous gateway's profile lock.
+  After GTK exits, wait for the protocol task and gateway cleanup before
+  stopping the runtime. The wait has a ten-second deadline. Each of six
+  consecutive exits allowed an immediate nonblocking lock acquisition.
+  Normal and enlarged text runs each passed 26 navigation assertions and
+  verified the lock after both initial exit and restart.
+
+The Ubuntu 26.04.1 validation used isolated profiles and Wayland sessions.
+Real GNOME Shell ran on virtual monitors. All eight mixed-scale samples
+retained the draft and exact source. IBus and libpinyin used a real
+candidate popup with injected input. Codex CLI 0.174.0 and OpenCode 1.18.31
+used private model fixtures. Both accepted consecutive turns without Stop
+and restored history without replay. No live account was exercised.
+
+The release reader opened a private copy of a 15,393,870-byte report and
+two generated 32 MiB tables. The largest initial Source window was 130,775
+bytes. Peak RSS samples across this run were 390,044 KiB for GTK and 67,200
+KiB for the gateway. No Web content process was observed during Markdown
+reading. The reference report took 3.36 s to reach the initial Preview
+check in one run. Outline observations of 6.7 to 7.1 s include opening the
+panel, traversing the accessibility tree, keyboard navigation, activation,
+waiting for the line and closing the panel. These are whole automation
+durations. They cannot isolate pointer click latency.
+
+The GTK test run passed 443 tests with four ignored. The optimized GTK
+build emitted 179 warnings. Separate debug runs exercised inline and paged
+math, pane drags, source selection, search and editing. The inline test
+now respects the 35% chat minimum. The table followed 857, 419, 699 and 419
+pixel pane allocations without changing the selection or column widths.
+The package passed the 751-file manifest check and a separate installer
+test after adding review evidence.
+
+Regression scope for the independent branch on Linux
+
+- Gateway tests passed 281 cases with two ignored. The vendored reader
+  passed all 41 tests.
+- A temporary copy matched all 1,418 current tracked and unignored source
+  files present at verification time. With the existing GTK3 and WebKitGTK
+  4.1 SDK, the default Tauri target passed
+  `cargo check --locked --offline -p codex-thread-studio --bin codex-thread-studio`
+  with two warnings. The branch lockfile installed with `npm ci --ignore-scripts`.
+  Both `npm run typecheck` and `npm test` passed, including the generated
+  asset check and 753 tests. This run did not exercise the Web Desktop GUI
+  or build macOS and Windows targets. Earlier remote CI covers older commits.
+
+Representative reruns from the native worktree use a disposable profile
+created by each script. Set `REPORT` to a local Markdown report over 4 MiB.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/test-gnome-install.py "$BUNDLE"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --large-type
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase search
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT"
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --language --viewers
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --backends --git --all-diagrams --recovery --event-gap
+```
+
+Several cold runs during concurrent compilation and testing timed out at
+initial connection or first Preview. Reruns passed with the same deadlines.
+The gateway startup limit remains 15 seconds. Heavy disk contention is an
+open risk. See [physical checks](gnome-native-desktop-check.md#physical-checks)
+for login-session input, focus, actual mixed-DPI displays and live desktop
+integration. Full workflow parity and consolidated user review remain open.
+
+## R4.3 outline activation — 2026-12-19
+
+The preceding outline build used
+GTK release `ef895e9ee6ce097e17f513920c21a93477f35312780f67a3459dbfb84ad89612`
+with the same development gateway as the comments build. The bundle contains
+19 new screenshots and the matching reports in `review/outline/`.
+
+The previous build moved the caret from the annotated paragraph when the
+pointer entered the newly expanded outline. The list now navigates on GTK
+activation. Opening the outline and hovering over Tasks preserved character
+offset 40. Two explicit clicks on the same heading, with a caret move between
+them, both reached Tasks. Reproduce with the interface fixture below.
+The comments, real table jump, bilingual SQL and debug regression checks
+below also passed on this revision. Live language switching and restart
+preserved the comment text, localized location and unsent composer draft.
+Keep physical desktop verification and consolidated user review open.
+
+## R4.3 document comments and return navigation — 2026-12-19
+
+The preceding build used
+GTK release `b735b98f2fc70e62045501d5061f9284fef87bfdc3ef20623271b0de1691e84b`
+with development gateway
+`d98347b5ed71691070f8b42cb10722591d54b08bcbbd5f5f763abb277bb6644d`.
+See `review/comments/` for 19 images, release and debug reports and hashes.
+
+- In continuous Markdown Preview or Source, select text and choose Comment.
+  Save, open its source, then click the highlighted text or press Enter with
+  the caret inside. The Comments editor selects the saved note. Repeating
+  a selection in the same mode reuses its entry. The location shows the
+  relative path and line range. Hover for the full path and base revision.
+  Closing a reopened panel returns to its parent viewer.
+- The existing session store retains the anchor and note. The optional native
+  range uses absolute UTF-8 bytes in Source and block-relative GTK characters
+  in Preview. A worker verifies the quote against the current window. A changed
+  revision invokes the existing relocation checks. An ambiguous legacy quote,
+  a projection without literal text, an embedded object or a selection spanning
+  windows can lack an inline mark. Use the Comments list for these cases.
+  An overlapping click picks the shortest mark. Source and Preview have
+  distinct coordinates.
+- Reproduced an offscreen mark despite a correct caret after a diagram and
+  table were allocated. The screenshot test now also checks glyph bounds.
+  The bilingual test edits one of two identical Unicode selections, verifies
+  its sibling and quote identity and retains the unsent composer draft.
+- GTK unit tests passed 441 cases with four ignored. The private Ubuntu
+  26.04.1 Wayland release tests covered pointer and keyboard reopening,
+  English and Simplified Chinese, Markdown table SQL, filtering, sorting,
+  paging, clipboard, column selection and wrapping. A private copy of
+  the 15,393,870-byte report passed table navigation 339 → 340 → 339
+  and return to the linking document. The package excludes the report
+  and private screenshots. Debug checks separately covered save conflicts,
+  chat comments, SQL result anchors and nested workspace navigation.
+- Reproduce with `scripts/smoke-gnome-release-comments.py BUNDLE`,
+  `scripts/smoke-gnome-interface.py BUNDLE --phase marks` and
+  `scripts/smoke-gnome-reader-query-ui.py BUNDLE --sql --language zh-CN`
+  using Python 3. The fixtures use isolated providers and virtual monitors.
+  Physical IME, mixed-scale monitors and live account use remain open.
+
+## R4.3 Markdown links, diagrams and source navigation — 2026-12-19
+
+The [shared workspace launch command](#r43-shared-workspace--2026-12-19)
+previously started GTK release
+`7390c6d8fc98f788dd2125caaa56037283306b08a28315879058c2a9fc7c5f20`.
+The updated development gateway is
+`d98347b5ed71691070f8b42cb10722591d54b08bcbbd5f5f763abb277bb6644d`.
+The workspace and Edit regression runs used the previous development gateway.
+Each older section retains the hashes used for those runs. Review evidence for
+this update is in `review/references/` inside the same bundle.
+
+- Fenced SVG uses the existing native diagram controls and a bounded local
+  rasterizer. Inline previews, zoom at 125%, fit and Source were exercised.
+  A diagram is limited to 128 KiB of input, 16,384 opening angle brackets
+  and 8 Mi pixels. External images are not fetched.
+- Use the link menu with a secondary click, Menu or Shift+F10. Copying
+  preserves the Markdown destination, including escapes, query and anchor.
+  Links follow the system accent. High contrast keeps underlines and the
+  normal text color. This run visually reviewed light and dark themes.
+- For documents up to 200 lines and 128 KiB, Source now requests the complete
+  window from line 1 and restores the requested line. A failed full-window
+  request can retry once at the target. Larger sources retain bounded windows.
+  The previous implementation could hide the start of a short document.
+
+The Markdown model passed 101 tests. GTK passed 436 with four ignored.
+The gateway passed 281 tests with two ignored. The release interface run on
+a private GNOME Wayland desktop captured 17 images.
+It checked two distinct link destinations using clipboard contents, the
+unchanged preview caret, exact Source contents and the line 5 caret. Shell
+capture could not reliably capture the menu during the popup grab. The test
+checks the accessible menu and invokes the copy action. The pointer approaches
+from the lower right to avoid the shell corner. The 51-row test measured a
+34×34 button at (1361, 429) on the first and last pages, after returning and
+after a typed jump. Entering page 9 of 2 restored page 1. A separate run at
+20px UI and 24px content checked 26 navigation assertions and recorded nine
+screenshots under `large-type/`. The offline math worker passed light/dark, inline and display, resource and malformed-input
+checks. Full document formula layout still needs comparison.
+
+The development client
+`8de8689f5ef9776870f28139c0cceba004e2544eca5f3efd20616f136041f562`
+passed continuous workspace navigation and Edit search. On the 4,207,444-byte
+fixture, one search took 231 ms with a maximum 10 ms heartbeat gap. The
+workspace run measured an 85 ms maximum gap while opening documents. These
+observations describe individual runs on virtual displays.
+
+### Oversized Markdown rows on the GTK gateway
+
+The private copy of `tests.review.md` was 15,393,870 bytes with six rows
+over 128 KiB at lines 1810–1815. Both the previous Studio gateway and the M4
+SDK rejected the whole file. Only the Studio native index worker now allows
+a table fragment up to the existing four-window source limit of 512 KiB.
+Header, ordinary block, web HTML, event and total cache limits still apply.
+Internal SQL ingestion and search can read the larger cache records.
+Source-based table paging will request a single row where needed. A wider
+row or excessive event count still fails explicitly.
+
+The table pager groups both arrows with the editable page number and total.
+Enter commits a valid jump using the current page capacity. Invalid input or
+leaving the field restores the last confirmed page. Single-page tables omit
+the pager. Line links still prefer the nearest section heading. In the test
+document the link for line 1812 therefore opens the section at line 1468.
+The original test mistakenly paged the preceding table and expected a close
+action in a linked child. The corrected test scopes controls to the 348-row
+table, checks page 339 (V339), advances to 340 and returns to 339. Back
+returns to the linking document before closing the pane.
+
+The new gateway indexed 779 fragments in 965 ms. Open through API readiness
+took 1,119 ms on one run. The largest fragment was 221,825 bytes including
+its newline. It matched the original byte range through both table and
+fragment requests. The private Wayland run opened Preview and Contents,
+checked the Source prefix, returned to Preview, closed the document and
+retained a typed draft. It did not exercise every row in the visual table.
+The bundle omits the user's document and its screenshots. All 41 vendored
+reader unit tests passed, including the long-row test, ordinary block limit,
+HTML limit and search mapping.
+
+See the [GTK SDK review](design/gnome/marknoria-sdk-review.md) for the
+separate consumer check. The test package retains Studio's native reader.
+
+## R4.3 shared workspace — 2026-12-19
+
+The user authorized continuous development and a consolidated review. The
+previous rejection remains recorded above. This independent build is based on
+native `9b8a1ba` with local changes, selectively following Web Desktop through
+`7f8241e`. Main is unchanged. Launch directly on Ubuntu 26.04 GNOME Wayland.
+
+```sh
+cd /media/rui/studio-native-quality-build/r43-workspace
+sha256sum --quiet --strict --check SHA256SUMS
+GDK_BACKEND=wayland ./codex-thread-studio-gnome
+```
+
+At this checkpoint the GTK4/libadwaita client used Cargo's release profile.
+The gateway reused
+the checkpoint 2 dev build with debug symbols disabled. The optional browser,
+HTML and EPUB surfaces still use WebKitGTK. The app shell, conversation and
+Markdown controls are native. The normal launcher shares Studio's profile.
+Testing used private profiles, local provider fixtures and owned Wayland
+compositors. The tests did not send real prompts or install into the login
+profile.
+
+| Component | SHA-256 |
+| --- | --- |
+| GTK release | `73ffe5c100573210b3d97fb8015734a4ee7dc1a196c62f9bfd012cf37ff51cbd` |
+| Gateway | `d911547085fbf9d2ecb10ad5a130731f63810220fd0b25bfbcdb50eac1725abf` |
+| GTK dev for instrumented checks | `8de60260b68499a3a8fb25ce450fc310b163ed0a9dcc1c10e4f91f5736376e05` |
+
+### Workspace behavior
+
+- The conversation and composer stay visible. The session list collapses for
+  split reading on smaller windows. Tools share a single right pane. Its
+  initial target is 44% of the available area. The requested width survives
+  switches, subject to a 65% limit and the controls' measured minimums.
+- The header uses a shared title line and path. Mode and tool groups collapse
+  as complete groups. Spare width returns to the identity. The host supplies
+  the panel close or back action and one set of window controls. The document
+  outline uses the body height, leaving the header and footer accessible.
+- Documents reached through Markdown links retain at most four visits. Each
+  saves root, path, revision, mode and line. Reopening checks the revision
+  before restoring position. A new host open, close or session change clears
+  this history. Document Compare remains excluded. Git history/diff remains.
+- Favorites and Comments reuse the right pane, existing storage, source
+  anchors and confirmation flows. In a narrow pane, Favorites navigates
+  between a full list and one detail page. Comments provides an empty-state
+  guide and keeps additional instructions accessible after removal.
+- PDF, image and spreadsheet controls share the first row. Table settings
+  holds the worksheet or delimiter selector. Data and SQL share the mode
+  control. Chart, copy and wrap stay grouped. File browsing shows the root
+  path beneath its name.
+
+### Reproduction and limits
+
+The GTK library passed 432 unit tests with four ignored. The build reports
+existing warning categories including deprecated dialogs. The first release
+link was interrupted. Retrying with `-j 2` produced the binary above.
+The private test packages used the existing gateway and bundled diagram
+engines. The Mermaid worker and 421 manifest files were checked.
+
+The instrumented workspace fixture used `--continuous`, a 70-row table,
+Markdown links, a patch, CSV, image, PDF and EPUB. It checked a 150px pointer
+drag, tool switching, parent return, stale and cancelled transfers, and an
+unsent Unicode draft. On the 1600px virtual display the initial divider was
+at 895px with a 1px separator. The fixture waits for sidebar expansion before
+hiding it. Earlier runs had sampled the previous allocation. The reader API
+fixture read a bounded six-page prefix of 17,646 bytes from a 33,554,459-byte
+table. This measures gateway work only.
+
+The prior floating-dialog locators for Comments and Favorites no longer fit
+the shared workspace. The tests now scope actions to visible panel ancestors.
+A GTK focus-out warning during favorite saves led to keeping focused text
+fields read-only during writes. Capture tests exercise the continuous text
+view as well as individual labels. At 200% scale the diagram's Source button
+can coexist with a collapsed reading-mode menu. The monitor fixture explicitly
+chooses the mode control and checks the resulting source bytes.
+
+The packaged client passed all six private Wayland suites. Desktop activation
+covered four dual-monitor configurations at 100%, 125%, 150% and 200%.
+All eight samples retained the draft and split view and returned the exact
+source. Interface review captured 14 images. The document paging button held
+the same 34×34 allocation at (1361, 429) on the first and last pages and on
+return. Navigation passed 26 assertions and chat tables passed eight checks.
+Comments and Favorites passed in English and Simplified Chinese.
+
+The package includes screenshots and reports under `review/release/`.
+Instrumented workspace navigation, document loading, edit/find, annotations,
+chat comments, PDF, image and spreadsheet results are under `review/dev/`.
+Those checks used a development client. `review/build.json` records binary
+hashes, profiles and hashes of modified native sources and test scripts.
+
+Physical keyboard and pointer, IME composition, physical mixed-DPI monitors,
+live account operations and full parity of all viewer and provider workflows
+still require validation. The separate MarkNoria native widget delivery,
+full formula layout comparison and shared table search fixtures remain
+independent follow-ups. The comments update above covers literal Markdown
+marks and installed SQL controls. The update above
+covers fenced SVG, link copying and short Source navigation.
+
+## R4.3 checkpoint 2 — 2026-12-19
+
+The user approved checkpoint 1 and authorized the R4.3 sidebar and central
+conversation. The user subsequently requested continuous implementation and
+a combined review. The independent native branch still
+uses GTK4/libadwaita and the existing Rust gateway. Main remains Web Desktop.
+
+- Codex and OpenCode supply independent catalog pages to the same project
+  list. The process-local Attention workset, pins, history and drafts use the
+  backend and thread identity. A catalog read does not resume the listed
+  sessions. Custom provider commands remain on demand. Use Session views
+  to connect one in the background, or select one in New session.
+- The header shares measured first-line heights with the sidebar. Its eight
+  tools reuse the Web Studio icon paths. The transcript keeps virtualized
+  blocks, aligned question and response text, per-item activity disclosures,
+  and copy, favorite and turn-specific fork actions on standard replies.
+  This checkpoint predates [multi-item summaries](#r43-turn-activity--2026-12-19). Router sources and truncated outputs retain
+  their specialized controls.
+- The review build lives in `/media/rui/studio-native-quality-build/r43`.
+  Run `GDK_BACKEND=wayland ./codex-thread-studio-gnome` from that directory.
+  GTK and gateway use dev profiles. Check `review/SHA256SUMS` from the
+  package root. The previous test build remains available separately.
+
+### Validation on Ubuntu 26.04.1
+
+Private GNOME Wayland sessions used test accounts and local providers.
+The GTK library passed 430 tests with four ignored. Release cargo check,
+the localization check and diff whitespace checks passed. Compiler warnings
+remain. See the package's `review/` folder for screenshots and reports.
+
+- Navigation passed 26 checks in each of the default and high-contrast
+  20px UI / 24px content profiles. Both exercised matching thread IDs across
+  providers, independent drafts, a rejected fixture fork with the expected
+  turn ID, new-session cancellation, sidebar restoration, disclosure and restart.
+- The interface fixture covered focus, theme changes, keyboard selection
+  and split reading. All eight table checks passed. At enlarged type the
+  marker beside a heading can still sit high relative to the first line.
+- Both providers passed activity inspection. Connection diagnostics verified
+  the configured command canary never ran. An independent configuration test
+  exercised explicit background connection and selection after restart.
+  Recovery and the 55-record Router archive regression also passed.
+- Of 20,000 history items the fixture initially loaded 120, with the first
+  body mapped after 730 ms and a maximum initial heartbeat gap of 486 ms.
+  Cold-start responsiveness still needs work.
+
+Physical input, IME, fractional scaling, real credentials, live provider
+fork semantics and a cold Create on a custom provider require manual validation.
+The next checkpoint covers the shared right workspace and document navigation.
+
+## Main sync checkpoint 1 — 2026-12-18
+
+Baseline: native `9b8a1ba`, local main `7f8241e` including upstream
+`015a585`. This is a selective port. The native gateway still supplies the
+GTK reader. Replacing it with a Web-only SDK would break native consumers.
+
+| Workflow | Scope of this checkpoint |
+| --- | --- |
+| Cold resume | Reuse the gateway transport fixes from `f23fd81` and native bounded hydration. Correct the initial scroll after virtual rows acquire their measured heights. |
+| Session settings | Show the observed App Server Fast/priority tier by backend and thread, including live changes. Only user overrides are persisted. Drop the obsolete release action. |
+| Blocked deletion | Show the error and copyable IDs. Look up dependent sessions without resuming or deleting any of them. Treat incomplete results as partial. |
+| Router archive | Report unavailable history on the affected record. Coalesce identical in-flight reads and retry from that record without dispatching or changing saved delivery status. |
+| Presentation | Apply the shared interaction guidelines, simplify the new-session control and selected title, and share table typography and keyboard behavior across chat and the reader. |
+
+The local Wayland review build lives in
+`/media/rui/studio-native-quality-build/dec18-smoke`. Its `review/` directory
+holds the PNGs, fixture reports and `SHA256SUMS`. GTK uses the dev profile
+and the gateway uses dev with debug symbols disabled. The fixtures ran on
+private Wayland displays with test providers. No physical desktop or live
+account was used.
+
+- GTK library and gateway tests passed (427 and 281, with 4 and 2 ignored).
+- Navigation passed 18 checks each at default and high-contrast 20px UI /
+  24px content settings. The 552px split-table fixture caught a 380px label
+  in a 276px column. Its corrected allocation is 255px. The eight table checks
+  include horizontal bounds and stable paging. The interface fixture verified
+  keyboard selection, caret, theme changes and the Git Review entry.
+- Router tested 55 saved records, a missing preview and a manual retry.
+  The document fixture checked a bounded prefix on a 32 MiB table and the
+  read-only guard. The 20,000-item history initially loaded 120 items.
+  The first mapped body took 645ms and the initial maximum heartbeat gap
+  was 485ms. This remains a responsiveness concern in the dev build.
+
+**Checkpoint 1 approved.** The unified catalog and central conversation are
+covered by checkpoint 2. The workspace checkpoint covers four Markdown visits.
+The later workspace checks cover inline comment editing, navigation and
+search in wide tables, and the SQL controls. The [turn activity checkpoint](#r43-turn-activity--2026-12-19)
+records the SQL comment compatibility boundary.
+Windows/WSL and macOS-specific changes are outside this Linux checkpoint.
+The Web reader maintenance plan does not certify the native GTK SDK.
+
 ## Navigation milestone review — 2026-11-06
 
-The user requires development to stop at each substantial milestone for review.
+This historical review used per-milestone stops. The user replaced that
+process with continuous development on 2026-12-19.
 The current review slice adds visible All/Active/Attention counts, a labelled
 New session action, real GTK project/pinned sections, and secondary pinned/archive
 views. Attention remains the flat process-local loaded workset. The counts and
@@ -83,7 +3832,7 @@ not resolve the ordinary-input qualification limits above.
 This is a review checkpoint, not an accepted native release. Cross-backend
 aggregation and the transcript/Turn hierarchy redesign are not implemented by
 this milestone. Native stays on its independent branch; main is unchanged.
-Development of the next milestone awaits the user's review and continuation.
+The later R4.3 checkpoint above supersedes the navigation-only inventory.
 
 ## Navigation correction in progress — 2026-11-06
 
@@ -226,7 +3975,7 @@ host observations, not a new whole-application or speed guarantee.
 
 The optimized supervision regression also passes in `release-supervision-0m0uutor`:
 More actions → Turn supervision, exact continuation, queue hold/release, draft
-preservation and Stop cleanup retain all assertions. Session release passes in
+preservation and Stop cleanup retain all assertions. The retired session release workflow was tested in
 both English (`session-release-y05fot_b`) and Chinese (`session-release-qbi269_c`),
 including acknowledgment scope/expiry, late-event guards and retained sources,
 drafts and queues without inference or interrupt. Its blocked-control assertion
@@ -269,41 +4018,9 @@ The previous optimized package also passed `release-map-n972bmwa`: actual main
 menu keyboard navigation, settings-dialog focus/dismissal, Map changes/undo and
 pane close with zero model turns. Its source identity remains `88e10dd`.
 
-## Compare layout follow-up — 2026-11-06
-
-The six-panel visual audit at `b89b992` reproduced a real Compare defect:
-with the sidebar and chat restored at 1600px, the right reader had only 18px
-visible. The fixed 700px inner divider and shrinkable children made the whole
-window-width threshold unsafe. Preview and Source were both affected.
-
-Compare now owns the content area while active, retaining the sidebar at wide
-sizes. Reader/close restores the existing conversation layout. The inner
-GtkPaned chooses its initial split from the readers' requisitions and constrains
-both children to their measured minima; user adjustments remain GTK-owned.
-This change reuses the existing two UI components and backend services.
-
-The controller rejected an earlier allocation-based attempt: its rectangle
-checks passed at 1280px, but actual screenshots showed two 339px readers and
-three-row headers. The final focused check additionally requires readable
-viewports and single-row headers in its fixed-size fixture. It passes ten
-layout checks in `panels-b89b992-ycig28xt`, covering Preview/Source at 1280/1600,
-resize/reopen, and returning to ordinary Reader/chat at both widths. An actual
-AT-SPI Value adjustment moves the inner divider 32px; its proportion survives
-resize/reopen within a 4px rounding tolerance. No GTK layout warning, model turn
-or session creation occurs. The controller independently inspected the actual
-normal/wide, Source/Preview and restored Reader captures. Physical pointer/IME
-checks retain their separate scope.
-
-The exact optimized frontend SHA-256 is
-`f79a3e0d773be36b2bb9e2f72d576025aa931c616276540ab625f7677688cd46`.
-The single review bundle contains the captures, geometry records and executed
-fixture under `interface-review/compare/`. Earlier failed visual and harness
-runs remain under `/tmp/studio-native-quality`; they are not counted as passes.
-Formatting and the locked offline release build pass. The preceding `b89b992`
-commit also passed [three-platform CI](https://github.com/messon007/codex-thread-studio/actions/runs/42073691883)
-and the complete [Native GNOME workflow](https://github.com/messon007/codex-thread-studio/actions/runs/42073691972),
-including independent Ubuntu 26.04 runtime installation. Those remote results
-identify the preceding commit, not this later Compare fix or overall user acceptance.
+The standalone Markdown Compare experiment from November 6 has been
+retired per the [Studio reader scope](../AGENTS.md). Git Review still owns
+repository history and diffs.
 
 ## Implemented application areas
 
@@ -311,12 +4028,12 @@ identify the preceding commit, not this later Compare fix or overall user accept
 | --- | --- |
 | Shell and conversations | GTK4/libadwaita navigation, virtualized transcripts, composer, search, history, lifecycle/reconnect recovery, background status and notifications. Private Wayland fixtures and installed workflow/recovery checks cover these paths. |
 | Providers and session tools | Codex-compatible instances and OpenCode, models/effort/Fast, permissions/agent input, commands/skills/MCP/subagents, attachments, queues, Router, Session Map and latest-turn Resources with filters, source occurrences and shared favorites. Fake providers verify request identities and mutation/cleanup behavior without touching real sessions. |
-| Markdown | Default continuous native text Preview, Rust indexing, bounded Preview/Source/Edit, outline/search, tables with column controls, paging and read-only SQL queries, explicit/page-change saves, conflicts and undo/redo; independent read-only comparison. Real report copies and generated 32 MiB tables exercise source/context preservation. |
+| Markdown | Default continuous native text Preview, Rust indexing, bounded Preview/Source/Edit, outline/search, tables with column controls, paging and read-only SQL queries, explicit/page-change saves, conflicts and undo/redo. Real report copies and generated 32 MiB tables exercise source/context preservation. |
 | Rich content | Native images and bounded animation, Mermaid/PlantUML/D2 and math, original-image Save, PDF, tabular SQL/charts. EPUB XHTML, passive local HTML and website content use isolated, lazily created GTK4 WebKit surfaces with native application controls. Rendering limits remain documented. |
 | Structured files | Rust token formatting for JSON variants, XML and assignment files; YAML indentation is preserved. Native paged Preview/Source/Edit, display search, original-source comment mapping, explicit/page-change save and native syntax admission. JSON jq filters, slurp and paged read-only output reuse the shared Rust query service. |
 | Workspace | Native Files, watches/shared roots, VTE terminal, Git status/staging/history and line-numbered diffs, exclusive panels and parent-view navigation. Private repositories/files/PTYs and installed controls have acceptance coverage. |
 | Saved user data | Existing Favorites, comments, pins, session options, queues and settings retain their shared stores. Native capture/source verification, conflict guards, explicit save, exports and restart behavior have focused fixtures. |
-| Settings | Native appearance, language, environment/secrets/network/cache, connections/backend configuration, Router, shared folders, session visibility, notifications, browser and translation settings. Exact editable/model values remain literal. |
+| Settings | Localized comment templates, native appearance, language, environment/secrets/network/cache, connections/backend configuration, Router, shared folders, session visibility, notifications, browser and translation settings. Exact editable/model values remain literal. |
 | Desktop and distribution | Wayland launcher and real installed cold D-Bus activation/Open, file-open/save portal lifecycles, packaged sibling gateway, verified Mermaid worker and optional diagram/PDF runtimes with notices. Existing Tauri and server entry points remain available. |
 
 These rows summarize implemented areas, not a claim that every interaction or
@@ -325,8 +4042,52 @@ in the validation record.
 
 ## Current review and remaining validation
 
-The branch now integrates main `c73fdf4`; existing optimized packages retain
-their recorded source identities. Session release, Markdown-table SQL,
+The following inventory was recorded at the integration of `c73fdf4`.
+For the current local changes and their test scope see the
+[Independent build](#r43-independent-build--2026-12-20),
+[Workspace focus](#r43-workspace-focus--2026-12-20),
+[Draft caret](#r43-draft-caret--2026-12-20),
+[Typing during streaming](#r43-typing-during-streaming--2026-12-20),
+[Chat return](#r43-chat-return--2026-12-20),
+[Initial input](#r43-initial-input--2026-12-20),
+[Raster and EPUB](#r43-raster-and-epub--2026-12-20),
+[Image visit](#r43-image-visit--2026-12-20),
+[HTML visit](#r43-html-visit--2026-12-20),
+[Source header](#r43-source-header--2026-12-20),
+[Source visit](#r43-source-visit--2026-12-20),
+[EPUB visit](#r43-epub-visit--2026-12-20),
+[PDF visit](#r43-pdf-visit--2026-12-20),
+[Git visit](#r43-git-visit--2026-12-20),
+[tabular visit](#r43-tabular-visit--2026-12-20),
+[favorites scope](#r43-favorites-scope--2026-12-20),
+[reader navigation](#r43-reader-navigation--2026-12-20),
+[file tree](#r43-file-tree--2026-12-20),
+[session workspace](#r43-session-workspace--2026-12-20),
+[composer keyboard](#r43-composer-keyboard--2026-12-20),
+[composer feedback](#r43-composer-feedback--2026-12-20),
+[cross-page search](#r43-cross-page-search--2026-12-20),
+[turn ordering](#r43-turn-ordering--2026-12-20),
+[compact reading modes](#r43-compact-reading-modes--2026-12-20),
+[reader column selection](#r43-reader-column-selection--2026-12-20),
+[chat and Router labels](#r43-chat-and-router-labels--2026-12-20),
+[Router reply navigation](#r43-router-reply-navigation--2026-12-20),
+[chart controls and export](#r43-chart-controls-and-export--2026-12-20),
+[inline table charts](#r43-inline-table-charts--2026-12-20),
+[long cell search](#r43-long-cell-search--2026-12-20),
+[settings and templates](#r43-settings-and-comment-templates--2026-12-20),
+[Files and Terminal](#r43-files-and-terminal--2026-12-20),
+[Git Review](#r43-git-review--2026-12-20),
+[Session Map](#r43-session-map--2026-12-20),
+[session pagination](#r43-session-pagination--2026-12-20),
+[multiline table cells](#r43-multiline-table-cells--2026-12-20),
+[workspace status](#r43-workspace-status--2026-12-20),
+[archived sessions](#r43-archived-sessions--2026-12-20),
+[workspace and downloads](#r43-browser-downloads--2026-12-20),
+[reader position](#r43-reader-position--2026-12-20),
+[reader navigation](#r43-reader-links--2026-12-19),
+[R4.3 workspace checks](#r43-table-search-and-message-alignment--2026-12-19)
+and [startup checks](#r43-managed-startup-and-sidebar-input--2026-12-19).
+Session release was subsequently retired. Markdown-table SQL,
 JSON jq and all application areas above have native controls over the existing
 shared Rust services. The [requirement review](gnome-native-acceptance.md) maps
 all 16 functional requirements and every product acceptance passage, including
@@ -694,52 +4455,6 @@ and the qualified package are unchanged; external-provider configuration, newer
 OpenCode versions and physical input behavior are outside this passing scope.
 Three ordinary native turns do not prove that every upstream lifecycle bug is fixed.
 
-## Release a Codex session to the CLI
-
-The native Main menu has **Release session to CLI** for a ready, idle Codex
-conversation. Active turns, local commands, sending/queued delivery, supervision
-and Router controllers prevent release. The action is disabled for OpenCode.
-Studio pauses the source queue and sends `thread/unsubscribe`; it never sends
-`turn/interrupt`. Conversation content and the in-memory draft remain readable.
-
-The source stays blocked for writing after release, including when selected
-again or when its backend reconnects. Errors, unexpected acknowledgments and
-connection loss leave release unconfirmed rather than implicitly resuming it.
-The normal 35-second RPC timeout also leaves the guard in place. Replies belong
-to their original backend, socket generation and release ticket; a late reply
-cannot revive a released source or affect another selected conversation.
-
-Use **Refresh sessions** explicitly to reconnect the selected released source
-with `thread/resume`. Queued follow-ups remain paused until separately resumed.
-Release status, its action and the queue explanation have native language
-bindings. The guard is local to this running Studio instance; starting a new
-instance follows the normal session-loading workflow.
-
-Run the installed acceptance without touching real profiles or the user's
-desktop:
-
-```sh
-python3 scripts/smoke-gnome-session-release.py /path/to/native-bundle
-python3 scripts/smoke-gnome-session-release.py /path/to/native-bundle --language zh-CN
-```
-
-The script uses an owned headless Wayland compositor, ordinary AT-SPI controls
-and deterministic provider processes. It checks delayed replies across session
-switches, release errors and unknown statuses, actual acknowledgment expiry,
-late notifications, explicit reload, durable queues and exact draft/source
-retention. It asserts that no model turn or interrupt was sent. Application test
-hooks and a gateway override are disabled; the bundle installs to a private
-prefix containing spaces and Unicode.
-
-The final debug package passes the installed workflow in English
-(`session-release-0cm39mdb`) and Chinese (`session-release-ag_hmerd`), including
-the real timeout and late reply. All 397 native tests pass (four opt-in ignored),
-and Rust 1.92 checks all release targets. The local candidate is
-`target/gnome-native-candidate-20261104-session-release`; its
-`SESSION-RELEASE-EVALUATION.json` lives beside the package in the external QA
-directory. These are native checkpoint checks; the final optimized distribution
-and complete migration acceptance remain outstanding.
-
 ## Native JSON queries
 
 The existing structured-file viewer exposes **Query JSON with jq** for JSON,
@@ -1021,7 +4736,7 @@ current JavaScript dependencies were installed under `/media`; the previous
 dependency tree is preserved.
 
 The optimized integrated checkpoint above now refreshes acceptance for this
-integration, including native query and session-release controls. Older
+integration, including native query and the since-retired session-release controls. Older
 status/inspector packages predate this merge. Remote publishing still requires
 suitable workflow permission; no remote branch or CI is claimed.
 
@@ -2075,9 +5790,9 @@ python3 scripts/smoke-gnome-desktop-activation.py /path/to/native-bundle --gnome
 ```
 
 This reuses the installed desktop workflow, private Shell/input ownership and
-bounded AT-SPI client. The new `private_orca` helper uses the installed Orca and
-standard Speech Dispatcher generic module. Only `/usr/bin/true` synthesizes the
-test output; the required audio initialization uses the ALSA null device.
+bounded AT-SPI client. This historical run used Orca and the Speech Dispatcher
+generic module with `/usr/bin/true`. The [current harness](#r43-desktop-integration--2026-12-19)
+uses eSpeak NG and the ALSA null device.
 The helper checks that the silent module actually initialized before starting
 Orca. Both processes run in private PID/network/mount namespaces with no audio
 devices, private home/config/cache/runtime and a private session/a11y bus. No

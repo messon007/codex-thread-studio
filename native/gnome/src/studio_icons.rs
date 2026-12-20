@@ -70,6 +70,9 @@ fn draw_glyph(
         .can_target(false)
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
+    // Moving to a HiDPI monitor can keep the same logical allocation.
+    // Invalidate GTK's cached drawing node so it requests the new mask.
+    area.connect_scale_factor_notify(|area| area.queue_draw());
     area.set_draw_func(move |area, cr, width, height| {
         let scale = area.scale_factor().clamp(1, 4);
         MASKS.with_borrow_mut(|masks| {

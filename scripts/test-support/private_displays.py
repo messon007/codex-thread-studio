@@ -93,6 +93,24 @@ def native_surface_state(path):
         scale=int(scales[-1])/120 if scales else None)
 
 
+def icon_edges(path, frame, button):
+    """Count sharp horizontal transitions in a 2x Studio glyph, independent of theme."""
+    from PIL import Image
+    with Image.open(path) as image:
+        # GNOME captures the full maximized window at output resolution.
+        assert image.width == 2 * frame['width'], (image.width, frame)
+        x = 2 * (button['x'] - frame['x']) + button['width']
+        y = 2 * (button['y'] - frame['y']) + button['height']
+        tile = image.crop((x-24, y-24, x+24, y+24)).convert('L')
+    low, high = tile.getextrema()
+    assert high - low > 40, ('Missing toolbar ink', button, low, high)
+    # Bilinear enlargement of a 1x mask softens a step across multiple
+    # pixels. Require some single-pixel changes above 70% of local contrast.
+    buf = tile.tobytes()
+    return sum(abs(v - buf[i-1]) >= .7 * (high-low)
+               for i,v in enumerate(buf) if i % tile.width)
+
+
 def exercise_native_displays(displays,root,client,composer,draft,keys,open_document):
     import json
     trace=root/'private-desktop.log'
@@ -155,6 +173,14 @@ def exercise_native_displays(displays,root,client,composer,draft,keys,open_docum
             client.reading_mode('Preview')
             client.wait('scaling Preview ready',lambda:client.find(lambda n:n.get_name()=='Inspect math diagram' and n.get_role_name()=='button' and client.showing(n)))
             reading_image=screenshot()
+            if actual['scale'] == 2:
+                edges = {}
+                for name in ('Find in conversation (Ctrl+F)', 'Files', 'Git Review'):
+                    rect = bounds(control(name))
+                    controls[name] = rect
+                    edges[name] = icon_edges(root/reading_image['path'], box, rect)
+                reading_image['iconEdges'] = edges
+                assert min(edges.values()) >= 8, ('Blurred Studio icons after monitor change', edges)
             client.click('Main menu')
             client.wait('named Settings action at scale',lambda:client.find(lambda n:n.get_name()=='Settings…' and n.get_role_name()=='menu item' and client.showing(n)))
             keys([0xff1b])

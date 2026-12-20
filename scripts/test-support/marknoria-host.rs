@@ -1,5 +1,6 @@
 //! Private compatibility fixture. Grant only a private read-only fixture.
-use codex_thread_studio_gnome::{content_widgets::rich, sdk_snapshot::Snapshot};
+mod pane;
+use codex_thread_studio_gnome::{content_widgets::rich, sdk_host, sdk_snapshot::Snapshot};
 use marknoria_gtk::{
     Lifecycle, ReaderOptions, ReaderWidget, adw,
     adw::prelude::AdwWindowExt,
@@ -8,6 +9,110 @@ use marknoria_gtk::{
     reader::{FileGrant, View},
 };
 use std::{path::PathBuf, rc::Rc, time::Duration};
+
+fn spin_until(context: &glib::MainContext, name: &str, test: impl Fn() -> bool) {
+    let limit = std::time::Instant::now() + Duration::from_secs(10);
+    while !test() {
+        assert!(
+            std::time::Instant::now() < limit,
+            "Timed out waiting for {name}"
+        );
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut children = vec![root.clone()];
+    let mut i = 0;
+    while i < children.len() {
+        let mut child = children[i].first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            children.push(widget);
+        }
+        i += 1;
+    }
+    children
+}
+
+// Inspect allocations only in this test. Never drive SDK behavior via
+// private widgets. Studio's compact mode menu is part of the host.
+fn check_layout(pane: &gtk::Paned, frame: &pane::Pane, width: i32) -> (usize, usize) {
+    let right = pane.end_child().unwrap();
+    assert!((right.width() - width).abs() <= 8);
+    let top = frame.header.title.compute_bounds(&right).unwrap();
+    let in_bounds = |w: &gtk::Widget| {
+        let b = w.compute_bounds(&right).unwrap();
+        b.width() > 0. && b.x() >= -1. && b.x() + b.width() <= right.width() as f32 + 1.
+    };
+    for button in [
+        &frame.header.find,
+        &frame.header.contents,
+        &frame.header.close,
+    ] {
+        assert!(button.is_mapped() && in_bounds(button.upcast_ref()));
+        let b = button.compute_bounds(&right).unwrap();
+        assert!((b.y() + b.height() / 2. - top.y() - top.height() / 2.).abs() <= 1.);
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut clipped = 0;
+    for w in descendants(&right) {
+        if w.is_mapped()
+            && matches!(
+                w.widget_name().as_str(),
+                "mn-table-previous"
+                    | "mn-table-next"
+                    | "mn-table-columns"
+                    | "mn-table-sql"
+                    | "mn-table-full-width"
+                    | "mn-table-chart"
+                    | "mn-table-copy"
+                    | "mn-table-wrap"
+            )
+        {
+            names.insert(w.widget_name());
+            if !in_bounds(&w) {
+                eprintln!("Clipped at {width}: {}", w.widget_name());
+                clipped += 1;
+            }
+        }
+    }
+    let actions = names.len();
+    eprintln!("Frame width={width} actions={actions} clipped={clipped}");
+    (actions, clipped)
+}
+
+fn check_menu(frame: &pane::Pane, reader: &ReaderWidget, context: &glib::MainContext) {
+    let row = frame.widget.first_child().unwrap();
+    let menu = descendants(&row)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::MenuButton>().ok())
+        .find(|w| w.is_mapped())
+        .expect("expected compact reading mode menu");
+    assert!(!frame.header.modes[0].is_mapped());
+    for index in [1, 0] {
+        menu.popup();
+        let popover = menu.popover().unwrap();
+        spin_until(context, "compact choices", || popover.is_mapped());
+        let choices: Vec<_> = descendants(popover.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+            .filter(|w| w.is_mapped())
+            .collect();
+        assert_eq!(choices.len(), 2);
+        assert!(choices[1 - index].is_active() && choices[index].is_sensitive());
+        choices[index].emit_clicked();
+        spin_until(context, "SDK mode commit", || {
+            let state = reader.state();
+            !state.busy
+                && state.view == [View::Preview, View::Source][index]
+                && !popover.is_mapped()
+                && frame.header.modes[index].is_active()
+                && frame.header.modes[index].is_sensitive()
+        });
+    }
+}
 
 fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
     pane.set_position(pane.width() - width);
@@ -28,7 +133,6 @@ fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
         .render_texture(&node, None)
         .save_to_png(format!("review-{width}.png"))
         .unwrap();
-    assert!((pane.end_child().unwrap().width() - width).abs() <= 8);
 }
 
 // The source is a disposable fixture. Even that file may only reach the
@@ -313,7 +417,17 @@ fn main() {
     let mut expected = vec![];
     let mut options = ReaderOptions::new(worker);
     options.cache_root = Some(root.join("indexes"));
+    let chinese = std::env::var_os("STUDIO_SDK_ZH").is_some();
+    if chinese {
+        sdk_host::set_language("zh-CN", "en-US").unwrap();
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    }
+    let _appearance = sdk_host::Appearance::install();
     let reader = ReaderWidget::new(options);
+    if chinese {
+        pane::translate_table(&reader);
+    }
+    let (frame, _frame_subscription) = pane::Pane::mount(&reader, "review.md", "project");
     let revealed = Rc::new(std::cell::RefCell::new(None));
     let signal = revealed.clone();
     let _subscription = reader.subscribe(move |event| {
@@ -331,7 +445,9 @@ fn main() {
     let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
     let message = rich("Review the <b>GTK</b> migration", Rc::new(|_| {}));
     pane.set_start_child(Some(&message));
-    pane.set_end_child(Some(reader.widget()));
+    window.add_css_class("studio-shell");
+    pane.add_css_class("background");
+    pane.set_end_child(Some(&frame.widget));
     pane.set_position(500);
     window.set_content(Some(&pane));
     let present = std::time::Instant::now();
@@ -392,12 +508,71 @@ fn main() {
         assert_eq!(descriptor.source_bytes, grant.bytes);
     }
     let ready_ms = started.elapsed().as_millis();
+    assert!(frame.header.modes[0].is_active());
+    assert!(!frame.header.modes[2].is_visible());
+    assert!(frame.header.save.parent().is_none());
+    assert!(frame.header.title.label() == "review.md");
+    assert!(
+        frame
+            .footer
+            .status
+            .label()
+            .contains(if chinese { "行" } else { "Line" })
+    );
+    assert_eq!(
+        frame.header.modes[1].label().unwrap(),
+        if chinese { "源码" } else { "Source" }
+    );
+    if std::env::var_os("STUDIO_SDK_SEARCH").is_some() {
+        assert!(frame.header.find.is_sensitive());
+        frame.header.find.emit_clicked();
+        assert!(frame.search.bar.is_visible());
+        frame.search.entry.set_text("Stage ");
+        spin_until(&context, "search suffix", || {
+            let search = reader.state().search;
+            search.query == "Stage " && search.total == 1 && search.current == Some(0)
+        });
+        frame.search.entry.set_text("e");
+        spin_until(&context, "next match", || {
+            reader.state().search.query == "e"
+                && frame.search.next.is_sensitive()
+                && reader.state().search.current == Some(0)
+        });
+        frame.search.next.emit_clicked();
+        spin_until(&context, "second match", || {
+            reader.state().search.current == Some(1) && frame.search.previous.is_sensitive()
+        });
+        frame.search.previous.emit_clicked();
+        spin_until(&context, "first match", || {
+            reader.state().search.current == Some(0) && frame.search.next.is_sensitive()
+        });
+        frame.search.close.emit_clicked();
+        assert!(!frame.search.bar.is_visible() && reader.state().search.query.is_empty());
+        std::fs::write(root.join("search-verified"), "").unwrap();
+    }
+    assert!(frame.header.contents.is_sensitive());
+    frame.header.contents.emit_clicked();
+    assert!(frame.chrome.outline_visible());
+    frame.header.contents.emit_clicked();
+    assert!(!frame.chrome.outline_visible());
     reader.load_outline(0).unwrap();
     wait(Lifecycle::Ready, Some(View::Preview));
     let headings = reader.state().outline_total;
     assert!(headings > 0);
-    reader.set_view(View::Source).unwrap();
+    assert!(frame.header.modes[1].is_sensitive());
+    frame.header.modes[1].emit_clicked();
     wait(Lifecycle::Ready, Some(View::Source));
+    if frame.footer.next.is_sensitive() {
+        let start = reader.state().source_window.unwrap().start_byte;
+        frame.footer.next.emit_clicked();
+        wait(Lifecycle::Ready, Some(View::Source));
+        assert!(reader.state().source_window.unwrap().start_byte > start);
+        assert!(frame.footer.previous.is_sensitive());
+        frame.footer.previous.emit_clicked();
+        wait(Lifecycle::Ready, Some(View::Source));
+        assert_eq!(reader.state().source_window.unwrap().start_byte, start);
+        eprintln!("Source pager round trip verified");
+    }
     reader.go_to_source_line(target).unwrap();
     wait(Lifecycle::Ready, Some(View::Source));
     assert_eq!(reader.state().source_line, target);
@@ -474,7 +649,9 @@ fn main() {
     }
     revealed.take();
     let preview_start = std::time::Instant::now();
-    reader.set_view(View::Preview).unwrap();
+    assert!(frame.header.modes[1].is_active());
+    assert!(frame.header.modes[0].is_sensitive());
+    frame.header.modes[0].emit_clicked();
     wait(Lifecycle::Ready, Some(View::Preview));
     if let Some((table, row, columns, _, _)) = expected.iter().find(|item| item.3 == target) {
         while revealed.borrow().is_none() {
@@ -527,9 +704,25 @@ fn main() {
         );
     }
     if std::env::var_os("STUDIO_SDK_CAPTURE").is_some() {
+        let mut layouts = String::new();
         for width in [700, 500, 420, 920] {
             capture(&pane, width, &context);
+            let (actions, clipped) = check_layout(&pane, &frame, width);
+            layouts.push_str(&format!("{width} {actions} {clipped}\n"));
+            if width == 420 && std::env::var_os("STUDIO_SDK_SEARCH").is_some() {
+                // Shorter translations can still fit inline at 420px.
+                if frame.header.modes[0].is_mapped() {
+                    pane.set_position(pane.width() - 330);
+                    spin_until(&context, "compact mode allocation", || {
+                        !frame.header.modes[0].is_mapped()
+                    });
+                }
+                check_menu(&frame, &reader, &context);
+                assert_eq!(reader.state().view, View::Preview);
+                std::fs::write(root.join("menu-verified"), "").unwrap();
+            }
         }
+        std::fs::write(root.join("layout"), layouts).unwrap();
     }
     if std::env::var_os("STUDIO_SDK_CELL_DIALOG").is_some() {
         // Measure GTK responsiveness separately from AT-SPI round trips.
@@ -558,8 +751,10 @@ fn main() {
         drop(candidate);
         std::fs::write(root.join("index-verified"), "").unwrap();
     }
-    reader.close().unwrap();
+    assert!(frame.header.close.is_sensitive());
+    frame.header.close.emit_clicked();
     wait(Lifecycle::Closed, None);
+    assert!(!frame.header.close.is_sensitive());
     reader.dispose();
     window.close();
     if let Some(snapshot) = grant {

@@ -255,6 +255,15 @@ mod protocol;
 mod queue_ui;
 #[cfg(target_os = "linux")]
 mod reader;
+#[cfg(target_os = "linux")]
+mod reader_frame;
+#[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+pub mod sdk_host {
+    pub use crate::appearance_ui::Runtime as Appearance;
+    pub use crate::language::{set as set_language, tr};
+    pub use crate::reader_frame::*;
+    pub use crate::workspace_header::bind_find;
+}
 mod router;
 mod router_config;
 #[cfg(target_os = "linux")]

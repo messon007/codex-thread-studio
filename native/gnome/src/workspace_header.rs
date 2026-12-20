@@ -394,7 +394,7 @@ pub fn embedded(row: &gtk::Box) -> gtk::WindowHandle {
     }
     if buttons
         .iter()
-        .any(|w| w.has_css_class("studio-pane-actions"))
+        .any(|w| w.has_css_class("studio-pane-actions") || w.has_css_class("studio-pane-modes"))
     {
         row.set_layout_manager(Some(glib::Object::new::<HeaderLayout>()));
     }

@@ -1032,58 +1032,19 @@ impl Reader {
         toast: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let header = crate::workspace_header::row();
-        let title = crate::workspace_header::label();
-        title.set_max_width_chars(15);
-        let path_label = crate::workspace_header::path_label();
-        let open = icon("document-open-symbolic", "Open Markdown");
-        header.append(&open);
-        header.append(&crate::workspace_header::labels(&title, &path_label));
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        let modes = [
-            gtk::ToggleButton::with_label("Preview"),
-            gtk::ToggleButton::with_label("Source"),
-            gtk::ToggleButton::with_label("Edit"),
-        ];
-        for (button, key) in modes
-            .iter()
-            .zip(["Preview", "markdown-mode\u{4}Source", "Edit"])
-        {
-            crate::i18n_ui::bind(button, "label", key);
-        }
-        let mode_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        mode_group.add_css_class("linked");
-        modes[1].set_group(Some(&modes[0]));
-        modes[2].set_group(Some(&modes[0]));
-        modes[0].set_active(true);
-        for mode in &modes {
-            mode.set_valign(gtk::Align::Center);
-            mode_group.append(mode);
-        }
-        mode_group.set_homogeneous(true);
-
-        let query_button = icon("system-search-symbolic", "Query JSON with jq");
-        query_button.set_visible(false);
-        actions.append(&query_button);
-        let comment = icon("insert-text-symbolic", "Comment on selected text");
-        comment.set_widget_name("studio-reader-comment");
-        comment.set_focus_on_click(false);
-        actions.append(&comment);
-        let contents = icon("view-list-symbolic", "Table of contents");
-        let find = icon("system-search-symbolic", "Search document");
-        let reload = icon("view-refresh-symbolic", "Reload saved document");
-        let save = icon("document-save-symbolic", "Save current page (Ctrl+S)");
-        let close = icon("window-close-symbolic", "Close document");
-        for button in [&reload, &save] {
-            actions.append(button);
-        }
-        header.append(&contents);
-        header.append(&find);
-        header.append(&crate::workspace_header::mode_selector(&mode_group));
-        header.append(&crate::workspace_header::actions(&actions));
-        header.append(&close);
-        widget.append(&crate::workspace_header::finish(&header));
-        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let crate::reader_frame::Header {
+            title,
+            path_label,
+            modes,
+            open,
+            query_button,
+            comment,
+            contents,
+            find,
+            reload,
+            save,
+            close,
+        } = crate::reader_frame::Header::append(&widget, crate::reader_frame::Access::Workspace);
         let notice = gtk::Label::builder()
             .label("Unsaved edits are kept in memory. Save to refresh Preview and Source.")
             .wrap(true)
@@ -1221,31 +1182,15 @@ impl Reader {
         drawer.add_css_class("studio-outline");
         body.add_overlay(&outline);
         widget.append(&body);
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        footer.set_margin_top(6);
-        footer.set_margin_bottom(6);
-        footer.set_margin_start(12);
-        footer.set_margin_end(12);
-        let status = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        status.add_css_class("caption");
+        let crate::reader_frame::Footer {
+            status,
+            previous,
+            next,
+        } = crate::reader_frame::Footer::append(&widget);
         status
             .bind_property("label", &message, "label")
             .sync_create()
             .build();
-        let previous = icon("go-previous-symbolic", "Previous page");
-        let next = icon("go-next-symbolic", "Next page");
-        let status_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        status_slot.set_hexpand(true);
-        status_slot.append(&status);
-        footer.append(&status_slot);
-        footer.append(&previous);
-        footer.append(&next);
-        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        widget.append(&footer);
         let reader = Rc::new(Self {
             marks: marks::Marks::default(),
             query_button: query_button.clone(),
@@ -3847,23 +3792,12 @@ impl Reader {
             index.source_lines
         };
         self.footer_line.set(Some(line));
-        // Match Files at kB and above. The byte symbol also stays
-        // correct when Studio's language differs from the OS locale.
-        let size = if index.source_bytes < 1000 {
-            format!("{} B", index.source_bytes)
-        } else {
-            glib::format_size(index.source_bytes as u64).to_string()
-        };
-        crate::i18n_ui::bind_summary(
+        crate::reader_frame::bind_position(
             &self.status,
-            "label",
-            "{lines} lines · {size} · Line {line}",
-            &[
-                ("lines", &lines.to_string()),
-                ("size", &size),
-                ("line", &line.to_string()),
-            ],
-            if state.dirty { &["Unsaved"] } else { &[] },
+            lines,
+            index.source_bytes,
+            line,
+            state.dirty,
         );
     }
 

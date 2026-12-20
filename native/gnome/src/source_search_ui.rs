@@ -61,57 +61,18 @@ impl Find {
         crate::i18n_ui::bind(&toggle, "tooltip-text", "Find in source");
         crate::i18n_ui::accessible_label(&toggle, "Find in source");
         toolbar.append(&toggle);
-        let bar = crate::adaptive::toolbar(6);
-        bar.set_visible(false);
-        bar.set_margin_start(12);
-        bar.set_margin_end(12);
-        bar.set_margin_top(6);
-        bar.set_margin_bottom(6);
-        let entry = gtk::SearchEntry::builder()
-            .hexpand(true)
-            .width_chars(10)
-            .build();
-        // Width stays adaptive; the query byte budget is enforced before dispatch.
-        entry.set_max_width_chars(28);
-        if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
-            text.set_max_length(crate::source_search::MAX_QUERY as i32);
-        }
-        crate::i18n_ui::bind(&entry, "placeholder-text", "Find in source");
-        crate::i18n_ui::accessible_label(&entry, "Find in source");
-        let case = gtk::ToggleButton::with_label("Aa");
-        crate::i18n_ui::bind(&case, "tooltip-text", "Match case");
-        crate::i18n_ui::accessible_label(&case, "Match case");
-        let previous = button("go-up-symbolic", "Previous match");
-        let next = button("go-down-symbolic", "Next match");
-        let close = button("window-close-symbolic", "Close search");
-        for (widget, label) in [
-            (&previous, "Previous match"),
-            (&next, "Next match"),
-            (&close, "Close search"),
-        ] {
-            crate::i18n_ui::bind(widget, "tooltip-text", label);
-            crate::i18n_ui::accessible_label(widget, label);
-        }
-        previous.set_sensitive(false);
-        next.set_sensitive(false);
-        let count = gtk::Label::new(None);
-        count.set_wrap(true);
-        count.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        count.set_max_width_chars(24);
-        count.add_css_class("caption");
-        // Keep the query and its case modifier together. In a narrow pane
-        // the navigation group can move below them without clipping counts.
-        let input = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        input.append(&entry);
-        input.append(&case);
-        input.set_hexpand(true);
-        let results = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        results.append(&previous);
-        results.append(&next);
-        results.append(&count);
-        results.append(&close);
-        bar.append(&input);
-        bar.append(&results);
+        let crate::reader_frame::FindBar {
+            bar,
+            entry,
+            case,
+            previous,
+            next,
+            close,
+            count,
+        } = crate::reader_frame::FindBar::new(
+            "Find in source",
+            crate::source_search::MAX_QUERY as i32,
+        );
         let settings = sourceview::SearchSettings::new();
         settings.set_regex_enabled(false);
         let buffer = view

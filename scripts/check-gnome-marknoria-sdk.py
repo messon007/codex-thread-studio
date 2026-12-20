@@ -77,6 +77,7 @@ tokio = {{ version = "1", features = ["rt-multi-thread"] }}
 marknoria-gtk = {{ package = "studio-gtk-compatible", path = "../bindings" }}
 """)
     shutil.copyfile(SCRIPTS / "test-support/marknoria-host.rs", host / "src/main.rs")
+    shutil.copyfile(SCRIPTS / "test-support/marknoria-pane.rs", host / "src/pane.rs")
 
 
 def main():
@@ -93,10 +94,14 @@ def main():
     parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
     parser.add_argument("--verify-table-line", type=int, action="append", default=[], metavar="LINE",
                         help="Compare a plain pipe row, including <br>, with both SDK projections (repeatable)")
+    parser.add_argument("--zh-dark", action="store_true",
+                        help="Check the Chinese dark host and SDK table labels")
     parser.add_argument("--snapshots", type=Path, help="New private output directory for four reader widths")
     parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
     parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
     args = parser.parse_args()
+    if args.zh_dark and args.cell_dialog:
+        parser.error("--cell-dialog uses English accessibility names")
     if args.interrupt_index and not args.gateway:
         parser.error("--interrupt-index requires --gateway")
     if args.interrupt and not args.gateway:
@@ -177,6 +182,13 @@ def main():
                        CODEX_THREAD_STUDIO_OPENCODE_BIN="/nonexistent/sdk-opencode", TMPDIR=str(snapshots))
             env.pop("CODEX_THREAD_STUDIO_BACKENDS_CONFIG", None)
         driver = [sys.executable, str(Path(long_cell.__file__).resolve())] if args.cell_dialog else []
+        env.pop("STUDIO_SDK_ZH", None)
+        if args.zh_dark:
+            env["STUDIO_SDK_ZH"] = "1"
+        env.pop("STUDIO_SDK_SEARCH", None)
+        exercise_search = not args.long_table and not args.document
+        if exercise_search:
+            env["STUDIO_SDK_SEARCH"] = "1"
         if args.snapshots:
             env["STUDIO_SDK_CAPTURE"] = "1"
         with isolated_environment(env, headless=True) as private:
@@ -205,15 +217,31 @@ def main():
         with fixture.open("rb") as source:
             if hashlib.file_digest(source, "sha256").digest() != original:
                 raise RuntimeError("Fixture changed")
+        layouts = []
+        if exercise_search and not (home / "search-verified").is_file():
+            raise RuntimeError("Missing Studio search check")
         if args.snapshots:
+            if exercise_search and not (home / "menu-verified").is_file():
+                raise RuntimeError("Missing compact mode switch check")
+            for line in (home / "layout").read_text().splitlines():
+                width, actions, clipped = map(int, line.split())
+                layouts.append(dict(width=width, actions=actions, clipped=clipped))
+            if [row["width"] for row in layouts] != [700, 500, 420, 920]:
+                raise RuntimeError("Missing layout observations")
             args.snapshots.mkdir(mode=0o700)
             for width in (700, 500, 420, 920):
                 name = f"review-{width}.png"
                 shutil.copyfile(home / name, args.snapshots / name)
-        print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
+        valid = all(not row["clipped"] for row in layouts)
+        if exercise_search or args.long_table:
+            valid = valid and all(row["actions"] >= 8 for row in layouts)
+        print(json.dumps({"ok": valid, "revision": REVISION, "readOnly": True,
+                          "zhDark": args.zh_dark, "search": exercise_search, "modeMenu": bool(exercise_search and args.snapshots), "layouts": layouts,
                           "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
                           "gatewayCacheBlocked": bool(args.gateway), "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt,
                           "interruptIndex": args.interrupt_index, "sourceLine": args.line, "bytes": fixture.stat().st_size}))
+        if not valid:
+            raise SystemExit("Table controls are missing or outside the reader. See the saved captures.")
 
 
 if __name__ == "__main__":

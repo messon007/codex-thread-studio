@@ -67,52 +67,20 @@ def run(bundle, root):
             owned.call('NotifyKeyboardKeysym', owned.GLib.Variant('(ub)', (value, False)))
         iterate()
 
-    def focus(node):
-        for _ in range(80):
-            current = desktop.find(lambda n: n.get_state_set().contains(desktop.api.StateType.FOCUSED))
-            parent = node.get_parent()
-            if current and (desktop.within(current, node) or (parent and parent.get_role_name() == 'list item' and desktop.within(current, parent))):
-                return
-            keys([0xff09])
-        raise RuntimeError(('Native control not keyboard reachable', node.get_name(), node.get_role_name()))
-
     def activate(node):
         interface = node.get_action_iface()
         names = [desktop.api.Action.get_action_name(interface, i) for i in range(desktop.api.Action.get_n_actions(interface))] if interface else []
         if any(name in names for name in ['click', 'activate']):
             desktop.activate(node)
         else:
-            focus(node)
+            desktop.focus_by_tab(node, keys)
             keys([0xff0d])
 
     def editor(name):
         return desktop.wait(name, lambda: desktop.find(lambda n: n.get_name() == name and desktop.showing(n) and n.get_editable_text_iface() is not None))
 
     def language(chinese):
-        # File chooser and confirmation dialogs can leave Mutter without
-        # an active toplevel. Verify keyboard focus before using Ctrl+,.
-        def active():
-            return desktop.find(lambda n: n.get_role_name() == 'frame'
-                                and n.get_state_set().contains(desktop.api.StateType.ACTIVE))
-        if not active():
-            owned.focus_only_window()
-        desktop.wait('active Studio window', active)
-        keys([0xffe3, ord(',')])
-        desktop.wait('language controls', lambda: desktop.text('Apply language') or desktop.text('应用语言'))
-        combo = desktop.wait('language picker', lambda: desktop.find(lambda n: n.get_role_name() == 'combo box' and n.get_name() in ['Language', '语言'] and desktop.showing(n)))
-        focus(combo)
-        keys([0x20])
-        desktop.wait('language popup', lambda: desktop.text('简体中文') and desktop.text('English'))
-        keys([0xff50])
-        for _ in range(1 if chinese else 2):
-            keys([0xff54])
-        keys([0xff0d])
-        desktop.click('Apply language' if chinese else '应用语言')
-        desktop.wait('persisted locale', lambda: json.loads((root / 'config/codex-thread-studio/settings.json').read_text()).get('language') == ('zh-CN' if chinese else 'en-US'))
-        settings=desktop.wait('live Settings title', lambda: desktop.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() == ('设置' if chinese else 'Settings')))
-        close=desktop.wait('Settings Close',lambda:desktop.find(lambda n:n.get_name() in ['Close','关闭'] and 'button' in n.get_role_name() and desktop.within(n,settings) and desktop.showing(n) and desktop.sensitive(n)))
-        desktop.activate(close)
-        desktop.wait('closed settings', lambda: not desktop.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() in ['Settings', '设置'] and desktop.showing(n)))
+        desktop.switch_language(root, owned, keys, chinese)
 
     def stored():
         with sqlite3.connect(f'file:{root / "config/codex-thread-studio/studio.sqlite3"}?mode=ro', uri=True) as database:

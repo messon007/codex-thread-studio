@@ -1,5 +1,5 @@
 use crate::i18n_ui::UiText;
-use crate::message_queue::{Entry, Message};
+use crate::message_queue::{Entry, Message, Notice};
 use adw::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -184,7 +184,13 @@ impl Panel {
         );
         self.toggle.set_sensitive(entry.saving.is_none());
         if let Some(error) = &entry.error {
-            crate::i18n_ui::literal(&self.status, "label", error);
+            match error {
+                Notice::Message(text) => crate::i18n_ui::bind(&self.status, "label", text),
+                Notice::Detail(text, detail) => {
+                    crate::i18n_ui::bind_format(&self.status, "label", text, &[("error", detail)])
+                }
+                Notice::Literal(text) => crate::i18n_ui::literal(&self.status, "label", text),
+            }
         } else {
             crate::i18n_ui::bind(
                 &self.status,

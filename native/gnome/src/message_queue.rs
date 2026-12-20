@@ -139,6 +139,31 @@ pub struct Flight {
     pub acknowledged: bool,
     pub persisted: bool,
 }
+/// Keep application text and literal provider diagnostics distinct even
+/// when a server returns an exact match for a translated label.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    Message(&'static str),
+    Detail(&'static str, String),
+    Literal(String),
+}
+
+impl Notice {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Message(s) => s.is_empty(),
+            Self::Literal(s) => s.is_empty(),
+            Self::Detail(..) => false,
+        }
+    }
+}
+
+impl From<&'static str> for Notice {
+    fn from(source: &'static str) -> Self {
+        Self::Message(source)
+    }
+}
+
 pub struct Entry {
     pub router: bool,
     pub router_wait: Option<String>,
@@ -149,7 +174,7 @@ pub struct Entry {
     pub load_serial: u64,
     pub flow_epoch: u64,
     pub paused: bool,
-    pub error: Option<String>,
+    pub error: Option<Notice>,
     pub saving: Option<Saving>,
     pub preparing: Option<u64>,
     pub flight: Option<Flight>,
@@ -195,7 +220,8 @@ impl Entry {
                 .as_ref()
                 .is_some_and(|flight| !flight.acknowledged)
     }
-    pub fn pause(&mut self, reason: &str) {
+    pub fn pause(&mut self, reason: impl Into<Notice>) {
+        let reason = reason.into();
         self.paused = true;
         if !reason.is_empty()
             && (!self.loaded
@@ -203,7 +229,7 @@ impl Entry {
                 || self.saving.is_some()
                 || self.flight.is_some())
         {
-            self.error = Some(reason.into());
+            self.error = Some(reason);
         }
         self.touch();
     }
@@ -260,7 +286,11 @@ impl Entry {
                 saving.original
             }
             Err(error) => {
-                self.pause(&if saving.acknowledged{format!("Message accepted, but queue could not be saved. Check the conversation before resuming: {error}")}else{error});
+                self.pause(if saving.acknowledged {
+                    Notice::Detail("Message accepted, but queue could not be saved. Check the conversation before resuming: {error}", error)
+                } else {
+                    Notice::Literal(error)
+                });
                 self.flight = None;
                 None
             }
@@ -316,7 +346,9 @@ impl Entry {
                         self.released = true;
                     }
                 } else {
-                    self.pause("Previous turn did not complete normally");
+                    self.pause(
+                        "The previous turn did not finish. Check the conversation before resuming.",
+                    );
                 }
                 if let Some(flight) = &mut self.flight {
                     // A failed OpenCode request can terminate before a busy
@@ -399,7 +431,7 @@ impl Book {
         self.sequence += 1;
         self.sequence
     }
-    pub fn pause_backend(&mut self, backend: &str, reason: &str) {
+    pub fn pause_backend(&mut self, backend: &str, reason: &'static str) {
         for entry in self
             .entries
             .values_mut()
@@ -604,6 +636,14 @@ mod tests {
         assert!(!restored.can_prepare());
     }
     #[test]
+    fn queue_status_does_not_translate_provider_messages() {
+        let mut e = entry();
+        e.pause("Stopped by user");
+        assert_eq!(e.error, Some(Notice::Message("Stopped by user")));
+        e.pause(Notice::Literal("Stopped by user".into()));
+        assert_eq!(e.error, Some(Notice::Literal("Stopped by user".into())));
+    }
+    #[test]
     fn failed_persistence_retains_messages_draft_and_references() {
         let mut entry = entry();
         let original = entry.messages.clone();
@@ -623,7 +663,10 @@ mod tests {
         assert!(Arc::ptr_eq(&refs, &message.input));
         entry.store(3, Vec::new(), None, true).unwrap();
         entry.stored(3, Err("disk unavailable".into()));
-        assert!(entry.error.as_deref().unwrap().contains("accepted"));
+        assert!(
+            matches!(entry.error, Some(Notice::Detail(source, ref detail))
+            if source.contains("accepted") && detail == "disk unavailable")
+        );
         assert!(!entry.messages.is_empty());
     }
 }

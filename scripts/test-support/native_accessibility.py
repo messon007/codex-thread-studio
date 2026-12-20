@@ -1,4 +1,5 @@
 """Bounded AT-SPI queries/actions restricted to one owned native process."""
+import json
 import time
 from pathlib import Path
 
@@ -95,6 +96,41 @@ class Client:
         index = sum(parent.get_child_at_index(i).get_role_name() == 'list item'
                     for i in range(position))
         assert self.api.Selection.select_child(parent.get_selection_iface(), index)
+
+    def focus_by_tab(self, node, keys):
+        for _ in range(80):
+            current = self.find(lambda n: n.get_state_set().contains(self.api.StateType.FOCUSED))
+            parent = node.get_parent()
+            if current and (self.within(current, node) or (parent and parent.get_role_name() == 'list item' and self.within(current, parent))):
+                return
+            keys([0xff09])
+        raise RuntimeError(('Native control not keyboard reachable', node.get_name(), node.get_role_name()))
+
+    def switch_language(self, root, owned, keys, chinese):
+        # File chooser and confirmation dialogs can leave Mutter without
+        # an active toplevel. Verify keyboard focus before using Ctrl+,.
+        def active():
+            return self.find(lambda n: n.get_role_name() == 'frame'
+                                and n.get_state_set().contains(self.api.StateType.ACTIVE))
+        if not active():
+            owned.focus_only_window()
+        self.wait('active Studio window', active)
+        keys([0xffe3, ord(',')])
+        self.wait('language controls', lambda: self.text('Apply language') or self.text('应用语言'))
+        combo = self.wait('language picker', lambda: self.find(lambda n: n.get_role_name() == 'combo box' and n.get_name() in ['Language', '语言'] and self.showing(n)))
+        self.focus_by_tab(combo, keys)
+        keys([0x20])
+        self.wait('language popup', lambda: self.text('简体中文') and self.text('English'))
+        keys([0xff50])
+        for _ in range(1 if chinese else 2):
+            keys([0xff54])
+        keys([0xff0d])
+        self.click('Apply language' if chinese else '应用语言')
+        self.wait('persisted locale', lambda: json.loads((root / 'config/codex-thread-studio/settings.json').read_text()).get('language') == ('zh-CN' if chinese else 'en-US'))
+        settings=self.wait('live Settings title', lambda: self.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() == ('设置' if chinese else 'Settings')))
+        close=self.wait('Settings Close',lambda:self.find(lambda n:n.get_name() in ['Close','关闭'] and 'button' in n.get_role_name() and self.within(n,settings) and self.showing(n) and self.sensitive(n)))
+        self.activate(close)
+        self.wait('closed settings', lambda: not self.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() in ['Settings', '设置'] and self.showing(n)))
 
     def reading_mode(self, name, menu='Reading mode'):
         def control(label, parent=None):

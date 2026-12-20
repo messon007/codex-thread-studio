@@ -597,7 +597,8 @@ def inspect(root,bundle):
                         return
                     if (root/'opencode-error').exists():
                         import opencode_error
-                        opencode_error.exercise(root, client, visible, composer, select, counts, shot, check, TITLES['target'])
+                        opencode_error.exercise(root, client, visible, composer, select, counts,
+                                                shot, check, TITLES['target'], owned, keys)
                         check('no Codex model turn', not outputs.runtime.starts(root))
                         return
                     if (root/'stale-turn').exists():

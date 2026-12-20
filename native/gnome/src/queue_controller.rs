@@ -90,7 +90,7 @@ impl Ui {
             let mut pending = Vec::new();
             for (key, entry) in &mut state.queues.entries {
                 entry.connected = false;
-                entry.pause(error);
+                entry.pause(q::Notice::Literal(error.into()));
                 if let Some(saving) = &entry.saving {
                     pending.push((key.clone(), saving.serial));
                 }
@@ -497,7 +497,7 @@ impl Ui {
         drop(state);
         self.update_composer();
     }
-    pub(super) fn pause_selected_queue(&self, reason: &str) {
+    pub(super) fn pause_selected_queue(&self, reason: &'static str) {
         if let Some(context) = self.selected_queue() {
             let mut state = self.state.borrow_mut();
             if let Some(entry) = state.queues.entries.get_mut(&context.key()) {
@@ -621,10 +621,10 @@ impl Ui {
                         editor_result = Some(Err(error));
                     } else if entry.preparing == Some(serial) {
                         entry.preparing = None;
-                        entry.pause(&error);
+                        entry.pause(q::Notice::Literal(error));
                     } else if entry.load_serial == serial {
                         entry.loaded = false;
-                        entry.pause(&error);
+                        entry.pause(q::Notice::Literal(error));
                     }
                 }
                 _ => {}
@@ -795,10 +795,14 @@ impl Ui {
             }
             if let Some(error) = payload.get("error") {
                 entry.flight = None;
-                entry.pause(&format!(
-                    "Queue paused. Check the conversation before resuming: {}",
-                    error["message"].as_str().unwrap_or("Send failed")
-                ));
+                entry.pause(match error["message"].as_str() {
+                    Some(message) => q::Notice::Detail(
+                        "Queue paused. Check the conversation before resuming: {error}",
+                        message.to_owned(),
+                    ),
+                    None => "Send failed. Check the conversation before resuming queued messages."
+                        .into(),
+                });
             } else {
                 let flight = entry.flight.as_mut().unwrap();
                 flight.acknowledged = true;
@@ -813,7 +817,13 @@ impl Ui {
                     entry.released = status == "completed";
                     if status != "completed" {
                         entry.paused = true;
-                        entry.error=Some(payload.pointer("/result/turn/error/message").and_then(Value::as_str).unwrap_or("Queued turn did not complete; check the conversation before resuming").chars().take(2048).collect());
+                        entry.error = Some(match payload
+                            .pointer("/result/turn/error/message")
+                            .and_then(Value::as_str)
+                        {
+                            Some(message) => q::Notice::Literal(message.chars().take(2048).collect()),
+                            None => "Queued turn did not complete; check the conversation before resuming".into(),
+                        });
                     }
                 }
                 if entry.context.kind == "codex" {
@@ -837,7 +847,7 @@ impl Ui {
                     .collect();
                 match entry.store(serial, messages, None, true) {
                     Ok(request) => store = Some((serial, request)),
-                    Err(error) => entry.pause(&error),
+                    Err(error) => entry.pause(q::Notice::Literal(error)),
                 }
             }
             state.queues.dirty = true;

@@ -293,11 +293,16 @@ impl Ui {
         self.update_composer();
         Ok(())
     }
-    fn pause_supervision_queues(&self, source: &Source, reason: &str) {
+    fn pause_supervision_queues(
+        &self,
+        source: &Source,
+        reason: impl Into<crate::message_queue::Notice>,
+    ) {
+        let reason = reason.into();
         let mut state = self.state.borrow_mut();
         for key in std::iter::once(source.key()).chain(source.controller.clone()) {
             if let Some(entry) = state.queues.entries.get_mut(&key) {
-                entry.pause(reason);
+                entry.pause(reason.clone());
             }
         }
         state.queues.dirty = true;
@@ -379,14 +384,17 @@ impl Ui {
                 self.supervision
                     .borrow_mut()
                     .reject(&source.context, request, &error);
-                self.pause_supervision_queues(&source, &error);
+                self.pause_supervision_queues(
+                    &source,
+                    crate::message_queue::Notice::Literal(error.to_string()),
+                );
                 self.error(&error);
             }
         }
         self.state.borrow_mut().queues.dirty = true;
         self.update_composer();
     }
-    pub(super) fn stop_supervision(&self, key: &str, reason: &str) {
+    pub(super) fn stop_supervision(&self, key: &str, reason: &'static str) {
         let pending = {
             let book = self.supervision.borrow();
             book.entries
@@ -550,7 +558,10 @@ impl Ui {
                             read.request,
                             &error,
                         );
-                        self.pause_supervision_queues(&read.source, &error);
+                        self.pause_supervision_queues(
+                            &read.source,
+                            crate::message_queue::Notice::Literal(error.to_string()),
+                        );
                     }
                 }
                 self.error(&error);
@@ -669,7 +680,10 @@ impl Ui {
                     return;
                 }
                 if stage == Stage::Stopped {
-                    self.pause_supervision_queues(&source, &reason);
+                    self.pause_supervision_queues(
+                        &source,
+                        crate::message_queue::Notice::Literal(reason.to_string()),
+                    );
                 }
                 if stage == Stage::Complete && !holding {
                     let mut state = self.state.borrow_mut();
@@ -752,7 +766,10 @@ impl Ui {
                         self.supervision
                             .borrow_mut()
                             .reject(&context, request, &message);
-                        self.pause_supervision_queues(&source, &message);
+                        self.pause_supervision_queues(
+                            &source,
+                            crate::message_queue::Notice::Literal(message.to_string()),
+                        );
                     }
                 }
                 self.error(&message);

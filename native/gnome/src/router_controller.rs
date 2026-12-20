@@ -368,7 +368,7 @@ impl Ui {
                     entry.flight = None;
                     entry.active = false;
                 }
-                entry.pause(error);
+                entry.pause(crate::message_queue::Notice::Literal(error.into()));
             }
         }
     }
@@ -3526,10 +3526,9 @@ pub(super) async fn smoke(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Va
                         .is_some_and(|entry| {
                             entry.paused
                                 && entry.flight.is_none()
-                                && entry
-                                    .error
-                                    .as_deref()
-                                    .is_some_and(|error| error.contains("no longer exists"))
+                                && matches!(&entry.error,
+                                    Some(crate::message_queue::Notice::Literal(error))
+                                    if error.contains("no longer exists"))
                         })
                 })
                 .await?;

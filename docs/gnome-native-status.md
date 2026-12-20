@@ -31,6 +31,34 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Linked document returns — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) pairs GTK `3c5641f`
+with the unchanged gateway from `7832391`. The previous build restored
+Back to index.md after switching away from the linked document and back.
+GTK now keeps only the current document in the session. The [four-entry
+Back history](document-link-navigation.md) survives reload within a visit.
+The host return to Files or Git Review is independent of those links.
+
+When a file row with keyboard focus opens Markdown, the reader header
+takes focus so Tab can reach Preview directly. Previously, Tab could
+traverse the conversation and scroll it from turn 8 to turn 3. The
+reader leaves the composer alone when it already has focus.
+
+On Ubuntu 26.04.1 with isolated GNOME Wayland displays the optimized
+build passed 84 navigation checks. These comprised 33 general, 15
+session workspace, 11 linked document, 11 Git Review and 7 focus checks
+at each of two text sizes. English and Chinese reader workflows covered
+reload, undo and unsaved changes. Installed D-Bus activation and file
+opening passed on cold launch. Rust tests passed in the default build
+(503) and optional SDK configuration (508), with four ignored in each.
+
+See `review/index.html#session-links` and `review/session-links/build.json`
+for screenshots and executable hashes. The gallery loaded all 552
+captures at 1320 and 420 pixels without horizontal overflow. Historical
+groups retain their original build identities. Physical input, hardware
+and live provider checks, fresh hosted CI and user acceptance remain open.
+
 ## R4.3 Embedded reader language and contrast — 2026-12-21
 
 In the optional [read-only GTK integration](design/gnome/marknoria-sdk-review.md),
@@ -2732,8 +2760,9 @@ all columns visible. The two failures have separate regression fixtures.
   Existing viewers reopen through their regular authorized services.
   No inactive GTK document trees or Markdown source copies are retained
   by this history. The shared divider keeps its size.
-- Markdown visits keep the mode, source line, revision, Back history and
-  bounded table settings. Matching versions can restore up to 32 table
+- Markdown visits keep the mode, source line, revision and bounded table
+  settings. The [linked document update](#r43-linked-document-returns--2026-12-21)
+  limits Back history to the active visit. Matching versions can restore up to 32 table
   page and width records and 32 column selections per visit. A changed
   file starts with fresh table settings. Search results have priority
   when opening a matching cell. Files remembers its project and filter.

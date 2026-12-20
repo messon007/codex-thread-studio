@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-live-session-status--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-linked-document-returns--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#status-live`. In a disposable session, leave
+Start with `review/index.html#session-links`. Open a Markdown file from
+Files, press Tab to reach Preview and use Ctrl+Enter on a link to a second
+document. Check that Back remains available after reload. Switch to Source,
+change sessions and return. Check the draft, line number and document.
+Close should return to Files in one step. From Git Review open a changed
+Markdown file and check the same keyboard path. Close should restore the
+filtered diff. In both cases watch for unexpected scrolling in the chat.
+
+Continue with `review/index.html#status-live`. In a disposable session, leave
 `/status` open while changing the model or Fast setting from another client
 connected to the same Codex server. Check the model, effort and tier against
 the composer and use Copy. Confirm the session ID and token usage still
@@ -627,6 +635,8 @@ bundle=/media/rui/studio-native-quality-build/r43-workspace
 qa=$(mktemp -d)
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open" --replace-opening
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/workspace" --session-workspace
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/links" --link-visit
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/git-return" --git-visit
 python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/en" --phase visits
 python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/zh" --phase visits-zh
 ```

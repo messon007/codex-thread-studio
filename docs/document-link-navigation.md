@@ -10,7 +10,11 @@ history. In the sequence A → B → C → D → B → C → D → A, Back retur
 C, B and D. The button then resumes the host's return or close action.
 Reload preserves the chain. Same-file links and external URLs add no
 entries. A fresh host open, closing the reader or changing sessions clears
-the chain. The history stores root, path, revision, view and source line in
+the chain. Returning to a session restores its current document and reading
+position independently. Closing that document takes you back to Files or
+Git Review if you opened it there. Its previous Markdown links stay cleared.
+
+The history stores root, path, revision, view and source line in
 memory. Each document opens through the normal authorized file service.
 
 ## Following links in GNOME
@@ -61,9 +65,17 @@ output directory with sufficient space. Each run owns its Wayland display,
 local providers and temporary files.
 
 ```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA/links" --link-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --output "$QA/git" --git-visit
 python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits
 python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits-zh
 ```
+
+Inspect `navigation.json` in each navigation run. Compare Source before
+and after switching sessions. The linked document should reopen on line 7
+with the same draft and a Close button. Check keyboard access to Preview
+from Files and Git Review and verify the original list or filtered diff
+after closing.
 
 Inspect the screenshots beside `visits.json`. Compare `wheelFooter` with
 the visible source paragraphs and check the file size before following a

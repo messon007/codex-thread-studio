@@ -40,6 +40,24 @@ pub fn close_button() -> gtk::Button {
         .upcast()
 }
 
+/// The focused pane owns Ctrl+F. Leave combinations such as the global
+/// Ctrl+Shift+F and unrelated accelerators to the window.
+pub fn bind_find(pane: &impl IsA<gtk::Widget>, open: impl Fn() + 'static) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if matches!(key, gtk::gdk::Key::f | gtk::gdk::Key::F)
+            && modifiers & gtk::accelerator_get_default_mod_mask()
+                == gtk::gdk::ModifierType::CONTROL_MASK
+        {
+            open();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    pane.add_controller(keys);
+}
+
 // GtkBox distributes spare width across children incrementally. A selector
 // between its compact and full sizes cannot use that space. Give each
 // collapsible group either its compact or its entire measured size.

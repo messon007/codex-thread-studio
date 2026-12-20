@@ -1796,26 +1796,14 @@ fn connect(ui: &Rc<Ui>) {
             ui.update_composer();
         }
     }));
-    // Scope Find to chat. The adjacent viewer and sidebar have independent
-    // search fields. Keep the existing global shortcut for explicit chat find.
-    let find = gtk::EventControllerKey::new();
-    find.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(ui);
-    find.connect_key_pressed(move |_, key, _, mods| {
-        if matches!(key, gtk::gdk::Key::f | gtk::gdk::Key::F)
-            && mods & gtk::accelerator_get_default_mod_mask()
-                == gtk::gdk::ModifierType::CONTROL_MASK
-        {
-            if let Some(ui) = weak.upgrade() {
-                if !ui.composer_tools.preedit.get() {
-                    ui.find_conversation();
-                }
-                return glib::Propagation::Stop;
+    crate::workspace_header::bind_find(&ui.conversation, move || {
+        if let Some(ui) = weak.upgrade() {
+            if !ui.composer_tools.preedit.get() {
+                ui.find_conversation();
             }
         }
-        glib::Propagation::Proceed
     });
-    ui.conversation.add_controller(find);
     ui.connect_history_pages();
     ui.connect_router_bar();
     ui.connect_queue();

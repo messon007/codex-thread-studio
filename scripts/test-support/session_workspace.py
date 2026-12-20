@@ -964,7 +964,7 @@ def git_visit(root, client, titles, visible, select, composer, shot, check):
     check('index never mutated', before == index())
 
 
-def pdf_visit(root, bundle, client, titles, visible, select, composer, shot, check):
+def pdf_visit(root, bundle, client, titles, visible, select, composer, shot, check, keys, owned, point):
     first = root / 'project' / 'verification.pdf'
     second = root / 'protocol' / 'delivery.pdf'
     message = '请核对验收报告中的搜索结果'
@@ -1001,13 +1001,82 @@ def pdf_visit(root, bundle, client, titles, visible, select, composer, shot, che
 
     client.edit(composer(), message)
     open_file(first, 3)
+    ctrl, esc, enter = 0xffe3, 0xff1b, 0xff0d
+
+    def click(node):
+        point(client, owned, node.get_component_iface().get_extents(client.api.CoordType.WINDOW), 0x110)
+
+    def focused(node):
+        if node is None:
+            return False
+        node.clear_cache()
+        return node.get_state_set().contains(client.api.StateType.FOCUSED)
+
+    def find():
+        keys([ctrl, ord('f')])
+        client.wait('focused PDF search', lambda: focused(entry()), seconds=5)
+        return entry()
+
+    def hits():
+        client.wait('PDF matches', lambda: visible('Search complete') and visible('Page 3'), seconds=6)
+
+    def dismissed():
+        client.wait('dismiss search', lambda: not entry() and not checked('Search PDF')
+                    and not visible('Page 3'), seconds=4)
+
+    number = visible('PDF page number')
+    click(number)
+    query = find()
+    check('Ctrl+F in Preview stays in PDF', not visible('Find in conversation', 'entry') and preview())
+    client.edit(query, 'Needle')
+    hits()
+    click(number)
+    keys([ctrl, ord('a')])
+    keys([ord('3')])
+    client.wait('unsubmitted page number', lambda: page(3))
+    # Change search through AT-SPI with the real caret still in the page
+    # entry. This exercises a background search reply arriving during typing.
+    client.edit(query, 'no such content')
+    client.wait('empty search finished', lambda: visible('No matching results'), seconds=6)
+    check('no results releases the list and keeps page edit', not visible('Page 3')
+          and page(3) and focused(number))
+    shot('no-results')
+    keys([ctrl, ord('a')])
+    iface = number.get_text_iface()
+    client.wait('pending page selected', lambda: client.api.Text.get_n_selections(iface) == 1)
+    client.edit(query, 'Searchable')
+    hits()
+    check('results preserve selection and focus', focused(number) and page(3)
+          and client.api.Text.get_n_selections(iface) == 1)
+    keys([ord('9')])
+    keys([enter])
+    client.wait('invalid page restored', lambda: page(1))
+    check('invalid page returns to the actual page', focused(number))
+    keys([esc])
+    dismissed()
+    query = find()
+    check('Ctrl+F after Escape restores the PDF query', client.contents(query) == 'Searchable')
+    hits()
+    keys([esc])
+    dismissed()
+    check('search exit leaves the chat draft untouched', client.contents(composer()) == message)
     client.click('Next page')
     client.wait('page two', lambda: page(2))
     client.reading_mode('Text')
+    text = client.wait('PDF text visible', lambda: visible('PDF text'), seconds=5)
+    click(text)
+    query = find()
+    check('Ctrl+F in Text selects previous query', client.contents(query) == 'Searchable'
+          and client.api.Text.get_n_selections(query.get_text_iface()) == 1)
+    client.edit(query, 'Needle')
+    hits()
+    keys([esc])
+    dismissed()
+    check('Escape returns focus to the PDF text', focused(text))
     client.click('Search PDF')
-    client.edit(client.wait('editable PDF search', entry), 'Needle')
+    hits()
     client.click('Aa')
-    client.wait('case-sensitive matches', lambda: visible('Search complete') and visible('Page 3'))
+    client.wait('case-sensitive matches', lambda: checked('Aa') and visible('Search complete') and visible('Page 3'))
     shot('matches')
     switch('other', '')
     check('PDF hidden in other conversation', not visible('Close PDF'))

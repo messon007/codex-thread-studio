@@ -319,7 +319,7 @@ def inspect(root,bundle):
         if not value:raise AssertionError(name)
     monitor = (1280, 800) if (root/'compact-find').exists() else (1600, 1000)
     with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
-        if (root/'chat-find').exists():
+        if (root/'chat-find').exists() or (root/'pdf-visit').exists():
             # Alt+Print generates a stack of screenshot banners over the
             # split view's Next button. Only change the owned Shell profile,
             # after its private bus and configuration have been verified.
@@ -539,7 +539,8 @@ def inspect(root,bundle):
                             session_workspace.epub_visit(root, bundle, client, TITLES, visible, select, composer,
                                                          shot, check, keys, owned, fixture.click_window_rect)
                         elif (root / 'pdf-visit').exists():
-                            session_workspace.pdf_visit(root, bundle, client, TITLES, visible, select, composer, shot, check)
+                            session_workspace.pdf_visit(root, bundle, client, TITLES, visible, select, composer,
+                                                        shot, check, keys, owned, fixture.click_window_rect)
                         elif (root / 'git-visit').exists():
                             session_workspace.git_visit(root, client, TITLES, visible, select, composer, shot, check)
                         elif (root / 'tabular-visit').exists():
@@ -891,9 +892,9 @@ def main():
         hook = "    elif method=='thread/items/list':"
         assert src.count(hook) == 1
         provider.write_text(src.replace(hook, "    elif method=='thread/searchOccurrences':answer(identity,error='method not found')\n" + hook))
-        if args.large_type:
-            prefs = root / 'config/codex-thread-studio/gnome.json'
-            save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
+    if args.large_type and (args.chat_find or args.pdf_visit):
+        prefs = root / 'config/codex-thread-studio/gnome.json'
+        save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
     if args.workspace_focus:
         args.session_workspace=True
         (root / 'workspace-focus').touch()
@@ -925,7 +926,7 @@ def main():
         if key.startswith('STUDIO_GNOME_SMOKE_') or key in ('CODEX_THREAD_STUDIO_GATEWAY_BIN','AT_SPI_BUS_ADDRESS','STUDIO_OWNED_MUTTER_INPUT'):env.pop(key)
     print('Review root:',root,flush=True)
     with fixture.isolated_environment(env,headless=True) as private:
-        if args.chat_find:
+        if args.chat_find or args.pdf_visit:
             private.pop('DCONF_PROFILE', None)
             private['GSETTINGS_BACKEND'] = 'dconf'
         subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)

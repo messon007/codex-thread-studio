@@ -1042,11 +1042,33 @@ impl Pdf {
             }
         });
         let weak = Rc::downgrade(&pdf);
-        pdf.search_bar.connect_stop_search(move |_| {
+        crate::workspace_header::bind_find(&pdf.widget, move || {
             if let Some(pdf) = weak.upgrade() {
-                pdf.search_toggle.set_active(false);
+                pdf.search_toggle.set_active(true);
+                pdf.search_bar.grab_focus();
+                pdf.search_bar.select_region(0, -1);
             }
         });
+        let weak = Rc::downgrade(&pdf);
+        pdf.search_bar.connect_stop_search(move |_| {
+            if let Some(pdf) = weak.upgrade() {
+                pdf.escape();
+            }
+        });
+        // Bubble so native entries and popovers can handle composition and
+        // their own cancellation before the viewer dismisses a panel.
+        let escape = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&pdf);
+        escape.connect_key_pressed(move |_, key, _, modifiers| {
+            if key == gtk::gdk::Key::Escape
+                && (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
+                && weak.upgrade().is_some_and(|pdf| pdf.escape())
+            {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        pdf.widget.add_controller(escape);
         for (button, name) in [(&pdf.preview, "preview"), (&pdf.text_mode, "text")] {
             let weak = Rc::downgrade(&pdf);
             button.connect_toggled(move |button| {
@@ -1097,13 +1119,20 @@ impl Pdf {
                     .parse::<usize>()
                     .ok()
                     .filter(|page| *page > 0 && *page <= pdf.state.borrow().pages);
+                pdf.reset_page_number();
                 if let Some(page) = page {
                     pdf.load(page - 1);
-                } else {
-                    pdf.controls();
                 }
             }
         });
+        let focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(&pdf);
+        focus.connect_leave(move |_| {
+            if let Some(pdf) = weak.upgrade() {
+                pdf.reset_page_number();
+            }
+        });
+        pdf.page.add_controller(focus);
         let weak = Rc::downgrade(&pdf);
         pdf.copy.connect_clicked(move |button| {
             if let Some(pdf) = weak.upgrade() {
@@ -1144,7 +1173,9 @@ impl Pdf {
         let weak = Rc::downgrade(&pdf);
         pdf.more.connect_clicked(move |_| {
             if let Some(pdf) = weak.upgrade() {
-                pdf.search(true);
+                if pdf.state.borrow().query == pdf.search_bar.text().as_str() {
+                    pdf.search(true);
+                }
             }
         });
         pdf.controls();
@@ -1556,6 +1587,26 @@ impl Pdf {
         }
     }
 
+    fn escape(&self) -> bool {
+        if matches!(self.panel(), Panel::Contents | Panel::Links) {
+            self.show_panel(Panel::Hidden);
+            if self.search_toggle.is_active() {
+                self.search_bar.grab_focus();
+                return true;
+            }
+        } else if self.search_toggle.is_active() {
+            self.search_toggle.set_active(false);
+        } else {
+            return false;
+        }
+        if self.preview.is_active() {
+            self.picture.grab_focus();
+        } else {
+            self.text.grab_focus();
+        }
+        true
+    }
+
     fn hide_results(&self) {
         if self.panel() == Panel::Results {
             self.show_panel(Panel::Hidden);
@@ -1577,6 +1628,7 @@ impl Pdf {
     }
 
     fn reset_view(&self) {
+        self.reset_page_number();
         self.preview.set_active(true);
         self.updating.set(true);
         self.search_toggle.set_active(false);
@@ -1896,6 +1948,9 @@ impl Pdf {
         let mut reveal_hit = matches!(response.kind, "page" | "open");
         match response.result {
             Err(error) => {
+                if response.kind == "search" {
+                    self.hide_results();
+                }
                 if response.kind == "resume" {
                     self.state.borrow_mut().id = None;
                 }
@@ -1945,6 +2000,8 @@ impl Pdf {
                     return;
                 }
                 let (next, partial) = (found.next, found.partial);
+                // A scan window can be empty and still have a continuation.
+                let exhausted = found.hits.is_empty() && next.is_none();
                 {
                     let mut state = self.state.borrow_mut();
                     state.next = next;
@@ -1967,9 +2024,17 @@ impl Pdf {
                     );
                     let weak = Rc::downgrade(self);
                     let generation = response.generation;
+                    let serial = response.serial;
                     button.connect_activated(move |_| {
                         if let Some(pdf) = weak.upgrade() {
-                            if pdf.state.borrow().generation == generation {
+                            // GtkSearchEntry delays search-changed while typing.
+                            let current = {
+                                let state = pdf.state.borrow();
+                                state.generation == generation
+                                    && state.search == serial
+                                    && state.query == pdf.search_bar.text().as_str()
+                            };
+                            if current {
                                 pdf.text_mode.set_active(true);
                                 pdf.load(hit.page);
                             }
@@ -1979,10 +2044,16 @@ impl Pdf {
                 }
                 self.more.set_visible(next.is_some());
                 self.more.set_sensitive(true);
-                self.notice(if self.state.borrow().search_partial {
+                if exhausted {
+                    self.hide_results();
+                }
+                let state = self.state.borrow();
+                self.notice(if state.search_partial {
                     "Partial search results"
                 } else if next.is_some() {
                     "Search continues · Next results"
+                } else if exhausted && state.result_start == 0 {
+                    "No matching results"
                 } else {
                     "Search complete"
                 });
@@ -2017,6 +2088,7 @@ impl Pdf {
                         }
                     }
                 }
+                self.reset_page_number();
                 self.size.set((image.width as i32, image.height as i32));
                 self.picture.set_texture(&crate::images_ui::texture(image));
                 self.picture.set_logical_width(self.size.get().0 as u32);
@@ -2274,13 +2346,18 @@ impl Pdf {
         );
         self.highlights.queue_draw();
     }
+    // A search or selection reply is not a page change. Writing even the
+    // same value to a GtkEntry discards the user's selection.
+    fn reset_page_number(&self) {
+        let current = (self.state.borrow().page + 1).to_string();
+        if self.page.text().as_str() != current {
+            self.page.set_text(&current);
+        }
+    }
     fn controls(&self) {
         let state = self.state.borrow();
         self.link_button
             .set_sensitive(!state.busy && !state.links.is_empty());
-        self.updating.set(true);
-        self.page.set_text(&(state.page + 1).to_string());
-        self.updating.set(false);
         self.total.set_text(&format!("/ {}", state.pages));
         self.previous
             .set_sensitive(state.id.is_some() && state.page > 0);

@@ -216,6 +216,7 @@ enum Pending {
     Select(String, u64),
     Create,
     Send {
+        steering_turn: Option<String>,
         information: Option<crate::session_info_ui::Ticket>,
         annotation: Option<Arc<crate::annotations::Submission>>,
         thread: String,
@@ -350,6 +351,11 @@ struct State {
     render_dirty: bool,
 }
 
+enum RejectedTurn {
+    Refresh(String),
+    Superseded,
+}
+
 impl State {
     fn live_turn<'a>(&'a self, backend: &str, thread: &str, key: &str) -> Option<&'a str> {
         if self.backend == backend && self.selected.as_ref().is_some_and(|t| t.id == thread) {
@@ -366,6 +372,42 @@ impl State {
         self.activity
             .get(key)
             .and_then(|activity| activity.active_turn())
+    }
+
+    fn is_codex_backend(&self, backend: &str) -> bool {
+        self.backends
+            .iter()
+            .any(|b| b.id == backend && b.kind == "codex")
+    }
+
+    // A rejection only establishes that the *requested* turn is gone. A late
+    // response must not reload a stale page over a newer turn.
+    fn rejected_turn(
+        &mut self,
+        backend: &str,
+        pending: &Pending,
+        message: &str,
+    ) -> Option<RejectedTurn> {
+        let (thread, turn) = match pending {
+            Pending::Stop { thread, turn }
+            | Pending::Send {
+                thread,
+                steering_turn: Some(turn),
+                ..
+            } => (thread, turn),
+            _ => return None,
+        };
+        if !self.is_codex_backend(backend) || !crate::activity::missing_active_turn(message) {
+            return None;
+        }
+        let key = format!("{backend}:{thread}");
+        if self.live_turn(backend, thread, &key) != Some(turn.as_str()) {
+            return Some(RejectedTurn::Superseded);
+        }
+        let activity = self.activity.entry(key.clone()).or_default();
+        activity.remember_finished(turn);
+        activity.read(None);
+        Some(RejectedTurn::Refresh(key))
     }
 
     // Decide once, before the sidebar, cached history, queue, and composer
@@ -3149,6 +3191,18 @@ impl Ui {
         }
         let mut state = self.state.borrow_mut();
         let mut workset_changed = false;
+        if let Some(message) = payload.pointer("/error/message").and_then(Value::as_str) {
+            if let Some(RejectedTurn::Refresh(key)) =
+                state.rejected_turn(backend, &pending, message)
+            {
+                state.cache.0.update(&key, |view| {
+                    view.active_turn = None;
+                    view.history_verified = false;
+                    view.valid = false;
+                });
+                workset_changed = true;
+            }
+        }
         match pending {
             Pending::Send {
                 thread,
@@ -5207,7 +5261,7 @@ impl Ui {
             .as_array_mut()
             .unwrap()
             .extend(references.iter().map(|reference| reference.input.clone()));
-        let method = if let Some(turn) = active {
+        let method = if let Some(turn) = active.as_deref() {
             params["expectedTurnId"] = turn.into();
             "turn/steer"
         } else {
@@ -5242,6 +5296,7 @@ impl Ui {
         self.update_composer();
         self.rpc(
             Pending::Send {
+                steering_turn: active,
                 information: None,
                 annotation: self.annotation_prepared.borrow_mut().take(),
                 thread,
@@ -5693,7 +5748,7 @@ impl Ui {
                 backend,
                 generation,
                 payload,
-                prepared,
+                mut prepared,
             } => {
                 if self.state.borrow().backend_generations.get(&backend) != Some(&generation) {
                     return;
@@ -5795,6 +5850,22 @@ impl Ui {
                         return;
                     }
                     let request = self.state.borrow_mut().pending.remove(&id).unwrap();
+                    // Both foreground and cached reads can lag behind the
+                    // completion notification or explicit Stop/Steer rejection.
+                    if let (Pending::Select(thread, _), Some(turn)) =
+                        (&request.action, &prepared.active_turn)
+                    {
+                        let state = self.state.borrow();
+                        if state.is_codex_backend(&backend)
+                            && state
+                                .activity
+                                .get(&format!("{backend}:{thread}"))
+                                .is_some_and(|a| a.finished(turn))
+                        {
+                            prepared.active_turn = None;
+                            prepared.active_shell = false;
+                        }
+                    }
                     if let Pending::OtherPage { append, id } = request.action {
                         self.other_result(&backend, id, append, &payload, prepared);
                         return;
@@ -6227,11 +6298,25 @@ impl Ui {
                 );
                 return;
             }
-            self.error(
-                error["message"]
-                    .as_str()
-                    .unwrap_or("Backend request failed"),
-            );
+            let message = error["message"]
+                .as_str()
+                .unwrap_or("Backend request failed");
+            let backend = self.state.borrow().backend.clone();
+            let rejected = self
+                .state
+                .borrow_mut()
+                .rejected_turn(&backend, &pending, message);
+            match rejected {
+                None => self.error(message),
+                Some(RejectedTurn::Superseded) => {
+                    if matches!(pending, Pending::Send { .. }) {
+                        self.error(message);
+                    }
+                    self.update_composer();
+                    return;
+                }
+                Some(RejectedTurn::Refresh(_)) => {}
+            }
             let reconcile = match &pending {
                 Pending::Send { thread, .. } | Pending::Stop { thread, .. } => Some(thread.clone()),
                 _ => None,
@@ -6426,6 +6511,7 @@ impl Ui {
                 {
                     return;
                 }
+                let recovered;
                 {
                     let mut state = self.state.borrow_mut();
                     if let Some(thread) = prepared
@@ -6465,8 +6551,15 @@ impl Ui {
                     state.history_changes.settled();
                     state.history_verified = true;
                     state.loading = false;
-                    state.active_turn = lifecycle.active_turn;
                     let key = format!("{}:{id}", state.backend);
+                    recovered = lifecycle.active_turn.is_none()
+                        && state.active_turn.as_deref().is_some_and(|old| {
+                            state
+                                .activity
+                                .get(&key)
+                                .is_some_and(|activity| activity.finished(old))
+                        });
+                    state.active_turn = lifecycle.active_turn;
                     let generation = state.socket_generation;
                     let active = state.active_turn.clone();
                     state.shells.history(
@@ -6512,6 +6605,9 @@ impl Ui {
                 );
                 self.render_sessions();
                 self.apply_options();
+                if recovered {
+                    self.transient_notice("The turn already ended. You can send a new message.");
+                }
             }
             Pending::Create => {
                 if let Some(thread) = prepared
@@ -6872,6 +6968,7 @@ impl Ui {
         if model::text(params, "threadId") != selected || selected.is_empty() {
             return;
         }
+        let status_ended_turn;
         {
             let mut state = self.state.borrow_mut();
             let State {
@@ -6881,7 +6978,8 @@ impl Ui {
                 loading,
                 ..
             } = &mut *state;
-            if crate::history_state::observe(
+            let was_active = active_turn.is_some();
+            let changed = crate::history_state::observe(
                 items,
                 active_turn,
                 history_changes,
@@ -6889,13 +6987,21 @@ impl Ui {
                 method,
                 params,
                 prepared.item.as_ref(),
-            ) {
-                if method != "item/agentMessage/delta" {
-                    state.render_dirty = true;
-                }
+            );
+            status_ended_turn = was_active && active_turn.is_none();
+            if changed && method != "item/agentMessage/delta" {
+                state.render_dirty = true;
             }
         }
         match method {
+            "thread/status/changed" if status_ended_turn => {
+                let label = if crate::activity::thread_status(params) == "idle" {
+                    "Connected"
+                } else {
+                    "Connected · Turn failed"
+                };
+                crate::i18n_ui::bind(&self.status, "label", label);
+            }
             "turn/started" => crate::i18n_ui::bind(&self.status, "label", "Working…"),
             "turn/completed" => {
                 let status = match params.pointer("/turn/status").and_then(Value::as_str) {

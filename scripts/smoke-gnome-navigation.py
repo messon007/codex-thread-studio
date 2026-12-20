@@ -491,6 +491,11 @@ def inspect(root,bundle):
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
+                    if (root/'stale-turn').exists():
+                        import stale_turn
+                        stale_turn.exercise(root, client, visible, composer, shot, check,
+                                            outputs.runtime.requests, lambda key: select(TITLES[key]))
+                        return
                     if (root/'stream-input').exists():
                         import streaming_input
                         streaming_input.measure(root, client, owned, visible, composer, shot, check, report,
@@ -748,7 +753,7 @@ def inspect(root,bundle):
             for marker in ('resume-waiting','allow-resume','resume-complete'):
                 (root/marker).unlink()
             run(restarted=True)
-        elif not (root/'session-workspace').exists() and not (root/'chat-visit').exists() and not (root/'stream-input').exists():
+        elif not (root/'stale-turn').exists() and not (root/'session-workspace').exists() and not (root/'chat-visit').exists() and not (root/'stream-input').exists():
             run(restarted=True)
     report['ok']=True;save(root/'navigation.json',report);print(json.dumps(report),flush=True)
 
@@ -772,6 +777,7 @@ def main():
     parser.add_argument('--workspace-focus', action='store_true', help='Check keyboard focus after closing a viewer and its parent workspace')
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
     parser.add_argument('--table-visit', action='store_true', help='Check per-session Markdown table navigation')
+    parser.add_argument('--stale-turn', action='store_true', help='Check Stop and Steer after a missed completion')
     parser.add_argument('--session-workspace', action='store_true', help='Check session-local workspace restoration')
     parser.add_argument('bundle',type=Path);parser.add_argument('--output',type=Path,default=Path('/tmp/studio-native-quality'));parser.add_argument('--inner',type=Path,help=argparse.SUPPRESS);parser.add_argument('--large-type', action='store_true', help='Use the 20px interface and 24px content profile');args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -794,6 +800,9 @@ def main():
             if (root/'allow-resume').exists(): break
             time.sleep(.025)
         (root/'resume-complete').touch()'''))
+    if args.stale_turn:
+        import stale_turn
+        stale_turn.configure(root)
     if args.stream_input:
         (root/'stream-input').touch()
         prefs=root/'config/codex-thread-studio/gnome.json'

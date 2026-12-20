@@ -97,7 +97,10 @@ pub fn observe(
             changes.lifecycle |= loading;
         }
         "thread/status/changed"
-            if params.pointer("/status/type").and_then(Value::as_str) == Some("idle") =>
+            if matches!(
+                crate::activity::thread_status(params),
+                "idle" | "failed" | "systemError"
+            ) =>
         {
             *active = None;
             changes.lifecycle |= loading;
@@ -368,6 +371,38 @@ mod tests {
         );
         let (rows, _) = merge(Vec::new(), &live, Lifecycle::default(), None, &changes);
         assert_eq!(rows[0].body, "complete");
+    }
+    #[test]
+    fn explicit_terminal_status_beats_an_older_page_while_loading() {
+        for status in ["idle", "systemError", "failed", "active", "notLoaded"] {
+            for value in [json!(status), json!({"type":status})] {
+                let mut active = Some("turn".into());
+                let mut changes = Changes::default();
+                observe(
+                    &mut Vec::new(),
+                    &mut active,
+                    &mut changes,
+                    true,
+                    "thread/status/changed",
+                    &json!({"status":value}),
+                    None,
+                );
+                let (_, state) = merge(
+                    Vec::new(),
+                    &[],
+                    Lifecycle {
+                        active_turn: Some("turn".into()),
+                        active_shell: false,
+                    },
+                    active.as_deref(),
+                    &changes,
+                );
+                assert_eq!(
+                    state.active_turn.is_none(),
+                    matches!(status, "idle" | "systemError" | "failed")
+                );
+            }
+        }
     }
     #[test]
     fn lifecycle_requires_known_statuses_and_one_identifiable_active_turn() {

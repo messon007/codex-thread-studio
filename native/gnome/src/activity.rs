@@ -10,12 +10,27 @@ pub struct Activity {
     turn: Option<String>,
     finished: VecDeque<String>,
 }
+pub fn thread_status(params: &Value) -> &str {
+    params["status"]
+        .as_str()
+        .unwrap_or_else(|| text(&params["status"], "type"))
+}
+
 pub fn turn_id(params: &Value) -> Option<&str> {
     params
         .pointer("/turn/id")
         .and_then(Value::as_str)
         .or_else(|| params["turnId"].as_str())
         .filter(|id| !id.is_empty())
+}
+
+/// Codex may have finished before a Stop or Steer reaches the server.
+/// Keep this in sync with isMissingActiveTurnError in ui-src/codex-native.mts.
+pub fn missing_active_turn(message: &str) -> bool {
+    static MISSING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:no active turn|no turn is (?:currently )?active|turn (?:is )?not active|turn (?:already|has) (?:completed|finished|ended))\b").unwrap()
+    });
+    MISSING.is_match(message)
 }
 
 impl Activity {
@@ -65,9 +80,7 @@ impl Activity {
                 self.turn = None;
             }
             "thread/status/changed" => {
-                let status = params["status"]
-                    .as_str()
-                    .unwrap_or_else(|| text(&params["status"], "type"));
+                let status = crate::activity::thread_status(params);
                 self.active = matches!(status, "active" | "running" | "busy" | "retry");
                 if !self.active {
                     self.turn = None;
@@ -94,6 +107,31 @@ impl Activity {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_turn_requires_an_explicit_lifecycle_error() {
+        for message in [
+            "no active turn to interrupt",
+            "No turn is currently active.",
+            "no turn is active",
+            "turn is not active",
+            "Turn not active",
+            "turn already ended",
+            "turn has completed",
+            "RPC error: turn has finished",
+        ] {
+            assert!(missing_active_turn(message), "{message}");
+        }
+        for message in [
+            "permission denied",
+            "turn is active",
+            "no active turns",
+            "return already completed",
+            "network timeout",
+            "expected turn id mismatch",
+        ] {
+            assert!(!missing_active_turn(message), "{message}");
+        }
+    }
     #[test]
     fn idle_loading_and_duplicate_completion_do_not_create_attention() {
         let mut activity = Activity::default();

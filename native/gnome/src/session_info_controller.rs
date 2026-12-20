@@ -164,6 +164,7 @@ impl Ui {
         self.update_composer();
         self.rpc(
             Pending::Send {
+                steering_turn: None,
                 information: Some(ticket),
                 annotation: None,
                 thread: source.context.thread.clone(),

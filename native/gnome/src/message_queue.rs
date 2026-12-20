@@ -1,5 +1,5 @@
 //! Durable queue data shares Studio's database; delivery state remains in memory.
-use crate::{gateway::Api, model::text, turn_options::Options};
+use crate::{gateway::Api, turn_options::Options};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -332,9 +332,7 @@ impl Entry {
                 self.settle();
             }
             "thread/status/changed" => {
-                let status = params["status"]
-                    .as_str()
-                    .unwrap_or_else(|| text(&params["status"], "type"));
+                let status = crate::activity::thread_status(params);
                 if matches!(status, "active" | "running" | "busy" | "retry") {
                     self.active = true;
                     self.released = false;

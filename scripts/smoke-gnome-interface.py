@@ -9,6 +9,7 @@ hooks, host profiles or external models. Turn-order prompts go only to the
 private test provider. All screenshots,
 clipboard samples and reports contain only private generated fixture data.
 
+The browser-address and browser-address-zh phases check unsent text and selection across tabs.
 The browser-find and browser-find-zh phases use a local page to check keyboard search.
 The browser phase checks Downloads, Escape, Hide, Back and draft retention.
 It exercises workspace counts, browser visibility, archive filtering, read-only
@@ -1221,14 +1222,16 @@ def main():
     (root / 'home/Pictures').mkdir(parents=True)
     (root / 'config/user-dirs.dirs').write_text('XDG_PICTURES_DIR="$HOME/Pictures"\n')
     prefs = root / 'config/codex-thread-studio/settings.json'
-    chinese = args.phase in ('browser-find-zh','visits-zh','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh')
+    chinese = args.phase in ('browser-address-zh','browser-find-zh','visits-zh','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh')
     value = json.loads(prefs.read_text())
     value['language'] = 'zh-CN' if chinese else 'en-US'
-    if args.phase in ('browser-find-zh','archives-large','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh'):
+    if args.phase in ('browser-address-zh','browser-find-zh','archives-large','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh'):
         value['typography']=dict(uiFontFamily='DejaVu Sans',uiFontSize=20,uiFontWeight=400,
             contentFontFamily='DejaVu Sans',contentFontSize=24,contentFontWeight=400,
             workspaceFontFamily='DejaVu Sans',workspaceFontSize=20,
             codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=True)
+    if args.phase in ('browser-address', 'browser-address-zh'):
+        value.setdefault('browser', {})['restoreTabs'] = True
     prefs.write_text(json.dumps(value))
     native = dict(selectedBackend='codex', selectedSession='target')
     if args.phase in ('mode-menu','mode-menu-zh'):
@@ -1370,12 +1373,12 @@ for raw in sys.stdin:""",1)
 
 
 def inspect(root, bundle, phase):
-    chinese = phase in ('browser-find-zh','visits-zh','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh')
+    chinese = phase in ('browser-address-zh','browser-find-zh','visits-zh','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh','mode-menu-zh')
     send = '发送' if chinese else 'Send'
     prompt = '输入消息。' if chinese else 'Write a message.'
     from gi.repository import GLib
     outputs = load('quality_outputs', REPO / 'scripts/smoke-gnome-outputs.py')
-    monitor='1280x850' if phase in ('browser-find-zh','archives-large','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh') else '1600x1000'
+    monitor='1280x850' if phase in ('browser-address-zh','browser-find-zh','archives-large','map-zh','git-zh','files-zh','templates-zh','cell-search-zh','cell-break-zh','charts-zh','reader-drag-error-zh','composer-keys-zh') else '1600x1000'
     if phase in ('mode-menu','mode-menu-zh'):
         monitor='1280x900'
     with owned_gnome_shell(root, monitors=(monitor,)) as (shell, input):
@@ -1523,15 +1526,20 @@ def inspect(root, bundle, phase):
                     (root/'archives.json').write_text(json.dumps(result,indent=2))
                     print(json.dumps(result),flush=True)
                     return
-                if phase in ('browser-find', 'browser-find-zh'):
-                    import native_browser_find
+                if phase in ('browser-find', 'browser-find-zh', 'browser-address', 'browser-address-zh'):
+                    if phase.startswith('browser-address'):
+                        import native_browser_address as browser_test
+                        name = 'address'
+                    else:
+                        import native_browser_find as browser_test
+                        name = 'find'
                     try:
-                        result = native_browser_find.exercise(root, client, composer, keys, shot, chinese)
+                        result = browser_test.exercise(root, client, composer, keys, shot, chinese)
                     except Exception:
-                        (root/'find-accessibility.json').write_text(json.dumps(client.describe(), ensure_ascii=False))
+                        (root/f'{name}-accessibility.json').write_text(json.dumps(client.describe(), ensure_ascii=False))
                         raise
                     assert not outputs.runtime.starts(root)
-                    (root/'browser-find.json').write_text(json.dumps(result, indent=2))
+                    (root/f'browser-{name}.json').write_text(json.dumps(result, indent=2))
                     print(json.dumps(result), flush=True)
                     return
                 if phase == 'browser':

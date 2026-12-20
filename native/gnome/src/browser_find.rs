@@ -66,7 +66,7 @@ impl Browser {
             let mods = modifiers & gtk::accelerator_get_default_mod_mask();
             let shift = mods.contains(ModifierType::SHIFT_MASK);
             let base = mods - ModifierType::SHIFT_MASK;
-            if key == Key::Escape && mods.is_empty() {
+            if key == Key::Escape && mods.is_empty() && !browser.editing_address() {
                 browser.close_find();
             } else if key == Key::F3 && base.is_empty()
                 || matches!(key, Key::g | Key::G) && base == ModifierType::CONTROL_MASK

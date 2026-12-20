@@ -24,6 +24,8 @@ mod file_acceptance;
 #[path = "browser_restore_acceptance.rs"]
 mod restore_acceptance;
 
+#[path = "browser_address.rs"]
+mod browser_address;
 #[path = "browser_find.rs"]
 mod browser_find;
 #[path = "browser_downloads.rs"]
@@ -73,6 +75,7 @@ pub struct Browser {
     sender: mpsc::Sender<Command>,
     tabs: adw::TabView,
     address: gtk::Entry,
+    addresses: browser_address::Addresses,
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
@@ -607,11 +610,6 @@ impl Browser {
             .build();
         status.add_css_class("caption");
         widget.add_bottom_bar(&status);
-        crate::i18n_ui::bind(
-            &address,
-            "placeholder-text",
-            "Enter an HTTP or HTTPS address",
-        );
         let download_page = downloads::Downloads::new();
         let pages = gtk::Stack::builder()
             .hhomogeneous(false)
@@ -625,6 +623,7 @@ impl Browser {
             sender,
             tabs,
             address,
+            addresses: Default::default(),
             back,
             forward,
             reload,
@@ -662,22 +661,23 @@ impl Browser {
             quote: RefCell::new(None),
             find_owner: glib::WeakRef::new(),
         });
-        let weak = Rc::downgrade(&this);
-        this.address.connect_activate(move |entry| {
-            if let Some(b) = weak.upgrade() {
-                b.navigate(&entry.text());
-            }
-        });
+        this.wire_address();
         let weak = Rc::downgrade(&this);
         this.back.connect_clicked(move |_| {
-            if let Some(web) = weak.upgrade().and_then(|b| b.active()) {
-                web.go_back();
+            if let Some(b) = weak.upgrade() {
+                if let Some(web) = b.active() {
+                    b.forget_address(&web);
+                    web.go_back();
+                }
             }
         });
         let weak = Rc::downgrade(&this);
         this.forward.connect_clicked(move |_| {
-            if let Some(web) = weak.upgrade().and_then(|b| b.active()) {
-                web.go_forward();
+            if let Some(b) = weak.upgrade() {
+                if let Some(web) = b.active() {
+                    b.forget_address(&web);
+                    web.go_forward();
+                }
             }
         });
         let weak = Rc::downgrade(&this);
@@ -713,6 +713,7 @@ impl Browser {
         let weak = Rc::downgrade(&this);
         this.tabs.connect_selected_page_notify(move |_| {
             if let Some(b) = weak.upgrade() {
+                b.switch_address();
                 b.sync();
                 b.remember_tabs();
                 b.finish_find();
@@ -731,6 +732,7 @@ impl Browser {
         this.tabs.connect_close_page(move |tabs, page| {
             if let Some(b) = weak.upgrade() {
                 if let Ok(web) = page.child().downcast::<webkit6::WebView>() {
+                    b.forget_address(&web);
                     b.cancel_page_file_dialogs(&web);
                     b.epochs.borrow_mut().remove(&(web.as_ptr() as usize));
                     b.tab_targets.borrow_mut().remove(&(web.as_ptr() as usize));
@@ -1254,7 +1256,7 @@ impl Browser {
             .insert(web.as_ptr() as usize, epoch.clone());
         self.watch_find(&web);
         let page = self.tabs.append(&web);
-        page.set_title("New Tab");
+        crate::i18n_ui::bind(&page, "title", "New tab");
         self.tabs.set_selected_page(&page);
         let weak = Rc::downgrade(self);
         web.connect_decide_policy(move |web, decision, kind| {
@@ -1412,13 +1414,16 @@ impl Browser {
                     let Some(page) = b.page_for(web) else {
                         return;
                     };
-                    page.set_title(
-                        &web.title()
-                            .map(|s| s.chars().take(256).collect::<String>())
-                            .unwrap_or_else(|| "New Tab".into()),
-                    );
+                    if let Some(title) = web.title().filter(|s| !s.is_empty()) {
+                        crate::i18n_ui::literal(
+                            &page,
+                            "title",
+                            &title.chars().take(256).collect::<String>(),
+                        );
+                    } else {
+                        crate::i18n_ui::bind(&page, "title", "New tab");
+                    }
                 }
-                b.sync();
             }
         });
         for signal in [
@@ -1445,9 +1450,8 @@ impl Browser {
             self.bind_quote(&web, &url);
             web.load_uri(&url);
         } else {
-            self.address.set_text("");
             self.address.grab_focus();
-            self.status.set_text("Enter an address to start browsing");
+            crate::i18n_ui::bind(&self.status, "label", "Enter an address to start browsing");
         }
     }
     fn navigate(self: &Rc<Self>, input: &str) {
@@ -1458,6 +1462,7 @@ impl Browser {
         match self.allowed(input) {
             Ok(uri) => {
                 if let Some(web) = self.active() {
+                    self.forget_address(&web);
                     self.tab_targets
                         .borrow_mut()
                         .insert(web.as_ptr() as usize, uri.clone());
@@ -1478,20 +1483,24 @@ impl Browser {
             .set_sensitive(web.as_ref().is_some_and(|w| w.can_go_forward()));
         self.reload.set_sensitive(web.is_some());
         if let Some(w) = web {
-            if !self.address.has_focus() {
-                self.address.set_text(w.uri().as_deref().unwrap_or(""));
-            }
+            self.refresh_address(&w);
             self.progress.set_visible(w.is_loading());
             self.progress.set_fraction(w.estimated_load_progress());
             if self.tabs.page(&w).indicator_icon().is_some() {
                 self.status
                     .set_text("Page process stopped. Reload to recover.");
             } else if !w.is_loading() {
-                self.status
-                    .set_text(w.uri().as_deref().unwrap_or("New tab · private session"));
+                if let Some(uri) = w.uri() {
+                    crate::i18n_ui::literal(&self.status, "label", &uri);
+                } else {
+                    crate::i18n_ui::bind(
+                        &self.status,
+                        "label",
+                        "Enter an address to start browsing",
+                    );
+                }
             }
         } else {
-            self.address.set_text("");
             self.progress.set_visible(false);
         }
     }
@@ -1649,9 +1658,13 @@ impl Browser {
             self.tabs.close_page(&page);
         }
         drop(engine);
+        self.switch_address();
         self.sync();
-        self.status
-            .set_text("Browser stopped · private session cleared");
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            "Browser stopped · private session cleared",
+        );
         self.exiting.set(false);
     }
     pub fn allow_window_close(self: &Rc<Self>) -> bool {

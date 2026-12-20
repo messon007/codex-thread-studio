@@ -264,6 +264,9 @@ impl Browser {
     }
     pub(super) fn return_to_page(&self) {
         self.widget.set_visible_child_name("page");
+        if self.resume_address() {
+            return;
+        }
         if let Some(web) = self.active().filter(|w| w.uri().is_some()) {
             web.grab_focus();
         } else {

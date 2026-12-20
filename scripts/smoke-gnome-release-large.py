@@ -75,8 +75,11 @@ def run(bundle, root):
     controlled = OwnedMutterInput()
     controlled.enable_clipboard_reader()
     log = (root / 'app.log').open('w')
-    child = subprocess.Popen([str(native), str(root / 'project/reference.md')], cwd=root,
-                             env=os.environ, stdout=log, stderr=log)
+    launch_time = time.monotonic()
+    command = [str(native)]
+    if not metadata.get('openingOnly'):
+        command.append(str(root / 'project/reference.md'))
+    child = subprocess.Popen(command, cwd=root, env=os.environ, stdout=log, stderr=log)
     memory = ProcessMemory(child.pid, gateway, include_web_content=True)
     desktop = Client(child)
     step = 'startup'
@@ -303,14 +306,19 @@ def run(bundle, root):
             node.get_name() == 'Write a message. Enter sends; Shift+Enter starts a new line.'
             and desktop.showing(node) and node.get_editable_text_iface()))
         desktop.edit(composer, DRAFT)
+        composer_ms = round((time.monotonic() - launch_time) * 1000)
         entry = GioUnix.DesktopAppInfo.new_from_filename(str(
             prefix / 'share/applications/io.github.messon007.codexthreadstudio.Gnome.desktop'))
         assert entry
-        for filename, title, writable in [('reference.md', metadata['referenceTitle'], False),
-                                          ('large.md', 'Installed large Markdown', True),
-                                          ('large-crlf.md', 'Installed large Markdown', True)]:
+        # Normal runs open the reference at startup. For isolated timing,
+        # activate the same file only after the conversation accepts a draft.
+        files = [('reference.md', metadata['referenceTitle'], False)]
+        if not metadata.get('openingOnly'):
+            files.extend([('large.md', 'Installed large Markdown', True),
+                          ('large-crlf.md', 'Installed large Markdown', True)])
+        for filename, title, writable in files:
             path = root / 'project' / filename
-            if writable:
+            if writable or metadata.get('openingOnly'):
                 started = time.monotonic()
                 assert entry.launch([Gio.File.new_for_path(str(path))], None)
             wait('initial bounded Preview: ' + filename, lambda: ready() and status()
@@ -319,6 +327,10 @@ def run(bundle, root):
             assert f' · {controlled.GLib.format_size(path.stat().st_size)} · ' in status().get_name()
             continuous = preview_text(title).get_role_name() == 'text'
             opened = round((time.monotonic() - started) * 1000)
+            if metadata.get('openingOnly'):
+                assert desktop.contents(composer) == DRAFT
+                assert digest(path) == metadata[filename]['sha256']
+                break
             desktop.reading_mode('Source')
             source = wait('bounded initial Source', lambda: ready() and editor(False, '# ' + title))
             text = desktop.contents(source)
@@ -475,6 +487,14 @@ def run(bundle, root):
     assert measured['webContentProcessesObserved'] == 0, 'Native Markdown started a web content engine'
     assert not any(token in (root / 'app.log').read_text() for token in ['CRITICAL', 'panicked', 'Gtk-WARNING'])
     runtime.wait_for_provider_exit(root)
+    if metadata.get('openingOnly'):
+        result = dict(ok=True, installedPair=True, desktopEntryHandoff=True,
+                      draftRetained=True, modelTurns=0, memory=measured,
+                      launchToDraftMs=composer_ms, activationToPreviewMs=opened,
+                      bytes=path.stat().st_size)
+        (root/'opening.json').write_text(json.dumps(result, indent=2))
+        print(json.dumps(result), flush=True)
+        return
     result = dict(ok=True, installedPair=True, applicationHooks=False, gatewayOverride=False,
                   desktopEntryHandoff=True, boundedSourceEdit=True, exactOutlineLines=True, sourceKeyboardScroll=True,
                   independentClipboard=True, explicitSaveOnly=True, tablePaging=True,
@@ -489,6 +509,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--reference', type=Path)
+    parser.add_argument('--opening-only', action='store_true',
+                        help='Time the reference through the desktop entry after chat is ready')
     parser.add_argument('--reference-cell', type=int, nargs=2, metavar=('LINE', 'COLUMN'),
                         help='Check a long plain table value ending in a searchable suffix (both 1-based)')
     parser.add_argument('--private-root', type=Path)
@@ -501,23 +523,32 @@ def main():
         parser.error('--reference is required for an actual large Markdown report')
     reference = args.reference.resolve(strict=True)
     assert reference.is_file() and 4 * 1024 * 1024 < reference.stat().st_size < 128 * 1024 * 1024
+    if args.opening_only and args.reference_cell:
+        parser.error('--opening-only does not test cell selection')
     base = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or REPO / 'target/gnome-native-smoke')
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='release-large-', dir=base))
     runtime.create_profile(root)
     source_hash = digest(reference)
     shutil.copyfile(reference, root / 'project/reference.md')
-    rows = generate(root / 'project/large.md')
-    with (root / 'project/large.md').open('rb') as source, (root / 'project/large-crlf.md').open('wb') as target:
-        for line in source:
-            target.write(line.replace(b'\n', b'\r\n'))
-    metadata = dict(rows=rows, referenceCell=args.reference_cell)
-    for filename in ['reference.md', 'large.md', 'large-crlf.md']:
+    documents = ['reference.md']
+    metadata = dict(referenceCell=args.reference_cell, openingOnly=args.opening_only)
+    if not args.opening_only:
+        rows = generate(root / 'project/large.md')
+        with (root / 'project/large.md').open('rb') as source, (root / 'project/large-crlf.md').open('wb') as target:
+            for line in source:
+                target.write(line.replace(b'\n', b'\r\n'))
+        metadata['rows'] = rows
+        documents.extend(['large.md', 'large-crlf.md'])
+    for filename in documents:
         path = root / 'project' / filename
-        hs = headings(path)
-        metadata[filename] = dict(sha256=digest(path), lastHeading=[hs[-1][1], hs[-1][0]], headingLabels=[title for _,title in hs])
-    metadata['large.md']['tableLine'] = 5
-    metadata['large-crlf.md']['tableLine'] = 5
+        info = dict(sha256=digest(path))
+        if not args.opening_only:
+            hs = headings(path)
+            info.update(lastHeading=[hs[-1][1], hs[-1][0]], headingLabels=[title for _,title in hs])
+            if filename != 'reference.md':
+                info['tableLine'] = 5
+        metadata[filename] = info
     with reference.open(encoding='utf-8') as stream:
         metadata['referenceTitle'] = stream.readline().rstrip('\r\n').removeprefix('# ')
     (root / 'fixtures.json').write_text(json.dumps(metadata, indent=2))

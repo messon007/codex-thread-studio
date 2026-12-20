@@ -150,12 +150,12 @@ async fn capture(
         crate::annotations::chat_capture(item, "codex:native-smoke-thread", Some(quote.into()))?;
     let record = panel.smoke_save_source_capture(&expected).await?;
     if let Some(directory) = std::env::var_os("STUDIO_GNOME_SMOKE_DIR") {
-        smoke::capture_dialog(
-            &panel.dialog,
+        smoke::capture_panel(
+            &panel.panel.widget,
             &std::path::PathBuf::from(directory).join("chat-comment-dialog.png"),
         );
     }
-    panel.dialog.close();
+    panel.panel.close();
     until("saved library closed", || ui.annotations.borrow().is_none()).await?;
     Ok(record)
 }
@@ -216,7 +216,7 @@ pub(super) async fn run(
             return Err("Chat insertion lost draft, anchors or idempotence".into());
         }
         screenshot("chat-comments-restored.png");
-        panel.dialog.close();
+        panel.panel.close();
         until("restore library closed", || {
             ui.annotations.borrow().is_none()
         })
@@ -370,6 +370,7 @@ pub(super) async fn run(
     records.push(capture(ui, &widget, &routed, quote).await?);
     screenshot("chat-comments-captured.png");
     ui.select(Thread {
+        updated_ms: 0,
         id: "native-cache-thread".into(),
         parent: None,
         title: "Sibling".into(),

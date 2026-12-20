@@ -78,27 +78,6 @@ fn ready(ui: &Ui, backend: &str, thread: &str) -> bool {
         && s.options_loaded
         && s.selected.as_ref().is_some_and(|t| t.id == thread)
 }
-fn visible_text(widget: &gtk::Widget, text: &str, exclude: &gtk::Widget) -> bool {
-    if widget == exclude {
-        return false;
-    }
-    if widget.is_mapped()
-        && widget
-            .clone()
-            .downcast::<gtk::Label>()
-            .is_ok_and(|label| label.text() == text)
-    {
-        return true;
-    }
-    let mut child = widget.first_child();
-    while let Some(widget) = child {
-        if visible_text(&widget, text, exclude) {
-            return true;
-        }
-        child = widget.next_sibling();
-    }
-    false
-}
 async fn drop_transport(ui: &Ui, root: &Path, backend: &str) -> Result<u64, String> {
     let generation = ui.state.borrow().backend_generations[backend];
     flag(root, &format!("drop-{backend}"), true).await?;
@@ -471,7 +450,11 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         // Inspect the rendered toast label rather than the already-literal
         // status label. These diagnostics must never be parsed as Pango markup.
         until(ui, "literal diagnostic toast", || {
-            visible_text(ui.toast.upcast_ref(), diagnostic, ui.status.upcast_ref())
+            crate::acceptance_wait::visible_text(
+                ui.toast.upcast_ref(),
+                diagnostic,
+                ui.status.upcast_ref(),
+            )
         })
         .await?;
         crate::window_capture::capture(&ui.window, &root.join("literal-backend-diagnostic.png"))

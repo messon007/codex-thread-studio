@@ -128,8 +128,11 @@ def run(native,gateway,root):
         if index==1:keys([0xff54])
         keys([0xff0d])
     def settings(desktop,depth=None,behavior=None):
-        keys([0xffe3,ord(',')]);desktop.wait('Settings dialog',lambda:desktop.find(lambda n:n.get_role_name()=='dialog' and n.get_name()=='Settings' and desktop.showing(n)))
-        desktop.click('Sessions');desktop.wait('message flow',lambda:desktop.text('Message flow saved'))
+        keys([0xffe3, ord(',')])
+        dialog = desktop.wait('Settings dialog', lambda: desktop.find(
+            lambda n: n.get_role_name() == 'dialog' and n.get_name() == 'Settings' and desktop.showing(n)))
+        desktop.click('Chat', parent=dialog)
+        desktop.wait('message flow', lambda: desktop.text('Message flow saved'))
         if depth is not None:choose(desktop,'Message queue depth',depth,['1 message','2 messages','3 messages'])
         if behavior is not None:choose(desktop,'Continue behavior',behavior,['Session model draft · review first','Ollama draft · review first','Quick send · random prompt'])
     def request_close(desktop):

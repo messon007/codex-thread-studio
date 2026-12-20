@@ -13,31 +13,64 @@ pub fn toolbar(spacing: i32) -> adw::WrapBox {
         .build()
 }
 
+/// Keep all four navigation buttons on one row. Let a localized page
+/// notice wrap within the remaining space, or move the group as a whole.
+pub fn text_pager() -> (adw::WrapBox, gtk::Label, gtk::Box) {
+    let bar = toolbar(4);
+    bar.set_wrap_policy(adw::WrapPolicy::Minimum);
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .width_chars(10)
+        .build();
+    label.add_css_class("caption");
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    buttons.set_valign(gtk::Align::Center);
+    bar.append(&label);
+    bar.append(&buttons);
+    (bar, label, buttons)
+}
+
 /// Keep the selected value compact without truncating model IDs or popup text.
 pub fn string_selector(dropdown: &gtk::DropDown, characters: i32) {
-    string_selector_impl(dropdown, characters, false, None);
+    string_selector_impl(dropdown, characters, SelectorLabels::Literal);
+}
+
+#[derive(Clone, Copy)]
+enum SelectorLabels {
+    Literal,
+    Ui(Option<&'static str>),
+    DefaultFirst,
+}
+
+impl SelectorLabels {
+    fn key(self, position: u32, text: &str) -> Option<String> {
+        match self {
+            Self::Literal => None,
+            Self::DefaultFirst if position != 0 => None,
+            Self::DefaultFirst | Self::Ui(None) => Some(text.to_owned()),
+            Self::Ui(Some(context)) => Some(format!("{context}\u{4}{text}")),
+        }
+    }
+}
+
+/// Only row zero belongs to Studio. Other rows are provider identifiers,
+/// including IDs that happen to be identical to a translated label.
+pub fn provider_selector(dropdown: &gtk::DropDown, characters: i32) {
+    string_selector_impl(dropdown, characters, SelectorLabels::DefaultFirst);
 }
 /// UI-owned choices keep the same bounded/wrapped popup and selection marker.
-/// Model names use `string_selector` and remain literal, even if they match a key.
+/// Use provider_selector for a UI default followed by provider identifiers.
 pub fn ui_string_selector(
     dropdown: &gtk::DropDown,
     characters: i32,
     context: Option<&'static str>,
 ) {
-    string_selector_impl(dropdown, characters, true, context);
+    string_selector_impl(dropdown, characters, SelectorLabels::Ui(context));
 }
-fn string_selector_impl(
-    dropdown: &gtk::DropDown,
-    characters: i32,
-    ui: bool,
-    context: Option<&'static str>,
-) {
-    fn factory(
-        characters: i32,
-        popup: bool,
-        ui: bool,
-        context: Option<&'static str>,
-    ) -> gtk::SignalListItemFactory {
+fn string_selector_impl(dropdown: &gtk::DropDown, characters: i32, labels: SelectorLabels) {
+    fn factory(characters: i32, popup: bool, labels: SelectorLabels) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(move |_, object| {
             let item = object.downcast_ref::<gtk::ListItem>().unwrap();
@@ -93,13 +126,10 @@ fn string_selector_impl(
                 .and_downcast::<gtk::StringObject>()
                 .map(|s| s.string())
                 .unwrap_or_default();
+            let key = labels.key(item.position(), &text);
             for property in ["label", "tooltip-text"] {
-                if ui {
-                    let key = context.map_or_else(
-                        || text.to_string(),
-                        |context| format!("{context}\u{4}{text}"),
-                    );
-                    crate::i18n_ui::bind(&label, property, &key);
+                if let Some(key) = key.as_deref() {
+                    crate::i18n_ui::bind(&label, property, key);
                 } else {
                     crate::i18n_ui::literal(&label, property, &text);
                 }
@@ -107,9 +137,21 @@ fn string_selector_impl(
         });
         factory
     }
-    dropdown.set_factory(Some(&factory(characters, false, ui, context)));
-    dropdown.set_list_factory(Some(&factory(64, true, ui, context)));
+    dropdown.set_factory(Some(&factory(characters, false, labels)));
+    dropdown.set_list_factory(Some(&factory(64, true, labels)));
     dropdown.set_valign(gtk::Align::Center);
+}
+
+#[test]
+fn provider_identifiers_stay_literal_even_when_they_match_a_label() {
+    let labels = SelectorLabels::DefaultFirst;
+    assert_eq!(
+        labels.key(0, "Default model").as_deref(),
+        Some("Default model")
+    );
+    assert_eq!(labels.key(1, "Default model"), None);
+    assert_eq!(labels.key(1, "High"), None);
+    assert_eq!(labels.key(2, "Search results {count} 中文"), None);
 }
 
 /// Keep linked mode buttons usable with large fonts in a narrow document pane.

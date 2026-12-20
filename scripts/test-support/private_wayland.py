@@ -134,6 +134,7 @@ class OwnedMutterInput:
         self.target=owner
         self.path=self.bus.call_sync(self.target,'/org/gnome/Mutter/RemoteDesktop',self.service,'CreateSession',None,GLib.VariantType.new('(o)'),Gio.DBusCallFlags.NONE,3000,None).unpack()[0]
         self.call('Start')
+        self._pointer_started = False
 
     def call(self,method,args=None):
         return self.bus.call_sync(self.target,self.path,self.service+'.Session',method,args,None,self.Gio.DBusCallFlags.NONE,3000,None)
@@ -219,6 +220,14 @@ class OwnedMutterInput:
         if button not in (272,273,274):raise RuntimeError('Unsupported private pointer button')
         if not all(math.isfinite(v) for v in [x,y,dx,dy]) or not (0<=x<1600 and 0<=y<1000 and 0<=x+dx<1600 and 0<=y+dy<1000):
             raise RuntimeError('Pointer coordinates escape the owned 1600x1000 monitor')
+        if not self._pointer_started:
+            # Mutter adds the virtual pointer on its first motion. Give GTK
+            # time to bind wl_pointer before positioning it and pressing.
+            # Otherwise the first event after keyboard-only navigation can
+            # be a motion in the middle of the drag, with no button press.
+            self.call('NotifyPointerMotionRelative', self.GLib.Variant('(dd)', (1.0, 1.0)))
+            time.sleep(.12)
+            self._pointer_started = True
         self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(-10000.0,-10000.0)))
         self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(x,y)))
         time.sleep(.04)
@@ -266,6 +275,19 @@ def isolated_environment(environment, headless=False):
             # Private portal/GVfs services can leave disconnected FUSE mounts
             # after their session bus exits. Detach only owned, typed mounts.
             detach_owned_mounts(directory)
+
+
+def run_private_fixture(argv):
+    """Run a GUI fixture and its process sampler together inside a private compositor."""
+    import sys
+    with tempfile.TemporaryDirectory(prefix='image-wayland-') as home:
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home+'/config',
+                   XDG_CACHE_HOME=home+'/cache', XDG_DATA_HOME=home+'/data', GIO_USE_VFS='local')
+        with isolated_environment(env, headless=True) as private:
+            subprocess.run(['dbus-run-session', '--', 'mutter', '--headless', '--wayland', '--no-x11',
+                            '--wayland-display', 'studio-test', '--virtual-monitor', '1600x1000',
+                            '--', sys.executable, *argv, '--inside-private-display'],
+                           env=private, check=True, timeout=180)
 
 
 def detach_owned_mounts(directory):

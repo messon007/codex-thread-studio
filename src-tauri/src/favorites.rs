@@ -84,8 +84,38 @@ pub fn initialize(path: &Path) -> Result<(), String> {
     connection(path).map(|_| ())
 }
 
-pub fn list(path: &Path, query: &str, limit: usize) -> Result<FavoriteList, String> {
-    let items = load_all(&connection(path)?)?;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Session<'a> {
+    backend: &'a str,
+    thread: &'a str,
+}
+
+impl<'a> Session<'a> {
+    pub fn parse(
+        backend: Option<&'a str>,
+        thread: Option<&'a str>,
+    ) -> Result<Option<Self>, &'static str> {
+        match (backend, thread) {
+            (None, None) => Ok(None),
+            (Some(backend), Some(thread))
+                if valid_backend_id(backend)
+                    && !thread.trim().is_empty()
+                    && thread.len() <= 256 =>
+            {
+                Ok(Some(Self { backend, thread }))
+            }
+            _ => Err("A favorites session requires both a backend and a thread ID"),
+        }
+    }
+}
+
+pub fn list(
+    path: &Path,
+    query: &str,
+    limit: usize,
+    session: Option<Session<'_>>,
+) -> Result<FavoriteList, String> {
+    let items = load_all(&connection(path)?, session)?;
     let all_total = items.len();
     let query = query.trim().to_lowercase();
     let matches = items
@@ -120,10 +150,17 @@ pub fn list(path: &Path, query: &str, limit: usize) -> Result<FavoriteList, Stri
     })
 }
 
-pub fn count(path: &Path) -> Result<usize, String> {
-    connection(path)?
-        .query_row("SELECT COUNT(*) FROM favorites", [], |row| row.get(0))
-        .map_err(|error| error.to_string())
+pub fn count(path: &Path, session: Option<Session<'_>>) -> Result<usize, String> {
+    let db = connection(path)?;
+    match session {
+        None => db.query_row("SELECT COUNT(*) FROM favorites", [], |row| row.get(0)),
+        Some(scope) => db.query_row(
+            "SELECT COUNT(*) FROM favorites WHERE backend = ?1 AND thread_id = ?2",
+            params![scope.backend, scope.thread],
+            |row| row.get(0),
+        ),
+    }
+    .map_err(sql_error)
 }
 
 pub fn insert(path: &Path, favorite: Favorite) -> Result<Favorite, String> {
@@ -207,7 +244,7 @@ pub fn find(path: &Path, id: &str) -> Result<Option<Favorite>, String> {
 }
 
 pub fn export_markdown(path: &Path) -> Result<String, String> {
-    let items = load_all(&connection(path)?)?;
+    let items = load_all(&connection(path)?, None)?;
     let mut output = format!(
         "# Codex Thread Studio Favorites\n\nExported favorites: {}\n",
         items.len()
@@ -298,14 +335,17 @@ fn connection(path: &Path) -> Result<Connection, String> {
         .parent()
         .ok_or_else(|| "favorites database path has no parent directory".to_string())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let connection = Connection::open(path).map_err(sql_error)?;
+    let mut connection = Connection::open(path).map_err(sql_error)?;
     connection
         .busy_timeout(Duration::from_secs(3))
         .map_err(sql_error)?;
     connection
+        .execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(sql_error)?;
+    let schema = connection.transaction().map_err(sql_error)?;
+    schema
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS favorites (
+            "CREATE TABLE IF NOT EXISTS favorites (
                id TEXT PRIMARY KEY,
                scope TEXT NOT NULL,
                backend TEXT NOT NULL,
@@ -328,6 +368,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
                WHERE scope = 'message';",
         )
         .map_err(sql_error)?;
+    schema.commit().map_err(sql_error)?;
     Ok(connection)
 }
 
@@ -356,16 +397,30 @@ fn insert_row(connection: &Connection, favorite: &Favorite) -> rusqlite::Result<
     )
 }
 
-fn load_all(connection: &Connection) -> Result<Vec<Favorite>, String> {
+fn load_all(
+    connection: &Connection,
+    session: Option<Session<'_>>,
+) -> Result<Vec<Favorite>, String> {
+    // Apply scope before decoding bodies and before the search result limit.
+    // Excerpts share the same source key as whole responses.
+    let filter = if session.is_some() {
+        "WHERE backend = ?1 AND thread_id = ?2"
+    } else {
+        ""
+    };
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT id, scope, backend, thread_id, thread_title, project_path,
                     turn_id, item_id, title, question, content, note, tags_json, created_at
-             FROM favorites ORDER BY created_at DESC, id ASC",
-        )
+             FROM favorites {filter} ORDER BY created_at DESC, id ASC"
+        ))
         .map_err(sql_error)?;
+    let bindings = session.map(|s| [s.backend, s.thread]);
     let rows = statement
-        .query_map([], favorite_from_row)
+        .query_map(
+            rusqlite::params_from_iter(bindings.into_iter().flatten()),
+            favorite_from_row,
+        )
         .map_err(sql_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sql_error)
@@ -499,6 +554,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_boundary_precedes_search_and_limit_and_includes_excerpts() {
+        let path = database("favorites-scopes");
+        let scope = Session::parse(Some("codex"), Some("thread-1")).unwrap();
+        for (backend, thread) in [
+            (None, Some("thread-1")),
+            (Some("codex"), None),
+            (Some("codex"), Some("  ")),
+            (Some(""), Some("thread-1")),
+        ] {
+            assert!(Session::parse(backend, thread).is_err());
+        }
+        assert_eq!(Session::parse(None, None).unwrap(), None);
+        let mut a = favorite("a", "Foreign", "hidden");
+        a.backend = "opencode".into();
+        let mut b = favorite("b", "Other", "hidden");
+        b.thread_id = "other".into();
+        let mut c = favorite("c", "Selected", "visible");
+        c.scope = "selection".into();
+        for item in [a, b, c, favorite("d", "Entire", "visible")] {
+            insert(&path, item).unwrap();
+        }
+        assert_eq!(count(&path, None).unwrap(), 4);
+        assert_eq!(count(&path, scope).unwrap(), 2);
+        let filtered = list(&path, "VISIBLE", 1, scope).unwrap();
+        assert_eq!((filtered.total, filtered.all_total), (2, 2));
+        assert_eq!(filtered.items[0].id, "c");
+        assert_eq!(list(&path, "hidden", 5, scope).unwrap().total, 0);
+        assert_eq!(list(&path, "hidden", 5, None).unwrap().total, 2);
+        cleanup(&path);
+    }
+
     fn database(name: &str) -> std::path::PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -536,11 +623,11 @@ mod tests {
     #[test]
     fn stores_searches_updates_and_exports_sqlite_favorites() {
         let path = database("crud");
-        assert_eq!(count(&path).unwrap(), 0);
+        assert_eq!(count(&path, None).unwrap(), 0);
         insert(&path, favorite("a", "Architecture", "A durable event log")).unwrap();
         insert(&path, favorite("b", "Testing", "A regression suite")).unwrap();
-        assert_eq!(count(&path).unwrap(), 2);
-        assert_eq!(list(&path, "event", 20).unwrap().items[0].id, "a");
+        assert_eq!(count(&path, None).unwrap(), 2);
+        assert_eq!(list(&path, "event", 20, None).unwrap().items[0].id, "a");
         let mut changed = find(&path, "a").unwrap().unwrap();
         changed.note = "Updated note".to_string();
         update(&path, "a", changed).unwrap();
@@ -549,7 +636,7 @@ mod tests {
         assert!(markdown.contains("# Codex Thread Studio Favorites"));
         assert!(markdown.contains("A durable event log"));
         remove(&path, "a").unwrap();
-        assert_eq!(count(&path).unwrap(), 1);
+        assert_eq!(count(&path, None).unwrap(), 1);
         cleanup(&path);
     }
 

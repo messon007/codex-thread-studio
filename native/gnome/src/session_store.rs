@@ -60,6 +60,9 @@ impl Store {
             self.sections_changed(0, added);
         }
     }
+    pub fn same_sections(&self, sections: &[Section]) -> bool {
+        self.imp().sections.borrow().as_slice() == sections
+    }
     pub fn remove_all(&self) {
         self.replace(Vec::new(), Vec::new());
     }
@@ -75,8 +78,8 @@ impl Store {
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(6)
-                .margin_top(16)
-                .margin_bottom(5)
+                .margin_top(4)
+                .margin_bottom(3)
                 .margin_start(12)
                 .margin_end(12)
                 .accessible_role(gtk::AccessibleRole::Heading)

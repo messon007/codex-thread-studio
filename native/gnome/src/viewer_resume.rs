@@ -38,6 +38,8 @@ fn decode<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, String> {
 struct Table {
     #[serde(flatten)]
     target: Target,
+    #[serde(default)]
+    visit: bool,
     delimiter: Option<String>,
     sheet: usize,
     sql: Option<String>,
@@ -52,25 +54,41 @@ pub async fn table(api: &Api, body: Value) -> Result<tables::Reply, String> {
     {
         return Err("Table recovery exceeds its presentation budget".into());
     }
-    let tables::Reply::Opened(mut opened)=Box::pin(tables::execute(api,"open",json!({"operation":"open","root":request.target.root,"path":request.target.path,"delimiter":request.delimiter}))).await? else { unreachable!() };
+    let tables::Reply::Opened(mut opened) = Box::pin(tables::execute(api,"open",
+        json!({"operation":"open","root":request.target.root,"path":request.target.path,"delimiter":request.delimiter})
+    )).await? else { unreachable!() };
     let id = opened.id.clone();
-    let result=async {
-        request.target.matches(&opened.hash,&opened.path)?;
-        if request.sheet>=opened.sheets.len() { return Err("Table worksheet changed while disconnected".into()); }
-        let mut page=if let Some(sql)=request.sql {
-            let tables::Reply::Page(page)=Box::pin(tables::execute(api,"query",json!({"operation":"query","id":id,"sheet":request.sheet,"sql":sql}))).await? else { unreachable!() };
-            page
-        } else if request.sheet>0 {
-            let tables::Reply::Page(page)=Box::pin(tables::execute(api,"page",json!({"operation":"page","id":id,"sheet":request.sheet,"offset":0}))).await? else { unreachable!() };
-            page
-        } else { std::sync::Arc::new(opened.page) };
-        let offset=request.offset.min(page.total.saturating_sub(1))/page.page_size*page.page_size;
-        if page.offset!=offset {
-            let tables::Reply::Page(next)=Box::pin(tables::execute(api,"page",json!({"operation":"page","id":id,"sheet":request.sheet,"query":page.query_id,"offset":offset}))).await? else { unreachable!() };
-            page=next;
+    let result = async {
+        if let Err(error) = request.target.matches(&opened.hash, &opened.path) {
+            // A newly authorized visit may display a replacement's raw data.
+            // A reconnect must leave the retained snapshot intact instead.
+            if request.visit {
+                return Ok(tables::Reply::Opened(opened));
+            }
+            return Err(error);
         }
-        if page.document_id!=id || page.sheet!=request.sheet { return Err("Recovered table page belongs to another view".into()); }
-        opened.page=std::sync::Arc::try_unwrap(page).map_err(|_|"Recovery page is still in use".to_owned())?;
+        if request.sheet >= opened.sheets.len() {
+            return Err("Table worksheet changed while disconnected".into());
+        }
+        let page = if let Some(sql) = request.sql {
+            let tables::Reply::Page(page) = Box::pin(tables::execute(api,"query",
+                json!({"operation":"query","id":id,"sheet":request.sheet,"sql":sql})
+            )).await? else { unreachable!() };
+            page
+        } else {
+            std::sync::Arc::new(opened.page)
+        };
+        // Native tables round and clamp offsets against the requested sheet.
+        let page = if page.sheet != request.sheet || page.offset != request.offset {
+            let tables::Reply::Page(next) = Box::pin(tables::execute(api,"page",
+                json!({"operation":"page","id":id,"sheet":request.sheet,"query":page.query_id,"offset":request.offset})
+            )).await? else { unreachable!() };
+            next
+        } else { page };
+        if page.document_id != id || page.sheet != request.sheet {
+            return Err("Recovered table page belongs to another view".into());
+        }
+        opened.page = std::sync::Arc::try_unwrap(page).map_err(|_|"Recovery page is still in use".to_owned())?;
         Ok(tables::Reply::Opened(opened))
     }.await;
     if result.is_err() {

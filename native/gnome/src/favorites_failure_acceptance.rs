@@ -86,7 +86,7 @@ impl Favorites {
             !self.new.get() && !self.dirty.get() && self.write_serial.get() == 0
         })
         .await?;
-        until("mapped library", || self.dialog.is_mapped()).await?;
+        until("mapped library", || self.panel.widget.is_mapped()).await?;
         self.title.set_text("UNSAVED failure draft 中文😀");
         for (call, name, failure) in [
             (5, "failed-favorites", true),
@@ -101,13 +101,13 @@ impl Favorites {
             let serial = self.export_serial.get();
             self.gateway_failed("Simulated connection loss during admitted local write");
             self.event(serial, Err("Duplicate late gateway response".into()));
-            self.dialog.close();
+            self.panel.close();
             self.export();
             glib::timeout_future(Duration::from_millis(80)).await;
             if self.export_serial.get() != serial
                 || !self.export_writing.get()
                 || self.export.is_sensitive()
-                || !self.dialog.is_mapped()
+                || !self.panel.widget.is_mapped()
                 || self.feedback.blocks_close()
             {
                 return Err(
@@ -165,16 +165,17 @@ impl Favorites {
         {
             return Err("Resumed local write lost its immutable persisted data".into());
         }
-        self.dialog.close();
+        self.panel.close();
         let parent = self
-            .dialog
+            .panel
+            .widget
             .root()
             .and_downcast::<adw::ApplicationWindow>()
             .ok_or("Favorites parent missing")?;
         let alert = Self::alert(&parent).await?;
         Self::respond(&alert, "Discard")?;
         until("discarded metadata and closed library", || {
-            !self.dialog.is_mapped() && parent.visible_dialog().is_none()
+            !self.panel.widget.is_mapped() && parent.visible_dialog().is_none()
         })
         .await?;
         Ok(

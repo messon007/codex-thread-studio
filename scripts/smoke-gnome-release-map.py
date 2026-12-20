@@ -40,16 +40,58 @@ def run(bundle,root):
         desktop.wait('focused Map menu action',lambda:desktop.find(lambda n:n.get_name()=='Session Map' and n.get_state_set().contains(desktop.api.StateType.FOCUSED)))
         press(0xff0d)
         desktop.wait('installed goal',lambda:desktop.text('Installed Map 中文😀'))
-        desktop.wait('initial progress',lambda:desktop.text('0 / 2 · rev 1'))
-        desktop.click('Root topic');desktop.wait('set current',lambda:desktop.text('0 / 2 · rev 2'))
-        def root_done():
-            for node in desktop.tree():
-                if node.get_name()!='Mark done' or not desktop.showing(node) or not desktop.sensitive(node):continue
-                parent=node.get_parent()
-                if parent and any(parent.get_child_at_index(i).get_name()=='Root topic' for i in range(parent.get_child_count())):return node
-        desktop.activate(desktop.wait('root completion button',root_done));desktop.wait('human Done',lambda:desktop.text('1 / 2 · rev 3'))
-        desktop.click('Undo Map change');desktop.wait('undo completion',lambda:desktop.text('0 / 2 · rev 4'))
+        def progress(count,revision):
+            return desktop.text(f'{count}/2 completed') and desktop.text(f'rev {revision}')
+        desktop.wait('initial progress',lambda:progress(0,1))
+        desktop.click('Root topic')
+        desktop.wait('set current',lambda:progress(0,2))
+        row=desktop.wait('root topic',lambda:desktop.find(
+            lambda n:n.get_role_name()=='button' and n.get_name()=='Root topic' and desktop.showing(n)))
+        desktop.click('Item actions',parent=row.get_parent())
+        desktop.click('Done')
+        desktop.wait('human Done',lambda:progress(1,3))
+        desktop.click('Map actions')
+        desktop.click('Undo Map change')
+        desktop.wait('undo completion',lambda:progress(0,4))
+        def composer():
+            return desktop.find(lambda n:n.get_role_name()=='text' and desktop.showing(n)
+                                and n.get_name().startswith('Write a message.'))
+        def sidebar():
+            if not desktop.find(lambda n:n.get_name()=='All' and desktop.showing(n)):
+                desktop.click('Toggle session sidebar')
+                desktop.wait('sidebar shown',lambda:desktop.text('All'))
+        def select(title,goal,previous,draft):
+            sidebar()
+            def row():
+                for label in desktop.tree():
+                    if label.get_name()!=title or label.get_role_name()!='label' or not desktop.showing(label):
+                        continue
+                    node=label.get_parent()
+                    while node and node.get_role_name() not in ('frame','application'):
+                        if node.get_role_name()=='list item':
+                            return node
+                        node=node.get_parent()
+            desktop.select_list_row(desktop.wait('select '+title,row))
+            desktop.wait('provider-specific map '+title,lambda:desktop.text(goal) and not desktop.text(previous))
+            desktop.wait('restored draft '+title,lambda:composer() and desktop.contents(composer())==draft)
+        draft='Codex unsent · 中文😀 '
+        other='OpenCode unsent'
+        desktop.edit(desktop.wait('Codex draft field',composer),draft)
+        sidebar()
+        desktop.click('All')
+        for i in range(2):
+            select('OpenCode target','OpenCode independent map','Installed Map 中文😀',other if i else '')
+            desktop.wait('OpenCode item',lambda:desktop.text('OpenCode only topic') and not desktop.text('Root topic'))
+            if not i:
+                desktop.click('Map actions')
+                desktop.wait('OpenCode map actions',lambda:desktop.text('Reload Map'))
+                assert not desktop.text('Update with AI') and not desktop.text('Generate with AI')
+                desktop.click('Reload Map')
+                desktop.edit(composer(),other)
+            select('Native target','Installed Map 中文😀','OpenCode independent map',draft)
+            desktop.wait('restored revision',lambda:progress(0,4) and desktop.text('Root topic'))
         desktop.click('Close Session Map');desktop.wait('pane closed',lambda:not desktop.text('Installed Map 中文😀'))
+        assert desktop.contents(composer())==draft
         desktop.click('Main menu');desktop.click('Settings…')
         desktop.wait('settings opened from named action',lambda:desktop.find(lambda n:n.get_role_name()=='dialog' and n.get_name()=='Settings' and desktop.showing(n)))
         assert not desktop.find(lambda n:n.get_role_name()=='menu item' and n.get_name()=='Settings…' and desktop.showing(n)),'Menu did not dismiss after opening settings'
@@ -66,20 +108,33 @@ def run(bundle,root):
     with sqlite3.connect(root/'config/codex-thread-studio/session-maps.sqlite3') as database:
         assert database.execute("SELECT revision,current_item_id FROM session_maps WHERE backend='codex' AND thread_id='target'").fetchone()==(4,'root')
         assert database.execute("SELECT COUNT(*) FROM session_map_items WHERE state='done'").fetchone()==(0,)
+        assert database.execute("SELECT revision,goal FROM session_maps WHERE backend='opencode' AND thread_id='target'").fetchone()==(1,'OpenCode independent map')
+    oc_requests=[json.loads(line) for line in (root/'opencode-requests.jsonl').read_text().splitlines()]
+    assert any(r['path']=='/session/target/message' for r in oc_requests)
+    assert not any(r['method']=='POST' and r['path'].endswith(('/prompt_async','/message')) for r in oc_requests)
     assert not fixture.runtime.starts(root),'Manual installed Map controls started a model turn'
-    assert not any(token in (root/'installed.log').read_text() for token in ['CRITICAL','panicked','Gtk-WARNING'])
-    for name in ['backend.pid','opencode.pid']:
-        if (root/name).exists():fixture.runtime.until(lambda:not Path('/proc',(root/name).read_text().strip()).exists(),seconds=10)
-    result=dict(ok=True,installedPair=True,noApplicationHooks=True,noGatewayOverride=True,mainMenu=True,namedMenuActions=True,menuKeyboardNavigation=True,menuDialogFocus=True,currentTopic=True,humanDone=True,undo=True,closePane=True,persistedRevision=4,modelTurns=0,memory=measured,artifacts=str(root))
+    assert not any(token in (root/'installed.log').read_text() for token in ['CRITICAL','panicked','Gtk-WARNING','AssertionError','Traceback (most recent call last)'])
+    fixture.runtime.wait_for_provider_exit(root)
+    result=dict(ok=True,installedPair=True,noApplicationHooks=True,noGatewayOverride=True,mainMenu=True,namedMenuActions=True,menuKeyboardNavigation=True,menuDialogFocus=True,providerScopedMap=True,providerScopedDraft=True,currentTopic=True,humanDone=True,undo=True,closePane=True,persistedRevision=4,modelTurns=0,memory=measured,artifacts=str(root))
     (root/'installed-map-result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('bundle');parser.add_argument('--private-root');args=parser.parse_args();resource.setrlimit(resource.RLIMIT_CORE,(0,0));bundle=Path(args.bundle).resolve()
     if args.private_root:return run(bundle,Path(args.private_root))
     for name in ['codex-thread-studio-gnome','codex-thread-studio-gateway']:assert (bundle/name).is_file(),name
     base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke');base.mkdir(parents=True,exist_ok=True);root=Path(tempfile.mkdtemp(prefix='release-map-',dir=base));fixture.runtime.create_profile(root)
-    fixture.runtime.fixture.BACKEND=fixture.codex();oc=root/'fake-opencode.py';oc.write_text(fixture.runtime.OPENCODE);oc.chmod(0o700)
+    fixture.runtime.fixture.BACKEND=fixture.codex();oc=root/'fake-opencode.py';oc.write_text(
+        fixture.runtime.IDLE_OPENCODE.replace("session('oc-target')","session('target')")
+        .replace("'title':'Native '+identity","'title':'OpenCode '+identity")
+        .replace("        if path=='/global/health':",
+                 "        if path=='/config/providers':return self.response({'providers':[],'default':{}})\n        if path=='/global/health':"));oc.chmod(0o700)
     api=fixture.runtime.fixture.Gateway(bundle/'codex-thread-studio-gateway',root,'codex',oc)
-    try:fixture.create_map(api,goal='Installed Map 中文😀')
+    try:
+        fixture.create_map(api,goal='Installed Map 中文😀')
+        # Identical raw thread IDs must never alias across providers.
+        status,reply=api.api('/studio/session-map',dict(backend='opencode',threadId='target',
+            goal='OpenCode independent map',definitionOfDone='Reviewed',structure='hierarchy',
+            items=[dict(id='root',title='OpenCode only topic')]))
+        assert status==201,(status,reply)
     finally:api.close()
     code=root/'fake-codex.py';code.write_text(fixture.codex());code.chmod(0o700)
     (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target')))

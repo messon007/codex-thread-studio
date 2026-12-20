@@ -294,8 +294,11 @@ fn table(
                     crate::table_cell::widget(cell, follow.clone(), configure, cell_images.clone());
                 label.set_width_chars(8);
                 label.set_max_width_chars(28);
-                label.set_lines(3);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                // Keep the shared excerpt limit and full-cell action. Short
+                // cells must stay readable even when they wrap at this width.
+                if cell.preview.is_some() {
+                    label.set_lines(label.lines().min(3));
+                }
                 item.set_child(Some(&widget));
             }
         });
@@ -330,7 +333,7 @@ fn table(
         .propagate_natural_width(false)
         .build();
     let result = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let toolbar = crate::adaptive::toolbar(6);
+    let toolbar = crate::table_columns_ui::toolbar();
     let status = gtk::Label::builder().hexpand(true).xalign(0.0).build();
     let previous = gtk::Button::from_icon_name("go-previous-symbolic");
     previous.set_tooltip_text(Some("Previous table page"));
@@ -441,7 +444,7 @@ fn table(
     update(0);
     result.upcast()
 }
-fn picture(image: &crate::diagram::Image, inline: bool, alternative: &str) -> gtk::Widget {
+fn diagram_picture(image: &crate::diagram::Image, alternative: &str) -> gtk::Widget {
     let texture = gdk::MemoryTexture::new(
         image.width as i32,
         image.height as i32,
@@ -449,7 +452,7 @@ fn picture(image: &crate::diagram::Image, inline: bool, alternative: &str) -> gt
         &glib::Bytes::from_owned(image.pixels.clone()),
         image.width as usize * 4,
     );
-    let height = if inline { 30 } else { 90 };
+    let height = 90;
     let width = (image.width as f64 / image.height as f64 * height as f64)
         .ceil()
         .clamp(1.0, 720.0) as i32;
@@ -635,7 +638,9 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
                 }
                 container.upcast()
             }
-            ObjectKind::Math { .. } if document.quick.is_some() => {
+            // Inline formulas in continuous documents and short paragraphs
+            // share the Pango font size and the worker's measured baseline.
+            ObjectKind::Math { .. } => {
                 let image = prepared.images[index]
                     .as_ref()
                     .ok_or("Missing math image")?;
@@ -646,15 +651,8 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
                 ));
                 math.upcast()
             }
-            ObjectKind::Math { .. } => picture(
-                prepared.images[index]
-                    .as_ref()
-                    .ok_or("Missing formula raster")?,
-                true,
-                &object.alternative,
-            ),
             ObjectKind::Diagram { kind, source } => match &prepared.images[index] {
-                Some(image) => picture(image, false, &object.alternative),
+                Some(image) => diagram_picture(image, &object.alternative),
                 None => diagrams.as_ref().unwrap()(kind, source)?,
             },
         };
@@ -816,20 +814,15 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
     if let Some(bold) = &inline_tags[0] {
         bold.set_priority(buffer.tag_table().size() - 1);
     }
-    for link in &document.links {
-        let tag = gtk::TextTag::builder()
-            .underline(gtk::pango::Underline::Single)
-            .foreground("#007f79")
-            .build();
-        if document.quick.is_some() {
-            tag.set_foreground_rgba(Some(&adw::StyleManager::default().accent_color_rgba()));
+    if !document.links.is_empty() {
+        let tag = crate::appearance_ui::link_tag(&buffer);
+        for link in &document.links {
+            buffer.apply_tag(
+                &tag,
+                &buffer.iter_at_offset(link.characters.start as i32),
+                &buffer.iter_at_offset(link.characters.end as i32),
+            );
         }
-        buffer.tag_table().add(&tag);
-        buffer.apply_tag(
-            &tag,
-            &buffer.iter_at_offset(link.characters.start as i32),
-            &buffer.iter_at_offset(link.characters.end as i32),
-        );
     }
     #[cfg(debug_assertions)]
     construction_us.push(("styles", construction_started.elapsed().as_micros()));
@@ -864,10 +857,6 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
         open,
     );
     widget.insert_action_group("rich", Some(&actions));
-    let menu = gio::Menu::new();
-    menu.append(Some("Open link at cursor"), Some("rich.open-link"));
-    widget.set_extra_menu(Some(&menu));
-    crate::i18n_ui::menu_label(&menu, 0, "Open link at cursor");
     if document.quick.is_some() {
         crate::translation_ui::bind(&widget);
     } else {
@@ -1122,6 +1111,26 @@ pub(crate) fn quick_projection(view: &gtk::TextView) -> Option<Arc<flow::Project
 }
 fn projected_drag(view: &gtk::TextView) {
     use glib::translate::IntoGlib;
+    // Match GtkTextView's selection drag hit test, including the closest
+    // insertion position in a line margin. gtk-rs returns None off glyphs,
+    // discarding the valid nearest iterator GTK uses to start its raw drag.
+    fn drag_position(view: &gtk::TextView, x: f64, y: f64) -> gtk::TextIter {
+        use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+        let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let mut iter = view.buffer().start_iter();
+        // SAFETY: both objects are live on the GTK thread. The public GTK
+        // function writes to our initialized iterator synchronously. Its
+        // boolean indicates a glyph hit, not whether a caret was located.
+        unsafe {
+            gtk::ffi::gtk_text_view_get_iter_at_location(
+                view.to_glib_none().0,
+                iter.to_glib_none_mut().0,
+                x,
+                y,
+            );
+        }
+        iter
+    }
     fn selected(view: &gtk::TextView, x: f64, y: f64) -> Option<gdk::ContentProvider> {
         let buffer = view.buffer();
         let projected = buffer.downcast_ref::<primary_selection::Buffer>()?;
@@ -1136,16 +1145,7 @@ fn projected_drag(view: &gtk::TextView) {
             return None;
         }
         let (a, b) = buffer.selection_bounds()?;
-        let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        let (iter, _) = view.iter_at_position(x, y)?;
-        let rect = view.iter_location(&iter);
-        if iter.offset() < a.offset()
-            || iter.offset() >= b.offset()
-            || x < rect.x()
-            || x >= rect.x() + rect.width()
-            || y < rect.y()
-            || y >= rect.y() + rect.height()
-        {
+        if !drag_position(view, x, y).in_range(&a, &b) {
             return None;
         }
         if source.quick.is_some() {
@@ -1275,14 +1275,7 @@ fn projected_drag(view: &gtk::TextView) {
                         if let Some((x, y)) = source.point(None).filter(|(x, y)| {
                             !view.drag_check_threshold(sx as i32, sy as i32, *x as i32, *y as i32)
                         }) {
-                            let (x, y) = view.window_to_buffer_coords(
-                                gtk::TextWindowType::Widget,
-                                x as i32,
-                                y as i32,
-                            );
-                            if let Some((iter, _)) = view.iter_at_position(x, y) {
-                                view.buffer().place_cursor(&iter);
-                            }
+                            view.buffer().place_cursor(&drag_position(&view, x, y));
                         }
                     }
                 }

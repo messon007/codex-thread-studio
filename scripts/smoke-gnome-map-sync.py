@@ -102,7 +102,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--private-root');args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));native,gateway=str(Path(args.native).resolve()),str(Path(args.gateway).resolve())
     if args.private_root:return gui(native,gateway,Path(args.private_root))
-    base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(parents=True,exist_ok=True);root=Path(tempfile.mkdtemp(prefix='map-sync-',dir=base));runtime.create_profile(root)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke').resolve()
+    base.mkdir(parents=True,exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix='map-sync-',dir=base));runtime.create_profile(root)
     runtime.fixture.BACKEND=source();service=runtime.fixture.Gateway(Path(gateway),root,'codex')
     try:
         status,value=service.api('/studio/session-map',dict(backend='codex',threadId='target',goal='Map sync goal 中文😀',definitionOfDone='Human confirms',structure='hierarchy',items=[dict(id='root',title='Root topic'),dict(id='child',parentId='root',title='Child topic')]))

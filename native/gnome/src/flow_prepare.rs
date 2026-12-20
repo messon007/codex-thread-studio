@@ -47,6 +47,14 @@ pub fn prepare_lazy_context(
     fragments: &[Fragment],
     cancel: Arc<AtomicBool>,
 ) -> Result<Prepared, String> {
+    prepare_themed_context(fragments, cancel, false)
+}
+
+pub(crate) fn prepare_themed_context(
+    fragments: &[Fragment],
+    cancel: Arc<AtomicBool>,
+    dark: bool,
+) -> Result<Prepared, String> {
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("Text-flow preparation cancelled".into());
     }
@@ -56,7 +64,7 @@ pub fn prepare_lazy_context(
             .first()
             .map_or_else(String::new, |f| f.revision.clone()),
         cancel,
-        false,
+        dark,
         true,
     )
 }

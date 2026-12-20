@@ -79,18 +79,7 @@ impl Page {
         Ok(())
     }
 }
-#[derive(Debug, Deserialize)]
-pub struct Point {
-    pub label: String,
-    pub value: f64,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Chart {
-    pub column: String,
-    pub max_abs: f64,
-    pub points: Vec<Point>,
-}
+pub use crate::table_chart::Chart;
 #[derive(Debug, Deserialize)]
 pub struct Comment {
     pub text: String,
@@ -184,7 +173,16 @@ pub async fn execute(api: &Api, kind: &str, body: Value) -> Result<Reply, String
             if chart.points.len() > 100
                 || !chart.max_abs.is_finite()
                 || chart.max_abs <= 0.0
-                || chart.column.len() > 64 * 1024
+                || chart.fields.len() > 512
+                || chart.fields.get(chart.selection.value) != Some(&chart.column)
+                || chart
+                    .selection
+                    .label
+                    .is_some_and(|i| i >= chart.fields.len())
+                || chart
+                    .fields
+                    .iter()
+                    .any(|s| s.chars().count() > 160 || s.contains('\0'))
                 || chart.column.contains('\0')
                 || chart.points.iter().any(|point| {
                     !point.value.is_finite()

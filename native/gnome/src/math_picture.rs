@@ -27,6 +27,7 @@ mod imp {
     #[derive(Default)]
     pub struct MathPicture {
         pub child: OnceCell<gtk::Picture>,
+        pub inherit_ink: Cell<bool>,
         pub size: Cell<(i32, i32, i32)>,
     }
     #[glib::object_subclass]
@@ -70,7 +71,26 @@ mod imp {
         }
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             if let Some(child) = self.child.get() {
-                self.obj().snapshot_child(child, snapshot);
+                let widget = self.obj();
+                if !self.inherit_ink.get() {
+                    widget.snapshot_child(child, snapshot);
+                    return;
+                }
+                // Use the cached glyph alpha with the current CSS foreground.
+                // A live theme change must not rebuild the selectable paragraph.
+                snapshot.push_mask(gtk::gsk::MaskMode::Alpha);
+                widget.snapshot_child(child, snapshot);
+                snapshot.pop();
+                snapshot.append_color(
+                    &widget.color(),
+                    &gtk::graphene::Rect::new(
+                        0.0,
+                        0.0,
+                        widget.width() as f32,
+                        widget.height() as f32,
+                    ),
+                );
+                snapshot.pop();
             }
         }
     }
@@ -114,6 +134,8 @@ impl MathPicture {
             image.width as usize * 4,
         );
         let result: Self = glib::Object::new();
+        // Respect author-specified colors. Keep the themed worker raster for those.
+        result.imp().inherit_ink.set(metrics.inherit_ink);
         let child = result.imp().child.get().unwrap();
         child.set_paintable(Some(&texture));
         child.set_alternative_text(Some(alternative));

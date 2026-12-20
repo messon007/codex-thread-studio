@@ -35,16 +35,6 @@ impl Files {
             group.add_action(&action);
         }
         self.widget.insert_action_group("files", Some(&group));
-        let reveal = button("system-file-manager-symbolic", "Open project in Files");
-        let weak = Rc::downgrade(self);
-        reveal.connect_clicked(move |_| {
-            if let Some(files) = weak.upgrade() {
-                files.item_operation("", FileOperation::Reveal);
-            }
-        });
-        if let Some(bar) = self.widget.first_child().and_downcast::<gtk::Box>() {
-            bar.insert_child_after(&reveal, Some(&self.title));
-        }
         let gesture = gtk::GestureClick::new();
         gesture.set_button(3);
         let weak = Rc::downgrade(self);

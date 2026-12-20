@@ -225,6 +225,10 @@ impl Reader {
         .await?;
         let choices = checks(popup.upcast_ref());
         choices[0].set_active(false);
+        if table.columns.borrow().len() != initial_columns {
+            return Err("Draft changed live projection".into());
+        }
+        crate::table_columns_ui::activate_picker_button(&popup, "studio-column-apply")?;
         until("projected columns", || {
             table.view.columns().n_items() as usize == initial_columns - 1
                 && table
@@ -245,7 +249,13 @@ impl Reader {
         if first.fixed_width() != 210 {
             return Err("Indexed flow width moved to another original column".into());
         }
-        choices[0].set_active(true);
+        popup.popup();
+        until("reopened column picker", || {
+            checks(popup.upcast_ref()).iter().any(|c| c.is_mapped())
+        })
+        .await?;
+        checks(popup.upcast_ref())[0].set_active(true);
+        crate::table_columns_ui::activate_picker_button(&popup, "studio-column-apply")?;
         until("original column and width restored", || {
             table.view.columns().n_items() as usize == initial_columns
                 && table
@@ -254,6 +264,22 @@ impl Reader {
                     .item(0)
                     .and_downcast::<gtk::ColumnViewColumn>()
                     .is_some_and(|c| c.fixed_width() == 310 && c.title() == original_column.title())
+        })
+        .await?;
+        popup.popup();
+        until("reset widths action", || {
+            checks(popup.upcast_ref()).iter().any(|c| c.is_mapped())
+        })
+        .await?;
+        crate::table_columns_ui::activate_picker_button(&popup, "studio-column-reset-widths")?;
+        until("original automatic widths", || {
+            table.widths.borrow().is_empty()
+                && table
+                    .view
+                    .columns()
+                    .item(0)
+                    .and_downcast::<gtk::ColumnViewColumn>()
+                    .is_some_and(|c| c.fixed_width() != 310)
         })
         .await?;
         popup.popdown();

@@ -66,6 +66,8 @@ pub(super) async fn run(
     ui.reader.activate_link("sample.png");
     until("image", || ui.image_viewer.smoke_ready()).await?;
     current(ui, Pane::Image)?;
+    glib::timeout_future(Duration::from_millis(260)).await;
+    capture("navigation-image.png");
     close(ui.image_viewer.widget.upcast_ref(), "Close image")?;
     current(ui, Pane::Document)?;
     if ui.reader.location() != Some(original.clone()) || !ui.reader.is_ready() {
@@ -84,6 +86,8 @@ pub(super) async fn run(
     ui.open_local_file(&root.join("sample.csv"));
     until("table", || ui.tables.smoke_ready()).await?;
     current(ui, Pane::Table)?;
+    glib::timeout_future(Duration::from_millis(260)).await;
+    capture("navigation-table.png");
     close(ui.tables.widget.upcast_ref(), "Close table")?;
     current(ui, Pane::Document)?;
     if let Some(view) = &retained {
@@ -107,6 +111,7 @@ pub(super) async fn run(
     until("PDF", || ui.pdf.smoke_ready()).await?;
     current(ui, Pane::Pdf)?;
     let opening = pulse.stop();
+    glib::timeout_future(Duration::from_millis(260)).await;
     capture("navigation-pdf.png");
     close(ui.pdf.widget.upcast_ref(), "Close PDF")?;
     current(ui, Pane::Image)?;
@@ -189,9 +194,54 @@ pub(super) async fn run(
     }
     ui.open_local_file(&root.join("start.md"));
     until("final document", || ui.reader.is_ready()).await?;
+    ui.reader.smoke_visits(&root).await?;
+    ui.window.fullscreen();
+    until("fullscreen resize monitor", || {
+        ui.window.width() == 1600 && ui.window.height() == 1000 && !ui.split.is_collapsed()
+    })
+    .await?;
+    // A newly expanded AdwOverlaySplitView can still be revealing its sidebar.
+    ui.split.set_show_sidebar(false);
+    until("workspace allocation", || ui.workspace.width() == 1600).await?;
+    glib::timeout_future(Duration::from_millis(250)).await;
+    let before = ui.workspace.position();
+    let right = ui.tools.width();
+    if (right - 704).abs() > 2 {
+        return Err(format!("Expected 44 percent, got {right} of 1600"));
+    }
+    let original = ui.reader.snapshot();
+    let at = ui
+        .tools
+        .compute_bounds(&ui.window)
+        .ok_or("Missing right pane")?;
+    crate::smoke_input::request(directory, json!({"action":"pointer", "x": at.x() - 1.0, "y": 350, "dx": -150, "dy": 0, "hold_ms": 160})).await?;
+    glib::timeout_future(Duration::from_millis(240)).await;
+    let dragged = ui.workspace.position();
+    if !(110..=170).contains(&(before - dragged)) {
+        return Err(format!(
+            "Pointer did not resize the divider: {before} -> {dragged}"
+        ));
+    }
+    ui.files.open(&root.to_string_lossy());
+    ui.show_tool("files");
+    glib::timeout_future(Duration::from_millis(200)).await;
+    if (ui.workspace.position() - dragged).abs() > 1 {
+        return Err("Files reset the shared divider".into());
+    }
+    capture("navigation-files.png");
+    ui.show_tool("document");
+    glib::timeout_future(Duration::from_millis(200)).await;
+    if !ui.conversation.is_mapped()
+        || !ui.composer.is_mapped()
+        || (ui.workspace.position() - dragged).abs() > 1
+        || ui.reader.snapshot() != original
+    {
+        return Err("Returning to the document reset its lease or hid the conversation".into());
+    }
+
     capture("navigation-return.png");
     Ok(
-        json!({"ok":true,"markdownLink":true,"image":true,"source":true,"table":true,"pdf":true,
+        json!({"ok":true,"dividerBefore":before,"dividerDragged":dragged,"fourMarkdownVisits":true,"markdownLink":true,"image":true,"source":true,"table":true,"pdf":true,
         "epub":true,"nestedReturn":true,"staleClose":true,"closedParentSkipped":true,
         "deferredEpubNoFocusSteal":true,"browserNoFocusSteal":true,"cycleCollapsed":true,"hiddenReset":true,"unsentDraft":true,"retainedTableTransfers":retained.is_some(),"cancelledTransferCannotPublish":retained.is_some(),"retiredDragOfferRejected":retained.is_some(),"openingHeartbeat":opening}),
     )

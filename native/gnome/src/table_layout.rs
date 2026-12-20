@@ -57,6 +57,9 @@ mod native {
     }
     impl Layout {
         pub fn new(view: &gtk::ColumnView, scroll: &gtk::ScrolledWindow) -> Rc<Self> {
+            view.add_css_class("studio-markdown-table");
+            // Arrow keys navigate cells. Tab should exit even a multi-page table.
+            view.set_tab_behavior(gtk::ListTabBehavior::Cell);
             let layout = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
                 let weak = weak.clone();
                 Self {
@@ -133,6 +136,12 @@ mod native {
                 }
             }
             self.updating.set(false);
+        }
+        pub fn reset_widths(&self) {
+            for column in self.columns.borrow().iter() {
+                column.automatic.set(true);
+            }
+            self.queue();
         }
         pub fn configure_column(
             self: &Rc<Self>,

@@ -63,6 +63,12 @@ pub fn resolve(reference: &str, project: &Path, document: Option<&Path>) -> Resu
             .split_once('#')
             .map_or((reference, None), |(path, hash)| (path, Some(hash)));
         fragment = hash.map(str::to_owned);
+        // The query belongs to the URL, not the local file. Split before
+        // decoding so an escaped question mark can still name a real file.
+        let path = path.split_once('?').map_or(path, |(name, _)| name);
+        if path.is_empty() {
+            return Err("Invalid link path".into());
+        }
         decode(path)?
     };
     let (path, suffix_line) = line_suffix(&path);
@@ -149,13 +155,20 @@ fn document_path(path: &str) -> bool {
 }
 
 pub fn heading_slug(label: &str) -> String {
+    // Match MarkNoria's Unicode letters, marks and numbers, including
+    // combining accents. This runs once per heading on the index worker.
+    static WORD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{M}\p{N}]").unwrap());
     label
         .to_lowercase()
         .chars()
         .filter_map(|character| {
             if character.is_whitespace() {
                 Some('-')
-            } else if character.is_alphanumeric() || matches!(character, '-' | '_') {
+            } else if character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '_')
+                || (!character.is_ascii() && WORD.is_match(character.encode_utf8(&mut [0; 4])))
+            {
                 Some(character)
             } else {
                 None
@@ -167,6 +180,29 @@ pub fn heading_slug(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relative_query_and_fragment_preserve_encoded_filename() {
+        let project = Path::new("/work");
+        assert_eq!(
+            resolve(
+                "notes/a%3Fb.md?q=2#%E4%B8%AD-1",
+                project,
+                Some(Path::new("/work/index.md"))
+            )
+            .unwrap(),
+            Target::Document {
+                path: "/work/notes/a?b.md".into(),
+                line: None,
+                heading: Some("中-1".into())
+            }
+        );
+        assert_eq!(
+            resolve("https://example.org/?q=a#x", project, None).unwrap(),
+            Target::External("https://example.org/?q=a#x".into())
+        );
+        assert!(resolve("bad%00name.md?q=2", project, None).is_err());
+    }
+
     #[test]
     fn local_studio_links_keep_line_hints_and_workspace_context() {
         assert_eq!(

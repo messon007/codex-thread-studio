@@ -46,7 +46,7 @@ def codex():
 
 
 def opencode():
-    value = runtime.OPENCODE.replace('def response(self,value=None,status=200):', 'def response(self,value=None,status=200,cursor=None):')
+    value = runtime.IDLE_OPENCODE.replace('def response(self,value=None,status=200):', 'def response(self,value=None,status=200,cursor=None):')
     # ID-addressed session metadata discovers the directory of an old browser
     # record. All subsequent message pages must use that verified directory.
     value = value.replace("        assert query.get('directory')==[session(identity)['directory']],query", "        if not (self.command=='GET' and path=='/session/'+identity and not query):assert query.get('directory')==[session(identity)['directory']],query")
@@ -154,7 +154,7 @@ def api(gateway, root):
         (root/flag).touch()
         try:
             status,rejected=request(id=identity)
-            assert status==200 and not rejected['responseItems'] and needle in rejected['dispatchNotice'],rejected
+            assert status==200 and not rejected['responseItems'] and needle in rejected['previewError'] and needle not in rejected['dispatchNotice'],rejected
         finally:(root/flag).unlink()
     (root/'archive-structured').touch()
     try:
@@ -251,6 +251,19 @@ def gui(native,gateway,root):
             and 'button' in n.get_role_name() and desktop.within(n,dialog) and desktop.showing(n))))
         desktop.wait('closed Settings',lambda:not desktop.find(lambda n:n.get_role_name()=='dialog'
             and n.get_name() in ['Settings','设置'] and desktop.showing(n)))
+    def pinned_target(chinese):
+        # R4.3 separates the status and pin icons from the literal title.
+        # Require both accessible icons on the exact same session row.
+        nodes=desktop.tree()
+        title=next((n for n in nodes if n.get_role_name()=='label'
+                    and n.get_name()=='Search results {count}' and desktop.showing(n)),None)
+        row=title
+        while row and row.get_role_name()!='list item':row=row.get_parent()
+        if row is None:return False
+        icons={n.get_name() for n in nodes if n.get_role_name()=='image'
+               and desktop.showing(n) and desktop.within(n,row)}
+        expected={'正在处理','已置顶'} if chinese else {'Working','Pinned'}
+        return expected.issubset(icons)
     original=stored(root)
     def capture(name):
         if os.environ.get('STUDIO_GNOME_SMOKE_CAPTURE_ONLY')!='1':return
@@ -267,15 +280,23 @@ def gui(native,gateway,root):
         assert desktop.contents(composer)=='Unsent archive draft 中文😀 '
         desktop.click('Search Router requests and replies')
         search=desktop.wait('archive search entry',lambda:desktop.find(lambda n:desktop.showing(n) and n.get_role_name()=='entry' and 'Search saved' in n.get_name()))
+        (root/'archive-repeated-cursor').touch()
         desktop.edit(search,'rare-old中文 ')
         desktop.wait('oldest original request',lambda:desktop.text('Original controller request 0'),seconds=45)
+        desktop.wait('local preview failure',lambda:desktop.text('Preview unavailable'))
+        capture('router-missing-preview')
+        failed_reads=len([r for r in runtime.requests(root) if r.get('method')=='thread/turns/list'])
+        time.sleep(2.5)
+        assert len([r for r in runtime.requests(root) if r.get('method')=='thread/turns/list'])==failed_reads, 'Polling retried a failed source preview'
+        (root/'archive-repeated-cursor').unlink()
+        desktop.click('Retry preview')
         desktop.wait('old source answer',lambda:desktop.text('Archived Codex answer 中文😀'))
         capture('router-browser-search')
         if (root/'archive-language').exists():
-            desktop.wait('English sidebar activity and pin',lambda:desktop.text('Working · Pinned · Search results {count}'))
+            desktop.wait('English sidebar activity and pin',lambda:pinned_target(False))
             language(True)
             desktop.wait('translated Router result count',lambda:desktop.text('搜索结果 · 1 条请求 · 0 条未读'))
-            desktop.wait('translated sidebar prefixes',lambda:desktop.text('正在处理 · 已置顶 · Search results {count}'))
+            desktop.wait('translated sidebar prefixes',lambda:pinned_target(True))
             desktop.wait('translated history source',lambda:desktop.find(lambda n:n.get_role_name()=='combo box' and n.get_name()=='早期浏览器请求'))
             assert desktop.contents(search)=='rare-old中文 ' and desktop.contents(composer)=='Unsent archive draft 中文😀 '
             assert desktop.text('Original controller request 0') and desktop.text('Archived Codex answer 中文😀')
@@ -290,7 +311,7 @@ def gui(native,gateway,root):
             desktop.wait('retained original source',lambda:desktop.text('搜索结果 · 1 条请求 · 0 条未读') and desktop.text('Original controller request 0'))
             language(False)
             desktop.wait('English Router count restored',lambda:desktop.text('Search results · 1 request · 0 unread'))
-            desktop.wait('English sidebar prefixes restored',lambda:desktop.text('Working · Pinned · Search results {count}'))
+            desktop.wait('English sidebar prefixes restored',lambda:pinned_target(False))
             assert desktop.contents(search)=='rare-old中文 ' and desktop.contents(composer)=='Unsent archive draft 中文😀 '
         desktop.edit(search,'rare-old中文  ')
         desktop.wait('significant trailing space',lambda:desktop.text('Search results · 0 requests'))
@@ -310,7 +331,7 @@ def gui(native,gateway,root):
     result=dict(ok=True,realNativeControls=True,noApplicationHooks=not bool(os.environ.get('STUDIO_GNOME_SMOKE_CAPTURE_ONLY')),
         passiveCapture=bool(os.environ.get('STUDIO_GNOME_SMOKE_CAPTURE_ONLY')),installedPair=os.environ.get('STUDIO_ARCHIVE_INSTALLED')=='1',
         noGatewayOverride='CODEX_THREAD_STUDIO_GATEWAY_BIN' not in os.environ,historySourceSwitch=True,
-        archivedReplies=True,search=True,significantSpaces=True,currentViewReturn=True,
+        archivedReplies=True,previewRetry=True,noAutomaticRetry=True,search=True,significantSpaces=True,currentViewReturn=True,
         draftPreserved=True,originalRecordsUnchanged=True,noInference=True,memory=measured,artifacts=str(root))
     result['liveRouterSidebarLanguage']=(root/'archive-language').exists()
     (root/'archive-ui-result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

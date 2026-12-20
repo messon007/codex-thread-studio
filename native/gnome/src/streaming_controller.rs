@@ -21,7 +21,7 @@ impl Ui {
             thread: state.selected.as_ref()?.id.clone(),
         })
     }
-    pub(super) fn streaming_tick(&self) {
+    pub(super) fn streaming_tick(&self) -> bool {
         let context = self.streaming_context();
         let mut book = self.streaming.borrow_mut();
         if book.context != context {
@@ -32,7 +32,7 @@ impl Ui {
             let _ = self.sender.try_send(Command::Streaming(None));
         }
         let Some(context) = context else {
-            return;
+            return false;
         };
         if book.pending.is_some()
             || self.history_pages.active()
@@ -40,7 +40,7 @@ impl Ui {
                 .started
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(150))
         {
-            return;
+            return false;
         }
         let candidate = {
             let state = self.state.borrow();
@@ -51,8 +51,12 @@ impl Ui {
             )
         };
         let Some(source) = candidate else {
-            return;
+            return false;
         };
+        let defer = crate::streaming::defer_first_layout(
+            &source,
+            self.state.borrow().active_turn.as_deref(),
+        );
         book.serial = book.serial.wrapping_add(1);
         let serial = book.serial;
         book.started = Some(std::time::Instant::now());
@@ -67,7 +71,9 @@ impl Ui {
         {
             book.pending = Some(serial);
             book.failed = None;
+            return defer;
         }
+        false
     }
     pub(super) fn streaming_response(&self, response: crate::streaming::Response) {
         let context = self.streaming_context();

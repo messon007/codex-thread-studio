@@ -44,12 +44,14 @@ pub enum Request {
     Fragment(usize),
     SelectableFragment {
         page: usize,
+        dark: bool,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
     Table {
         id: usize,
         row: usize,
         columns: Vec<usize>,
+        search: Option<TableSearch>,
     },
     SelectionTables {
         reader: String,
@@ -161,10 +163,38 @@ pub struct Index {
     pub source_lines: usize,
     pub pages: Vec<Page>,
     pub toc: Vec<Heading>,
+    #[serde(skip)]
+    fragments: HashMap<String, usize>,
+    #[serde(skip)]
+    heading_keys: Vec<(String, Option<usize>)>,
     pub tables: Vec<Table>,
 }
 
 impl Index {
+    pub fn fragment_line(&self, fragment: &str) -> Option<usize> {
+        self.fragments.get(fragment).copied().or_else(|| {
+            let line = fragment.strip_prefix('L')?.parse::<usize>().ok()?;
+            (line > 0 && line <= self.source_lines).then_some(line)
+        })
+    }
+
+    // Match the Web outline. Propagating matches upwards in reverse order
+    // includes ancestors once, regardless of repeated labels or skipped levels.
+    pub fn filter_headings(&self, filter: &str) -> Vec<bool> {
+        let needle = filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut visible = vec![false; self.heading_keys.len()];
+        for (i, (label, parent)) in self.heading_keys.iter().enumerate().rev() {
+            visible[i] |= label.contains(&needle);
+            if let Some(parent) = parent {
+                visible[*parent] |= visible[i];
+            }
+        }
+        visible
+    }
+
     fn validate(mut self) -> Result<Self, String> {
         if self.source_bytes > 128 * 1024 * 1024
             || self.pages.len() > 100_000
@@ -188,13 +218,38 @@ impl Index {
                 }
             }
         }
-        for heading in &self.toc {
+        // Build the same per-label occurrence suffixes as the Web reader.
+        // Preserve the first match when a literal slug collides with an ID.
+        let mut counts = HashMap::new();
+        let mut ancestors = Vec::<usize>::new();
+        for (i, heading) in self.toc.iter().enumerate() {
+            while ancestors
+                .last()
+                .is_some_and(|&p| self.toc[p].level >= heading.level)
+            {
+                ancestors.pop();
+            }
+            self.heading_keys
+                .push((heading.label.to_lowercase(), ancestors.last().copied()));
+            ancestors.push(i);
             if heading.page >= self.pages.len()
                 || heading.line == 0
                 || heading.line > self.source_lines
             {
                 return Err("Document heading is invalid".into());
             }
+            let slug = crate::links::heading_slug(&heading.label);
+            let count = counts.entry(slug.clone()).or_insert(0usize);
+            let key = if *count == 0 {
+                slug
+            } else {
+                format!("{slug}-{count}")
+            };
+            *count += 1;
+            self.fragments
+                .entry(format!("heading-{}", heading.id))
+                .or_insert(heading.line);
+            self.fragments.entry(key).or_insert(heading.line);
         }
         for table in &mut self.tables {
             for column in &mut table.columns {
@@ -216,8 +271,25 @@ pub struct EditPage {
     pub warning: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct TableSearch {
+    pub row: usize,
+    pub line: usize,
+    pub query: String,
+}
+
+#[derive(Debug)]
+pub struct TableMatch {
+    /// Original document column, before applying the user's visibility filter.
+    pub column: usize,
+    pub line: usize,
+    /// A source-only hit (for example, a link URL) has no rendered selection.
+    pub selection: Option<studio_markdown_native::inline::Match>,
+}
+
 #[derive(Debug)]
 pub struct TablePage {
+    pub matched: Option<TableMatch>,
     pub id: usize,
     pub columns: Vec<usize>,
     pub start: usize,
@@ -265,8 +337,23 @@ pub enum Reply {
 #[derive(Clone, Debug, Deserialize)]
 pub struct SearchHit {
     pub line: usize,
+    pub page: usize,
+    #[serde(rename = "tableRow")]
+    pub table_row: Option<usize>,
     #[serde(rename = "snippet")]
     pub preview: String,
+}
+
+impl SearchHit {
+    pub fn table_target(&self, index: &Index) -> Option<(usize, usize)> {
+        let row = self.table_row?;
+        let page = index.pages.get(self.page)?;
+        let id = page.table?;
+        let table = index.tables.get(id)?;
+        (row < table.rows
+            && (page.row_start..page.row_start.saturating_add(page.rows)).contains(&row))
+        .then_some((id, row))
+    }
 }
 
 struct Editor {
@@ -763,7 +850,7 @@ async fn handle(
         }
         Request::Fragment(page) | Request::SelectableFragment { page, .. } => {
             let cancel = match &message.request {
-                Request::SelectableFragment { cancel, .. } => Some(cancel.clone()),
+                Request::SelectableFragment { cancel, dark, .. } => Some((cancel.clone(), *dark)),
                 _ => None,
             };
             let index = session
@@ -771,14 +858,14 @@ async fn handle(
                 .as_ref()
                 .ok_or("Wait for the document index")?;
             if index.pages.is_empty() {
-                if let Some(cancel) = cancel {
+                if let Some((cancel, dark)) = cancel {
                     let revision = index.revision.clone();
                     let prepared = crate::worker::compute(move || {
                         crate::flow_prepare::prepare_projection(
                             Arc::new(Default::default()),
                             revision,
                             cancel,
-                            false,
+                            dark,
                         )
                     })
                     .await?;
@@ -831,9 +918,9 @@ async fn handle(
                     return Err("Preview context exceeds its block budget".into());
                 }
             }
-            if let Some(cancel) = cancel {
+            if let Some((cancel, dark)) = cancel {
                 let prepared = crate::worker::compute(move || {
-                    crate::flow_prepare::prepare_lazy_context(&fragments, cancel)
+                    crate::flow_prepare::prepare_themed_context(&fragments, cancel, dark)
                 })
                 .await?;
                 return Ok(Reply::SelectableFragment {
@@ -848,7 +935,14 @@ async fn handle(
                 blocks,
             })
         }
-        Request::Table { id, row, columns } => {
+        Request::Table {
+            id,
+            row,
+            columns,
+            search,
+        } => {
+            let search = search.clone();
+            let containing_page = search.is_some();
             let columns = columns
                 .iter()
                 .map(usize::to_string)
@@ -858,7 +952,7 @@ async fn handle(
                 .json(
                     Method::GET,
                     &format!(
-                        "{base}/table-source?id={id}&row={row}&columns={columns}&revision={}",
+                        "{base}/table-source?id={id}&row={row}&columns={columns}&containing_page={containing_page}&revision={}",
                         session
                             .index
                             .as_ref()
@@ -869,7 +963,7 @@ async fn handle(
                 )
                 .await?;
             Ok(Reply::Table(
-                crate::worker::compute(move || table_page(raw)).await?,
+                crate::worker::compute(move || table_page(raw, search.as_ref())).await?,
             ))
         }
         Request::Source {
@@ -1138,7 +1232,56 @@ async fn selection_tables(
     Ok(tables)
 }
 
-fn table_page(raw: Value) -> Result<TablePage, String> {
+impl TableSearch {
+    // Match the same literal bytes as MarkNoria, including Markdown syntax and
+    // trailing spaces. The search snippet may end well before the target cell.
+    fn locate(&self, source: &SourceWindow, cells: &[Cell]) -> Option<TableMatch> {
+        if self.query.is_empty() {
+            return None;
+        }
+        // Image replacements use projected offsets. Only inspect unchanged
+        // spans, never count generated image URLs as source matches.
+        let mut original = source.start;
+        let mut projected = 0;
+        for image in &source.projection {
+            if let Some(column) =
+                self.column_in(source.text.get(projected..image.start)?, original, cells)
+            {
+                return Some(column);
+            }
+            original = image.source_end;
+            projected = image.end;
+        }
+        self.column_in(source.text.get(projected..)?, original, cells)
+    }
+
+    fn column_in(&self, text: &str, start: usize, cells: &[Cell]) -> Option<TableMatch> {
+        let first = cells.first()?.source.start.max(start).checked_sub(start)?;
+        let end = cells.last()?.source.end.checked_sub(start)?.min(text.len());
+        let offset = start + first + text.get(first..end)?.find(&self.query)?;
+        let column = cells.iter().position(|cell| {
+            let range = &cell.source;
+            range.line == self.line && (range.start..range.end).contains(&offset)
+        })?;
+        // Project the original occurrence on the worker. A second search in
+        // rendered text can pick a different occurrence after Markdown escapes.
+        let cell = &cells[column];
+        let end = offset.checked_add(self.query.len())?;
+        let selection = cell
+            .content
+            .attributes
+            .as_ref()
+            .filter(|_| end <= cell.source.end)
+            .and_then(|attrs| attrs.project(text, start, offset..end));
+        Some(TableMatch {
+            column,
+            line: self.line,
+            selection,
+        })
+    }
+}
+
+fn table_page(raw: Value, search: Option<&TableSearch>) -> Result<TablePage, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
@@ -1161,6 +1304,7 @@ fn table_page(raw: Value) -> Result<TablePage, String> {
     }
     let mut header = Vec::new();
     let mut rows = Vec::new();
+    let mut matched = None;
     for fragment in data.fragments {
         for block in studio_markdown_native::parse(&fragment)? {
             if let BlockKind::Table {
@@ -1171,10 +1315,21 @@ fn table_page(raw: Value) -> Result<TablePage, String> {
             } = block.kind
             {
                 if header.is_empty() {
+                    if let Some(hit) = search
+                        .filter(|hit| cells.first().is_some_and(|c| c.source.line == hit.line))
+                    {
+                        matched = hit
+                            .locate(fragment.header.as_ref().unwrap_or(&fragment.source), &cells);
+                    }
                     header = select_cells(&cells, &data.columns)?;
                 }
                 for (index, row) in records.into_iter().enumerate() {
                     if (data.row_start..data.row_end).contains(&(row_start + index)) {
+                        if let Some(hit) = search.filter(|hit| {
+                            hit.row == row_start + index && hit.line == row.source.line
+                        }) {
+                            matched = hit.locate(&fragment.source, &row.cells);
+                        }
                         rows.push(select_cells(&row.cells, &data.columns)?);
                     }
                 }
@@ -1185,6 +1340,7 @@ fn table_page(raw: Value) -> Result<TablePage, String> {
         return Err("Table response is missing source rows".into());
     }
     Ok(TablePage {
+        matched,
         id: data.table,
         columns: data.columns,
         start: data.row_start,
@@ -1199,6 +1355,142 @@ fn table_page(raw: Value) -> Result<TablePage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtering_headings_keeps_ancestors_in_source_order() {
+        let raw = json!({"name":"notes.md","revision":"r","sourceBytes":100,"sourceLines":10,
+            "pages":[{"start":0,"end":100,"line":1,"rows":0,"rowStart":0,"table":null}],
+            "toc":([(1,"Review"),(3,"Setup"),(5,"检查 A"),(2,"Setup"),(1,"Build"),(2,"检查 A"),(2,"End")]
+                .iter().enumerate().map(|(i,(level,s))|json!({"id":50+i,"line":1+i,"level":level,"label":s,"page":0})).collect::<Vec<_>>()),
+            "tables":[]});
+        let index = decode::<Index>(raw).unwrap().validate().unwrap();
+        assert_eq!(
+            index.filter_headings(" 检查 a "),
+            [true, true, true, false, true, true, false]
+        );
+        assert_eq!(
+            index.filter_headings("Setup"),
+            [true, true, false, true, false, false, false]
+        );
+        assert_eq!(index.filter_headings("missing"), [false; 7]);
+        assert!(index.filter_headings(" ").is_empty());
+    }
+
+    #[test]
+    fn fragments_distinguish_repeated_titles_and_keep_unicode_marks() {
+        let raw = json!({"name":"notes.md","revision":"r","sourceBytes":100,"sourceLines":12,
+            "pages":[{"start":0,"end":100,"line":1,"rows":0,"rowStart":0,"table":null}],
+            "toc":(["Résumé!","Re\u{301}sume\u{301}","跳转 目标","跳转 目标!","跳转 目标","跳转 目标-1"]
+                .iter().enumerate().map(|(i,s)|json!({"id":i,"line":1+i*2,"level":2,"label":s,"page":0})).collect::<Vec<_>>()),
+            "tables":[], "fragments":{"forged":42}});
+        let index = decode::<Index>(raw).unwrap().validate().unwrap();
+        for (key, line) in [
+            ("résumé", 1),
+            ("re\u{301}sume\u{301}", 3),
+            ("跳转-目标", 5),
+            ("跳转-目标-1", 7),
+            ("跳转-目标-2", 9),
+            ("heading-5", 11),
+            ("L12", 12),
+        ] {
+            assert_eq!(index.fragment_line(key), Some(line), "{key}");
+        }
+        for key in ["L0", "L13", "forged", "跳转-目标-3"] {
+            assert_eq!(index.fragment_line(key), None);
+        }
+    }
+
+    #[test]
+    fn table_match_uses_unfiltered_original_cell_ranges() {
+        let text = "| α | β | γ |\r\n|---|---|---|\r\n| 中文 | a\\|b | **x** [标签](hidden) |\r\n";
+        let raw = json!({
+            "table":0, "rowStart":0, "rowEnd":1, "pageSize":50, "totalRows":1,
+            "columns":[0,1], "fragments":[{
+                "page":0, "revision":"r", "documentId":"d",
+                "metadata":{"start":71,"end":71+text.len(),"line":101,"rows":1,"rowStart":0,"table":0},
+                "source":{"start":71,"end":71+text.len(),"line":101,"endLine":103,"text":text}
+            }]
+        });
+        for (query, line, expected) in [
+            ("中文", 103, Some(0)),
+            (r"a\|b", 103, Some(1)),
+            ("**x** ", 103, Some(2)),
+            ("hidden", 103, Some(2)),
+            ("hidden", 101, None),
+            ("γ", 101, Some(2)),
+            ("", 103, None),
+        ] {
+            let search = TableSearch {
+                row: 0,
+                line,
+                query: query.into(),
+            };
+            let page = table_page(raw.clone(), Some(&search)).unwrap();
+            assert_eq!(page.matched.map(|hit| hit.column), expected, "{query}");
+            assert_eq!(page.rows[0].len(), 2);
+        }
+    }
+
+    #[test]
+    fn table_search_projects_paged_cell_before_column_filtering() {
+        let prefix = "中文😀<br>".repeat(2400);
+        let text =
+            format!("| x | y |\r\n|---|---|\r\n| 1 | [link](hidden) {prefix}**target 中文** |\r\n");
+        let raw = json!({
+            "table":0, "rowStart":0, "rowEnd":1, "pageSize":50, "totalRows":1,
+            "columns":[0], "fragments":[{
+                "page":0, "revision":"r", "documentId":"d",
+                "metadata":{"start":701,"end":701+text.len(),"line":101,"rows":1,"rowStart":0,"table":0},
+                "source":{"start":701,"end":701+text.len(),"line":101,"endLine":103,"text":text}
+            }]
+        });
+        let locate = |query: &str| {
+            let search = TableSearch {
+                row: 0,
+                line: 103,
+                query: query.into(),
+            };
+            let page = table_page(raw.clone(), Some(&search)).unwrap();
+            assert_eq!(page.rows[0].len(), 1);
+            let hit = page.matched.unwrap();
+            assert_eq!((hit.line, hit.column), (103, 1));
+            hit.selection
+        };
+        let hit = locate("target 中文").unwrap();
+        assert!(hit.page > 0);
+        assert_eq!(hit.characters, 9605..9614);
+        assert!(locate("hidden").is_none());
+        assert!(locate("<br>").is_none());
+        assert!(locate("**target").is_none());
+    }
+
+    #[test]
+    fn search_uses_original_rows_only_inside_the_matching_table_page() {
+        let mut hit: SearchHit = decode(json!({
+            "page": 1, "line": 128, "snippet": "exact 中文 ", "tableRow": 119
+        }))
+        .unwrap();
+        let index: Index = decode(json!({
+            "name":"sample.md", "revision":"a", "sourceBytes":10000, "sourceLines":130,
+            "pages":[
+                {"start":0,"end":60,"line":1,"rows":0,"rowStart":0,"table":null},
+                {"start":60,"end":9000,"line":109,"rows":20,"rowStart":100,"table":0}
+            ],
+            "toc":[], "tables":[{"firstPage":1,"endPage":2,"rows":120,"columns":["Field"]}]
+        }))
+        .unwrap();
+        assert_eq!(hit.table_target(&index), Some((0, 119)));
+        for row in [None, Some(0), Some(99), Some(120), Some(usize::MAX)] {
+            hit.table_row = row;
+            assert_eq!(hit.table_target(&index), None);
+        }
+        hit.table_row = Some(119);
+        for page in [0, 2, usize::MAX] {
+            hit.page = page;
+            assert_eq!(hit.table_target(&index), None);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn selection_reads_leave_controls_free_and_cancel_when_the_offer_closes() {
         selection_read_case(0).await;

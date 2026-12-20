@@ -24,6 +24,9 @@ mod file_acceptance;
 #[path = "browser_restore_acceptance.rs"]
 mod restore_acceptance;
 
+#[path = "browser_downloads.rs"]
+mod downloads;
+
 const MAX_TABS: i32 = 8;
 const MAX_DOWNLOADS: usize = 100;
 const WORLD: &str = "studio-native-browser-selection";
@@ -55,7 +58,7 @@ struct FileChoice {
 }
 struct Transfer {
     download: webkit6::Download,
-    row: gtk::ListBoxRow,
+    record: downloads::Record,
     complete: Rc<Cell<bool>>,
     network_done: Rc<Cell<bool>>,
     destination_pending: Rc<Cell<bool>>,
@@ -63,7 +66,7 @@ struct Transfer {
     target: Rc<RefCell<Option<crate::download_file::Target>>>,
 }
 pub struct Browser {
-    pub widget: adw::ToolbarView,
+    pub widget: gtk::Stack,
     parent: glib::WeakRef<adw::ApplicationWindow>,
     sender: mpsc::Sender<Command>,
     tabs: adw::TabView,
@@ -94,8 +97,7 @@ pub struct Browser {
     tab_abandon: Cell<bool>,
     tab_alert: RefCell<Option<adw::AlertDialog>>,
     downloads: RefCell<Vec<Transfer>>,
-    download_list: gtk::ListBox,
-    dialogs: RefCell<Vec<adw::Dialog>>,
+    download_page: downloads::Downloads,
     file_dialogs: RefCell<Vec<FileChoice>>,
     file_io: Rc<crate::file_io::Jobs>,
     pub on_hide: RefCell<Option<Box<dyn Fn()>>>,
@@ -511,29 +513,29 @@ impl Browser {
     }
     pub fn new(parent: &adw::ApplicationWindow, sender: mpsc::Sender<Command>) -> Rc<Self> {
         let widget = adw::ToolbarView::new();
-        let header = adw::HeaderBar::builder()
-            .show_title(true)
-            .show_start_title_buttons(false)
-            .show_end_title_buttons(false)
-            .build();
+        let header = crate::workspace_header::row();
         let back = button("go-previous-symbolic", "Back");
         let forward = button("go-next-symbolic", "Forward");
         let reload = button("view-refresh-symbolic", "Reload or stop loading");
-        header.pack_start(&back);
-        header.pack_start(&forward);
-        header.pack_start(&reload);
+        header.append(&back);
+        header.append(&forward);
+        header.append(&reload);
         let address = gtk::Entry::builder()
-            .placeholder_text("Enter an HTTP or HTTPS address")
             .hexpand(true)
-            .width_chars(24)
+            .width_chars(3)
             .max_length(8192)
             .build();
         address.set_accessible_role(gtk::AccessibleRole::TextBox);
-        header.set_title_widget(Some(&address));
+        crate::i18n_ui::bind(
+            &address,
+            "placeholder-text",
+            "Enter an HTTP or HTTPS address",
+        );
+        crate::i18n_ui::accessible_label(&address, "Browser address");
+        header.append(&address);
         let new = button("list-add-symbolic", "New tab");
-        header.pack_end(&new);
+        header.append(&new);
         let hide = button("window-close-symbolic", "Hide browser workspace");
-        header.pack_end(&hide);
         let popover = gtk::Popover::new();
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 4);
         menu.set_margin_top(8);
@@ -550,23 +552,28 @@ impl Browser {
             ("external", "Open in system browser"),
             ("comment", "Comment on selection"),
             ("translate", "Translate selected text"),
-            ("downloads", "Downloads…"),
+            ("downloads", "Downloads"),
+            ("browser-settings", "Browser settings"),
             ("exit", "Exit browser and clear session"),
         ] {
-            let b = gtk::Button::with_label(label);
+            let b = gtk::Button::new();
+            crate::i18n_ui::bind(&b, "label", label);
             b.add_css_class("flat");
             b.set_halign(gtk::Align::Fill);
             menu.append(&b);
             actions.push((name, b));
         }
         popover.set_child(Some(&menu));
-        header.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
-                .popover(&popover)
-                .build(),
-        );
-        widget.add_top_bar(&header);
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .css_classes(["flat"])
+            .popover(&popover)
+            .build();
+        crate::i18n_ui::bind(&menu_button, "tooltip-text", "Browser menu");
+        crate::i18n_ui::accessible_label(&menu_button, "Browser menu");
+        header.append(&menu_button);
+        header.append(&hide);
+        widget.add_top_bar(&crate::workspace_header::finish(&header));
         let tabs = adw::TabView::new();
         let bar = adw::TabBar::builder()
             .view(&tabs)
@@ -605,8 +612,21 @@ impl Browser {
             .build();
         status.add_css_class("caption");
         widget.add_bottom_bar(&status);
+        crate::i18n_ui::bind(
+            &address,
+            "placeholder-text",
+            "Enter an HTTP or HTTPS address",
+        );
+        crate::i18n_ui::bind(&search, "placeholder-text", "Find in page");
+        let download_page = downloads::Downloads::new();
+        let pages = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        pages.add_named(&widget, Some("page"));
+        pages.add_named(&download_page.page, Some("downloads"));
         let this = Rc::new(Self {
-            widget,
+            widget: pages,
             parent: parent.downgrade(),
             sender,
             tabs,
@@ -637,8 +657,7 @@ impl Browser {
             tab_abandon: Cell::new(false),
             tab_alert: RefCell::new(None),
             downloads: RefCell::new(Vec::new()),
-            download_list: gtk::ListBox::new(),
-            dialogs: RefCell::new(Vec::new()),
+            download_page,
             file_dialogs: RefCell::new(Vec::new()),
             file_io: crate::file_io::Jobs::new(parent),
             on_hide: RefCell::new(None),
@@ -686,14 +705,17 @@ impl Browser {
                 b.address.grab_focus();
             }
         });
-        let weak = Rc::downgrade(&this);
-        hide.connect_clicked(move |_| {
-            if let Some(b) = weak.upgrade() {
-                if let Some(f) = b.on_hide.borrow().as_ref() {
-                    f();
+        this.connect_downloads();
+        for hide in [&hide, &this.download_page.hide] {
+            let weak = Rc::downgrade(&this);
+            hide.connect_clicked(move |_| {
+                if let Some(b) = weak.upgrade() {
+                    if let Some(f) = b.on_hide.borrow().as_ref() {
+                        f();
+                    }
                 }
-            }
-        });
+            });
+        }
         let weak = Rc::downgrade(&this);
         this.tabs.connect_selected_page_notify(move |_| {
             if let Some(b) = weak.upgrade() {
@@ -802,6 +824,13 @@ impl Browser {
                         "comment" => b.comment(),
                         "translate" => b.translate_selection(),
                         "downloads" => b.show_downloads(),
+                        "browser-settings" => {
+                            let _ = gtk::prelude::WidgetExt::activate_action(
+                                &b.widget,
+                                "win.browser-settings",
+                                None,
+                            );
+                        }
                         "exit" => b.exit(),
                         _ => {}
                     }
@@ -842,7 +871,20 @@ impl Browser {
             }
             glib::Propagation::Proceed
         });
-        this.widget.add_controller(key);
+        // Page shortcuts must never close or navigate a hidden tab.
+        widget.add_controller(key);
+        let key = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&this);
+        key.connect_key_pressed(move |_, key, _, modifiers| {
+            if key == gtk::gdk::Key::Escape && modifiers.is_empty() {
+                if let Some(b) = weak.upgrade() {
+                    b.return_to_page();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        this.download_page.page.add_controller(key);
         this.sync();
         this
     }
@@ -903,9 +945,15 @@ impl Browser {
     pub fn smoke_preferences_ready(&self) -> bool {
         !self.loading_preferences.get()
     }
+    pub fn launched(&self) -> bool {
+        self.engine.borrow().is_some() || self.loading_preferences.get()
+    }
     pub fn open(self: &Rc<Self>, url: Option<&str>) {
         if self.tab_closing.get() {
             return;
+        }
+        if url.is_some() {
+            self.widget.set_visible_child_name("page");
         }
         if let Some(open) = self.on_open.borrow().as_ref() {
             open();
@@ -1638,12 +1686,10 @@ impl Browser {
             if let Some(target) = transfer.target.borrow_mut().take() {
                 self.file_io.discard(target);
             }
-            self.download_list.remove(&transfer.row);
+            self.download_page.remove(&transfer.record.row);
         }
-        let dialogs = std::mem::take(&mut *self.dialogs.borrow_mut());
-        for dialog in dialogs {
-            dialog.force_close();
-        }
+        self.download_page.clear.set_sensitive(false);
+        self.widget.set_visible_child_name("page");
         let engine = self.engine.borrow_mut().take();
         while self.tabs.n_pages() > 0 {
             let page = self.tabs.nth_page(0);
@@ -2015,23 +2061,8 @@ impl Browser {
         // Only an owned staging file is passed to WebKit. Rust publishes to the
         // selected destination atomically without replacing existing files.
         download.set_allow_overwrite(true);
-        let row = gtk::ListBoxRow::new();
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
-        content.set_margin_top(8);
-        content.set_margin_bottom(8);
-        let label = gtk::Label::builder()
-            .label("Choose a download destination…")
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .build();
-        let cancel = button("process-stop-symbolic", "Cancel download");
-        content.append(&label);
-        content.append(&cancel);
-        row.set_child(Some(&content));
-        self.download_list.append(&row);
+        let record = downloads::Record::new(self);
+        let cancel = record.cancel.clone();
         let complete = Rc::new(Cell::new(false));
         let network_done = Rc::new(Cell::new(false));
         let destination_pending = Rc::new(Cell::new(true));
@@ -2050,11 +2081,10 @@ impl Browser {
             }
         });
         let target: Rc<RefCell<Option<crate::download_file::Target>>> = Rc::new(RefCell::new(None));
-        let filename = Rc::new(RefCell::new(String::from("Download")));
         let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         self.downloads.borrow_mut().push(Transfer {
             download: download.clone(),
-            row,
+            record: record.clone(),
             complete: complete.clone(),
             network_done: network_done.clone(),
             destination_pending: destination_pending.clone(),
@@ -2073,12 +2103,11 @@ impl Browser {
             stop_button();
         });
         let weak = Rc::downgrade(self);
-        let label2 = label.clone();
+        let label2 = record.name.clone();
         let pending_target = target.clone();
         let pending_cancelled = cancelled.clone();
         let pending_complete = complete.clone();
         let pending_state = destination_pending.clone();
-        let pending_name = filename.clone();
         let pending_failure = failure.clone();
         let pending_stop = stop.clone();
         download.connect_decide_destination(move |download, suggestion| {
@@ -2086,9 +2115,9 @@ impl Browser {
                 if let Some(parent) = b.parent.upgrade() {
                     let name = sanitize_download_filename(suggestion);
                     label2.set_text(&name);
-                    pending_name.replace(name.clone());
+
                     let dialog = gtk::FileDialog::builder()
-                        .title("Save browser download")
+                        .title(crate::language::tr("Save browser download"))
                         .initial_name(&name)
                         .modal(true)
                         .build();
@@ -2105,7 +2134,7 @@ impl Browser {
                     let cancelled = pending_cancelled.clone();
                     let complete = pending_complete.clone();
                     let state = pending_state.clone();
-                    let filename = pending_name.clone();
+                    let filename = label2.clone();
                     let failure = pending_failure.clone();
                     let stop = pending_stop.clone();
                     dialog.save(Some(&parent), Some(&cancellable), move |result| {
@@ -2120,13 +2149,26 @@ impl Browser {
                             stop();
                             return;
                         }
-                        let Some(path) = result
-                            .ok()
-                            .and_then(|file| file.path())
-                            .filter(|p| p.is_absolute())
-                        else {
-                            stop();
-                            return;
+                        let path = match result {
+                            Ok(file) => file.path().filter(|p| p.is_absolute()).ok_or_else(|| {
+                                "Choose an absolute local download path".to_string()
+                            }),
+                            Err(e)
+                                if e.matches(gtk::DialogError::Dismissed)
+                                    || e.matches(gtk::DialogError::Cancelled)
+                                    || e.matches(gio::IOErrorEnum::Cancelled) =>
+                            {
+                                Err("Download cancelled".into())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        };
+                        let path = match path {
+                            Ok(path) => path,
+                            Err(error) => {
+                                failure.replace(Some(error));
+                                stop();
+                                return;
+                            }
                         };
                         if !b.file_io.can_start() {
                             failure.replace(Some(
@@ -2155,7 +2197,7 @@ impl Browser {
                                     Ok(plan) => {
                                         let path = plan.staging_path().to_str().map(str::to_owned);
                                         if let Some(path) = path {
-                                            filename.replace(plan.filename());
+                                            filename.set_text(&plan.filename());
                                             target.replace(Some(plan));
                                             state.set(false);
                                             d.set_destination(&path);
@@ -2192,18 +2234,18 @@ impl Browser {
                 stop();
             }
         });
-        let label2 = label.clone();
+        let detail = record.detail.clone();
+        let percent = Cell::new(None);
         download.connect_received_data(move |d, _| {
-            label2.set_text(&format!(
-                "{} · {} KiB · {:.0}%",
-                filename.borrow(),
-                d.received_data_length() / 1024,
-                d.estimated_progress() * 100.0
-            ));
+            let received = d.received_data_length();
+            let value = (d.estimated_progress() * 100.0).round() as u32;
+            let key = (received / (128 * 1024), value);
+            if percent.replace(Some(key)) != Some(key) {
+                detail.set_text(&format!("{} · {value}%", glib::format_size(received)));
+            }
         });
-        let label2 = label.clone();
+        let failed_record = record.clone();
         let done = complete.clone();
-        let cancel2 = cancel.clone();
         let owner = Rc::downgrade(self);
         let failed_target = target.clone();
         let failed_cancelled = cancelled.clone();
@@ -2217,14 +2259,19 @@ impl Browser {
                 cleanup.discard(plan);
             }
             done.set(true);
-            cancel2.set_sensitive(false);
-            let error = failure
-                .borrow_mut()
-                .take()
-                .unwrap_or_else(|| error.to_string());
-            label2.set_text(&format!("Download stopped: {error}"));
+            let error = failure.borrow_mut().take().unwrap_or_else(|| {
+                if error.matches(webkit6::DownloadError::CancelledByUser) {
+                    "Download cancelled".into()
+                } else {
+                    error.to_string()
+                }
+            });
+            if let Some(browser) = owner.upgrade() {
+                failed_record.finish(&browser, Err(error));
+            }
         });
         let io = self.file_io.clone();
+        let owner = Rc::downgrade(self);
         download.connect_finished(move |_| {
             network_done.set(true);
             cancel.set_sensitive(false);
@@ -2232,80 +2279,35 @@ impl Browser {
                 return;
             }
             if let Some(plan) = target.borrow_mut().take() {
-                label.set_text(&crate::language::tr("Saving download…"));
+                crate::i18n_ui::bind(&record.detail, "label", "Saving download…");
                 let complete = complete.clone();
-                let label = label.clone();
+                let record = record.clone();
+                let owner = owner.clone();
                 let cancelled = cancelled.clone();
                 io.run(
-                    move || plan.publish(&cancelled),
+                    move || {
+                        let path = plan.destination().to_owned();
+                        plan.publish(&cancelled).map(|bytes| (path, bytes))
+                    },
                     move |result| {
                         complete.set(true);
-                        match result {
-                            Ok(bytes) => label.set_text(&format!("Saved {} KiB", bytes / 1024)),
-                            Err(error) => label.set_text(&format!("Download stopped: {error}")),
+                        if let Some(browser) = owner.upgrade() {
+                            record.finish(&browser, result);
                         }
                     },
                 );
             } else {
                 complete.set(true);
-            }
-        });
-    }
-    fn show_downloads(self: &Rc<Self>) {
-        if self.download_list.parent().is_some() {
-            return;
-        }
-        let dialog = adw::Dialog::builder()
-            .title("Downloads")
-            .content_width(560)
-            .content_height(360)
-            .build();
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        let scroll = gtk::ScrolledWindow::builder()
-            .child(&self.download_list)
-            .vexpand(true)
-            .build();
-        view.set_content(Some(&scroll));
-        let clear = gtk::Button::with_label("Clear completed downloads");
-        let weak = Rc::downgrade(self);
-        clear.connect_clicked(move |_| {
-            if let Some(b) = weak.upgrade() {
-                let removed = {
-                    let mut transfers = b.downloads.borrow_mut();
-                    let mut removed = Vec::new();
-                    transfers.retain(|t| {
-                        if t.complete.get() {
-                            removed.push(t.row.clone());
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    removed
-                };
-                for row in removed {
-                    b.download_list.remove(&row);
+                if let Some(browser) = owner.upgrade() {
+                    record.finish(&browser, Err("Download cancelled".into()));
                 }
             }
         });
-        view.add_bottom_bar(&clear);
-        dialog.set_child(Some(&view));
-        let weak = Rc::downgrade(self);
-        dialog.connect_closed(move |dialog| {
-            if let Some(b) = weak.upgrade() {
-                scroll.set_child(gtk::Widget::NONE);
-                b.dialogs.borrow_mut().retain(|d| d != dialog);
-            }
-        });
-        dialog.present(self.parent.upgrade().as_ref());
-        self.dialogs.borrow_mut().push(dialog);
     }
 }
 fn button(icon: &str, title: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(icon)
-        .tooltip_text(title)
-        .valign(gtk::Align::Center)
-        .build()
+    let button = crate::workspace_ui::button(icon, title);
+    button.add_css_class("flat");
+    crate::i18n_ui::accessible_label(&button, title);
+    button
 }

@@ -135,7 +135,7 @@ fn parse(bytes: Vec<u8>) -> Result<Reply, String> {
     {
         return Err("PDF page exceeds its presentation budget".into());
     }
-    let image = crate::images::Frame::parse(bytes[12 + size..].to_vec())?;
+    let image = crate::images::Frame::parse_at(bytes, 12 + size)?;
     Ok(Reply::Page { meta, image })
 }
 pub async fn execute(api: &crate::gateway::Api, kind: &str, body: Value) -> Result<Reply, String> {
@@ -231,9 +231,12 @@ mod tests {
     }
     #[test]
     fn large_page_numbers_and_unicode_survive_validated_raster_transport() {
-        let Reply::Page { meta, image } = parse(frame(&metadata())).unwrap() else {
+        let packet = frame(&metadata());
+        let raster = packet.as_ptr().wrapping_add(packet.len() - 4);
+        let Reply::Page { meta, image } = parse(packet).unwrap() else {
             panic!("Expected a PDF page");
         };
+        assert_eq!(image.pixels.as_ptr(), raster);
         assert_eq!(meta.page, 69999);
         assert_eq!(meta.text, "Unicode: 你好");
         assert_eq!(image.pixels.as_ref(), &[255, 255, 255, 255]);

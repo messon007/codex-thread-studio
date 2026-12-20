@@ -56,7 +56,11 @@ pub fn context<'a>(
 
 pub fn events<'a>(text: &'a str, options: Options, lookup: Option<&'a Lookup<'a>>) -> Events<'a> {
     let Some(lookup) = lookup else {
-        return Box::new(Parser::new_ext(text, options).into_offset_iter());
+        return Box::new(
+            Parser::new_ext(text, options)
+                .into_offset_iter()
+                .map(|(event, span)| (crate::markup::inline_event(event), span)),
+        );
     };
     // A page is much shorter than the full document. Feeding a large external
     // URL to the parser's broken-link callback would exhaust its per-input
@@ -98,7 +102,7 @@ pub fn events<'a>(text: &'a str, options: Options, lookup: Option<&'a Lookup<'a>
             }
             _ => {}
         }
-        (event, span)
+        (crate::markup::inline_event(event), span)
     }))
 }
 

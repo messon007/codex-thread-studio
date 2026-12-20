@@ -48,8 +48,6 @@ mod command_data;
 #[cfg(target_os = "linux")]
 mod command_palette;
 mod command_tools;
-#[cfg(target_os = "linux")]
-mod compare_ui;
 mod composer_refs;
 #[cfg(target_os = "linux")]
 mod composer_tools_ui;
@@ -150,12 +148,13 @@ mod session_directory_policy;
 mod session_hydration;
 mod session_list;
 mod session_map;
-mod session_release;
 #[cfg(target_os = "linux")]
 mod session_scope_ui;
 #[cfg(target_os = "linux")]
 mod session_store;
 mod startup;
+#[cfg(target_os = "linux")]
+mod studio_icons;
 #[cfg(test)]
 mod test_http;
 mod turn_navigation;
@@ -213,6 +212,8 @@ mod translation_settings_ui;
 mod translation_text;
 #[cfg(target_os = "linux")]
 mod translation_ui;
+#[cfg(target_os = "linux")]
+mod workspace_header;
 mod workspace_navigation;
 use studio_markdown_native::markup as markdown;
 #[cfg(target_os = "linux")]
@@ -273,6 +274,12 @@ mod streaming;
 mod syntax_ui;
 #[cfg(target_os = "linux")]
 pub mod table_cell;
+#[path = "../../../src-tauri/src/table_chart.rs"]
+mod table_chart;
+#[cfg(target_os = "linux")]
+mod table_chart_export;
+#[cfg(target_os = "linux")]
+mod table_chart_ui;
 mod table_columns;
 #[cfg(target_os = "linux")]
 mod table_columns_ui;

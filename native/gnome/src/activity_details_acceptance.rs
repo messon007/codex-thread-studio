@@ -35,17 +35,7 @@ fn displayed(probe: &crate::conversation_output_ui::ActivityProbe) -> String {
         .to_string()
 }
 async fn inspect(ui: &Rc<Ui>, id: &str) -> Result<(), String> {
-    let position = || {
-        (0..ui.transcript.n_items()).find(|p| {
-            ui.transcript
-                .item(*p)
-                .and_downcast::<glib::BoxedAnyObject>()
-                .is_some_and(|object| {
-                    let row = object.borrow::<crate::chat_ui::Row>();
-                    row.part == crate::chat_ui::Part::Header && row.item.id == id
-                })
-        })
-    };
+    let position = || crate::chat_ui::reveal_item(&ui.transcript, id, None);
     // History transport settles before the coalesced GTK reconciliation runs.
     // Wait for the actual row rather than assuming the same event-loop tick.
     until(&format!("activity header {id}"), || position().is_some()).await?;

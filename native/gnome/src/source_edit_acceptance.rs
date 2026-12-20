@@ -74,6 +74,8 @@ impl Source {
         crate::i18n_ui::apply();
         if self.editor.edit.label().as_deref() != Some("编辑")
             || self.editor.save.tooltip_text().as_deref() != Some("保存当前页（Ctrl+S）")
+            || self.title.text() != "edit.rs •"
+            || self.title.tooltip_text().as_deref() != path.to_str()
             || !self.status.text().contains("未保存")
             || !self.edit_text().starts_with("// first 中文😀\n")
         {
@@ -113,6 +115,10 @@ impl Source {
         })
         .await;
         let save_ms = started.elapsed().as_millis();
+        if saved_result.is_ok() && self.title.text() != "edit.rs" {
+            timer.remove();
+            return Err("Saved page retained a dirty title".into());
+        }
         timer.remove();
         saved_result.map_err(|error| {
             format!(

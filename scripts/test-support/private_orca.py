@@ -1,4 +1,4 @@
-"""Real Orca with a private, silent Speech Dispatcher generic module.
+"""Real Orca with a private Speech Dispatcher and an ALSA null device.
 
 Observe generated announcements, not audible voice quality. Never replace the
 login screen reader; Orca's global process-name check sees only its PID namespace.
@@ -23,18 +23,29 @@ def private_orca(root, compositor):
     config=base/'speech-config';config.mkdir()
     logs=base/'speech-logs';logs.mkdir()
     home=base/'home';home.mkdir()
+    # Orca normally block-buffers debug output. Flush completed lines so
+    # the keyboard driver can wait for each announcement before proceeding.
+    data=base/'data'
+    prefs=data/'orca';prefs.mkdir(parents=True)
+    (prefs/'orca-customizations.py').write_text(
+        'from orca import debug\nif debug.debugFile is not None:\n'
+        '    debug.debugFile.reconfigure(line_buffering=True)\n')
     runtime=Path(os.environ['XDG_RUNTIME_DIR'])
     socket=runtime/'speechd.sock'
     modules=config/'modules';modules.mkdir()
-    (modules/'silent.conf').write_text('GenericExecuteSynth "/usr/bin/true"\nGenericLanguage "en" "en"\nGenericLanguage "C" "en"\nGenericDefaultCharset "utf-8"\nAddVoice "en" "MALE1" "silent"\nAddVoice "C" "MALE1" "silent"\n')
-    (config/'speechd.conf').write_text('LogLevel 3\nAudioOutputMethod "alsa"\nAudioALSADevice "null"\nAddModule "silent" "sd_generic" "silent.conf"\nDefaultModule "silent"\n')
+    # sd_generic may abort on its first utterance and silently switch
+    # synthesizers. Use the installed eSpeak NG module with no audio output.
+    (modules/'silent.conf').write_text('Debug 0\n')
+    (config/'speechd.conf').write_text(
+        'LogLevel 3\nAudioOutputMethod "alsa"\nAudioALSADevice "null"\n'
+        'AddModule "silent" "sd_espeak-ng" "silent.conf"\nDefaultModule "silent"\n')
     for schema,path,key,value in [('org.gnome.Orca.Sound','sound','enabled',False),('org.gnome.Orca.Braille','braille','enabled',False)]:
         settings=Gio.Settings.new_with_path(schema,'/org/gnome/orca/default/'+path+'/')
         assert settings.set_boolean(key,value)
     settings=Gio.Settings.new_with_path('org.gnome.Orca.Speech','/org/gnome/orca/default/speech/')
     assert settings.set_string('synthesizer','silent')
     Gio.Settings.sync()
-    env=dict(os.environ,HOME=str(home),SPEECHD_ADDRESS='unix_socket:'+str(socket),SPEECHD_CMD='/bin/false',
+    env=dict(os.environ,HOME=str(home),XDG_DATA_HOME=str(data),SPEECHD_ADDRESS='unix_socket:'+str(socket),SPEECHD_CMD='/bin/false',
         PULSE_SERVER='unix:'+str(runtime/'no-pulse'),PIPEWIRE_REMOTE='no-pipewire',ALSA_CONFIG_PATH='/usr/share/alsa/alsa.conf')
     speech_log=(base/'speech.log').open('w')
     sandbox=['bwrap','--die-with-parent','--unshare-pid','--unshare-net','--ro-bind','/','/',
@@ -65,6 +76,9 @@ def private_orca(root, compositor):
         orca=subprocess.Popen(command,env=env,stdout=output,stderr=output)
         wait('actual Orca event loop',lambda:debug.is_file() and 'Starting Atspi main event loop' in debug.read_text())
         yield debug
+        speech_events = (logs/'speech-dispatcher.log').read_text(errors='replace')
+        if 'Output module terminated abnormally' in speech_events or "Couldn't load default output module" in speech_events:
+            raise RuntimeError('Private Speech Dispatcher lost its selected module')
     finally:
         for process in [orca,speech]:
             if process is None:continue

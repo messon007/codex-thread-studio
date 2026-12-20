@@ -240,9 +240,7 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, St
         .smoke_save("ollama", "translate-codex", "low", "fixture-local")
         .await?;
     panel.smoke_models().await?;
-    capture_translation(ui, &panel.dialog, &root.join("translation-settings.png")).await?;
-    panel.dialog.close();
-    until("translation settings closed", || !panel.dialog.is_mapped()).await?;
+    capture_translation(ui, &settings.dialog, &root.join("translation-settings.png")).await?;
     settings.dialog.close();
     until("settings closed", || ui.settings.borrow().is_none()).await?;
     ui.translation.start("Local independent translation".into());
@@ -264,8 +262,6 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, St
     panel
         .smoke_save("backend", "translate-codex", "low", "fixture-local")
         .await?;
-    panel.dialog.close();
-    until("settings child closed", || !panel.dialog.is_mapped()).await?;
     settings.dialog.close();
     until("settings parent closed", || ui.settings.borrow().is_none()).await?;
     if draft(ui) != unsent
@@ -294,6 +290,7 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, St
         opencode,
         false,
         Some(Thread {
+            updated_ms: 0,
             id: "oc-target".into(),
             parent: None,
             title: "Native oc-target".into(),

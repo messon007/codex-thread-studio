@@ -568,14 +568,19 @@ fn connection(path: &Path) -> Result<Connection, String> {
         .parent()
         .ok_or_else(|| "session state database path has no parent directory".to_string())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let connection = Connection::open(path).map_err(sql_error)?;
+    let mut connection = Connection::open(path).map_err(sql_error)?;
     connection
         .busy_timeout(Duration::from_secs(3))
         .map_err(sql_error)?;
+    // WAL mode must be selected outside the transaction. Commit the schema
+    // and any legacy column migration together, without weakening durability.
     connection
+        .execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(sql_error)?;
+    let schema = connection.transaction().map_err(sql_error)?;
+    schema
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS session_annotation_drafts (
+            "CREATE TABLE IF NOT EXISTS session_annotation_drafts (
                session_key TEXT PRIMARY KEY,
                drafts_json TEXT NOT NULL
              );
@@ -603,7 +608,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
              );",
         )
         .map_err(sql_error)?;
-    let has_service_tier = connection
+    let has_service_tier = schema
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('session_turn_options') WHERE name = 'service_tier'",
             [],
@@ -612,13 +617,14 @@ fn connection(path: &Path) -> Result<Connection, String> {
         .map_err(sql_error)?
         > 0;
     if !has_service_tier {
-        connection
+        schema
             .execute(
                 "ALTER TABLE session_turn_options ADD COLUMN service_tier TEXT NOT NULL DEFAULT ''",
                 [],
             )
             .map_err(sql_error)?;
     }
+    schema.commit().map_err(sql_error)?;
     Ok(connection)
 }
 
@@ -744,6 +750,46 @@ mod tests {
     }
 
     #[test]
+    fn reader_comment_ranges_survive_sqlite_reopen_without_unit_conversion() {
+        let path = database_path("reader-ranges");
+        initialize(&path).unwrap();
+        let anchor = serde_json::json!({
+            "filePath": "/work/book.md", "root": "/work",
+            "readerReference": {
+                "documentId": "original-pane", "revision": "a".repeat(64),
+                "precision": "approximate", "quote": " \u{4e2d}\u{6587}\u{1f600} ",
+                "location": {"kind": "line", "line": 2},
+                "textRange": {"version": 1, "segments": [{
+                    "scope": {"kind": "projection", "page": 0},
+                    "startUtf16": 3, "endUtf16": 9, "textHash": "b".repeat(64)
+                }]}
+            }
+        });
+        let mut comment = draft("exact-comment");
+        comment.source = Some(crate::AnnotationSourceReference {
+            provider: "document".into(),
+            version: 1,
+            anchor: anchor.clone(),
+        });
+        replace_annotations(&path, "codex:reader", &[comment], "").unwrap();
+        let reopened = load(&path).unwrap();
+        assert_eq!(
+            reopened.annotation_drafts["codex:reader"][0]
+                .source
+                .as_ref()
+                .unwrap()
+                .anchor,
+            anchor
+        );
+        replace_annotations(&path, "codex:reader", &[], "").unwrap();
+        assert!(!load(&path)
+            .unwrap()
+            .annotation_drafts
+            .contains_key("codex:reader"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn stores_updates_and_deletes_session_state() {
         let path = database_path("crud");
         initialize(&path).unwrap();
@@ -791,6 +837,35 @@ mod tests {
         assert!(state.turn_options.is_empty());
         assert!(state.message_queues.is_empty());
         fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn failed_schema_migration_rolls_back_new_tables_and_preserves_existing_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE preserved (value TEXT);
+             INSERT INTO preserved VALUES ('existing');
+             CREATE VIEW session_turn_options AS SELECT value FROM preserved;",
+        )
+        .unwrap();
+        drop(db);
+
+        // An incompatible view prevents ALTER TABLE at the end of setup.
+        assert!(initialize(&path).is_err());
+        let db = Connection::open(&path).unwrap();
+        assert!(!db.table_exists(None, "session_message_queues").unwrap());
+        assert_eq!(
+            db.query_row("SELECT value FROM preserved", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "existing"
+        );
+        db.execute_batch("DROP VIEW session_turn_options").unwrap();
+        drop(db);
+        initialize(&path).unwrap();
+        assert!(load(&path).unwrap().message_queues.is_empty());
     }
 
     #[test]

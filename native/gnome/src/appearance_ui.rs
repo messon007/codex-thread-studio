@@ -36,7 +36,8 @@ pub struct Runtime {
     markdown_blocks: RefCell<Vec<(glib::WeakRef<gtk::Widget>, i32, i32)>>,
     markdown_lines: RefCell<Vec<(glib::WeakRef<gtk::TextTag>, bool)>>,
     diagrams: RefCell<Vec<Weak<dyn Fn()>>>,
-    dark: RefCell<Option<glib::SignalHandlerId>>,
+    link_tags: RefCell<Vec<glib::WeakRef<gtk::TextTag>>>,
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
 }
 impl Runtime {
     pub fn install() -> Rc<Self> {
@@ -59,23 +60,57 @@ impl Runtime {
             markdown_blocks: RefCell::new(Vec::new()),
             markdown_lines: RefCell::new(Vec::new()),
             diagrams: RefCell::new(Vec::new()),
-            dark: RefCell::new(None),
+            link_tags: RefCell::new(Vec::new()),
+            style_handlers: RefCell::new(Vec::new()),
         });
         runtime.css();
         ACTIVE.with(|r| r.replace(Rc::downgrade(&runtime)));
         let weak = Rc::downgrade(&runtime);
-        runtime
-            .dark
-            .replace(Some(adw::StyleManager::default().connect_dark_notify(
-                move |_| {
-                    if let Some(r) = weak.upgrade() {
-                        r.css();
-                    }
-                },
-            )));
+        let manager = adw::StyleManager::default();
+        let dark = manager.connect_dark_notify(move |_| {
+            if let Some(r) = weak.upgrade() {
+                r.css();
+            }
+        });
+        let refresh = || {
+            let weak = Rc::downgrade(&runtime);
+            move |_: &adw::StyleManager| {
+                if let Some(r) = weak.upgrade() {
+                    r.refresh_links();
+                }
+            }
+        };
+        runtime.style_handlers.replace(vec![
+            dark,
+            manager.connect_accent_color_rgba_notify(refresh()),
+            manager.connect_high_contrast_notify(refresh()),
+        ]);
         runtime
     }
+    fn link_color(&self) -> Option<gdk::RGBA> {
+        let manager = adw::StyleManager::default();
+        if manager.is_high_contrast() || self.plan.borrow().as_ref().is_some_and(|p| p.contrast) {
+            None
+        } else {
+            Some(adw::rgba_to_standalone(
+                &manager.accent_color_rgba(),
+                manager.is_dark(),
+            ))
+        }
+    }
+    fn refresh_links(&self) {
+        let color = self.link_color();
+        self.link_tags.borrow_mut().retain(|weak| {
+            if let Some(tag) = weak.upgrade() {
+                tag.set_foreground_rgba(color.as_ref());
+                true
+            } else {
+                false
+            }
+        });
+    }
     fn css(&self) {
+        self.refresh_links();
         // Keep shell defaults available before settings arrive; user typography
         // and contrast overrides remain last on every appearance reload.
         let mut css = include_str!("shell_style.css").to_owned();
@@ -91,7 +126,7 @@ impl Runtime {
             } else {
                 ("#ffffff", "#000000")
             };
-            css.push_str(&format!("window {{ --window-bg-color:{bg}; --window-fg-color:{fg}; --view-bg-color:{bg}; --view-fg-color:{fg}; --card-bg-color:{bg}; --card-fg-color:{fg}; --popover-bg-color:{bg}; --popover-fg-color:{fg}; --dim-opacity:100%; --border-opacity:80%; }}\n.dim-label {{ opacity:1; }}\n.card, .boxed-list {{ outline:1px solid currentColor; }}\n"));
+            css.push_str(&format!("window {{ --window-bg-color:{bg}; --window-fg-color:{fg}; --view-bg-color:{bg}; --view-fg-color:{fg}; --card-bg-color:{bg}; --card-fg-color:{fg}; --popover-bg-color:{bg}; --popover-fg-color:{fg}; --dim-opacity:100%; --border-opacity:80%; }}\n.dim-label {{ opacity:1; }}\n.card, .boxed-list {{ outline:1px solid currentColor; }}\npopover > contents {{ box-shadow:inset 0 0 0 1px currentColor; }}\n"));
         }
         self.provider.load_from_string(&css);
     }
@@ -215,7 +250,7 @@ impl Runtime {
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        if let Some(h) = self.dark.get_mut().take() {
+        for h in self.style_handlers.get_mut().drain(..) {
             adw::StyleManager::default().disconnect(h);
         }
         gtk::style_context_remove_provider_for_display(&self.display, &self.provider);
@@ -361,6 +396,25 @@ pub fn watch_inline_label(label: &gtk::Label) {
     });
 }
 
+/// Use one tag per buffer. Link positions still live in the source model.
+pub fn link_tag(buffer: &gtk::TextBuffer) -> gtk::TextTag {
+    let tag = gtk::TextTag::builder()
+        .name("studio-link")
+        .underline(gtk::pango::Underline::Single)
+        .build();
+    buffer.tag_table().add(&tag);
+    ACTIVE.with(|active| {
+        if let Some(runtime) = active.borrow().upgrade() {
+            tag.set_foreground_rgba(runtime.link_color().as_ref());
+            let mut tags = runtime.link_tags.borrow_mut();
+            if tags.len() % 64 == 0 {
+                tags.retain(|weak| weak.upgrade().is_some());
+            }
+            tags.push(tag.downgrade());
+        }
+    });
+    tag
+}
 pub fn watch_inline_tag(tag: &gtk::TextTag) {
     ACTIVE.with(|active| {
         if let Some(runtime) = active.borrow().upgrade() {
@@ -440,9 +494,13 @@ struct FontRows {
 }
 pub struct Panel {
     pub id: u64,
-    pub dialog: adw::PreferencesDialog,
+    host: Weak<crate::settings_ui::Settings>,
     #[cfg(debug_assertions)]
-    controls_page: adw::PreferencesPage,
+    pub controls_page: adw::PreferencesPage,
+    #[cfg(debug_assertions)]
+    stack: gtk::Stack,
+    #[cfg(debug_assertions)]
+    dialog: adw::Dialog,
     parent: adw::ApplicationWindow,
     sender: mpsc::Sender<Command>,
     runtime: Rc<Runtime>,
@@ -471,20 +529,12 @@ pub struct Panel {
 }
 impl Panel {
     pub fn new(
-        parent: &adw::ApplicationWindow,
-        sender: mpsc::Sender<Command>,
+        host: &Rc<crate::settings_ui::Settings>,
+        page: &adw::PreferencesPage,
         runtime: Rc<Runtime>,
     ) -> Rc<Self> {
-        let dialog = adw::PreferencesDialog::builder()
-            .title("Fonts and reading layout")
-            .content_width(680)
-            .content_height(720)
-            .build()
-            .ui_text("title", "Fonts and reading layout");
-        let page = adw::PreferencesPage::builder()
-            .title("Typography")
-            .build()
-            .ui_text("title", "Typography");
+        let parent = &host.parent;
+        let sender = host.sender.clone();
         let controls = adw::PreferencesGroup::new();
         let width = adw::ComboRow::builder()
             .title("Reading width")
@@ -687,13 +737,16 @@ impl Panel {
             .ui_text("label", "Loading appearance…");
         actions.add(&status);
         page.add(&actions);
-        dialog.add(&page);
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let panel = Rc::new(Self {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            dialog,
+            host: Rc::downgrade(host),
             #[cfg(debug_assertions)]
-            controls_page: page,
+            dialog: host.dialog.clone(),
+            #[cfg(debug_assertions)]
+            stack: host.stack.clone(),
+            #[cfg(debug_assertions)]
+            controls_page: page.clone(),
             parent: parent.clone(),
             sender,
             runtime,
@@ -798,20 +851,11 @@ impl Panel {
                 p.reload();
             }
         });
-        let weak = Rc::downgrade(&panel);
-        panel.dialog.connect_close_attempt(move |_| {
-            if let Some(p) = weak.upgrade() {
-                if p.busy.get() {
-                    p.dialog.add_toast(adw::Toast::new(&crate::language::tr(
-                        "Wait for appearance settings to finish",
-                    )));
-                } else if p.dirty.get() {
-                    p.discard(true);
-                }
-            }
-        });
         panel.request(appearance::Request::Read);
         panel
+    }
+    pub fn busy(&self) -> bool {
+        self.busy.get()
     }
     pub fn may_close(&self) -> bool {
         !self.busy.get() && !self.dirty.get()
@@ -844,17 +888,22 @@ impl Panel {
                 ready && self.custom.is_active() && (i != 1 || !self.content_inherit.is_active()),
             );
         }
-        self.dialog
-            .set_can_close(!self.busy.get() && !self.dirty.get());
+        if let Some(host) = self.host.upgrade() {
+            host.update_controls();
+        }
     }
     fn request(&self, request: appearance::Request) {
         if let Some(toast) = self.error_toast.borrow_mut().take() {
             toast.dismiss();
         }
-        self.status.set_text(match &request {
-            appearance::Request::Read => "Loading appearance…",
-            appearance::Request::Save { .. } => "Saving appearance…",
-        });
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            match &request {
+                appearance::Request::Read => "Loading appearance…",
+                appearance::Request::Save { .. } => "Saving appearance…",
+            },
+        );
         self.serial.set(self.serial.get() + 1);
         self.busy.set(true);
         self.controls();
@@ -889,7 +938,9 @@ impl Panel {
             Err(e) => {
                 self.status.set_text(&e);
                 let toast = adw::Toast::new(&e);
-                self.dialog.add_toast(toast.clone());
+                if let Some(host) = self.host.upgrade() {
+                    host.overlay.add_toast(toast.clone());
+                }
                 self.error_toast.replace(Some(toast));
             }
         }
@@ -1054,22 +1105,23 @@ impl Panel {
     }
     fn reload(self: &Rc<Self>) {
         if self.dirty.get() {
-            self.discard(false);
+            self.confirm_reload();
         } else {
             self.request(appearance::Request::Read);
         }
     }
-    fn discard(self: &Rc<Self>, close: bool) {
+    fn confirm_reload(self: &Rc<Self>) {
         let d = adw::MessageDialog::builder()
             .transient_for(&self.parent)
-            .heading(if close {
-                "Discard appearance changes?"
-            } else {
-                "Reload saved appearance?"
-            })
-            .body("Your unsaved font and reading layout changes will be discarded.")
+            .heading(crate::language::tr("Reload saved appearance?"))
+            .body(crate::language::tr(
+                "Your unsaved font and reading layout changes will be discarded.",
+            ))
             .build();
-        d.add_responses(&[("cancel", "Keep editing"), ("discard", "Discard")]);
+        d.add_responses(&[
+            ("cancel", &crate::language::tr("Keep editing")),
+            ("discard", &crate::language::tr("Discard")),
+        ]);
         d.set_close_response("cancel");
         d.set_default_response(Some("cancel"));
         d.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
@@ -1077,12 +1129,7 @@ impl Panel {
         d.connect_response(None, move |_, answer| {
             if answer == "discard" {
                 if let Some(p) = weak.upgrade() {
-                    if close {
-                        p.dirty.set(false);
-                        p.dialog.force_close();
-                    } else {
-                        p.request(appearance::Request::Read);
-                    }
+                    p.request(appearance::Request::Read);
                 }
             }
         });
@@ -1191,11 +1238,12 @@ impl Panel {
         let late_inline = inline_acceptance::Probe::new().await?;
         late_inline.verify(true)?;
         let sample = inline.page();
-        self.dialog.add(&sample);
-        self.dialog.set_visible_page(&sample);
+        self.stack.add_child(&sample);
+        self.stack.set_visible_child(&sample);
         self.smoke_capture(directory, "appearance-inline-code.png")
             .await?;
-        self.dialog.remove(&sample);
+        self.stack.set_visible_child(&self.controls_page);
+        self.stack.remove(&sample);
         let late = adw::Clamp::new();
         watch_clamp(&late);
         if late.maximum_size() != 1280 {
@@ -1286,15 +1334,27 @@ impl Panel {
         self.save.emit_clicked();
         until(|| !self.busy.get() && !self.dirty.get()).await?;
         self.width.set_selected(2);
+        let respond = |id: &str| -> Result<(), String> {
+            let d = self
+                .parent
+                .visible_dialog()
+                .and_downcast::<adw::AlertDialog>()
+                .ok_or("Missing settings discard alert")?;
+            d.emit_by_name::<()>("response", &[&id]);
+            d.force_close();
+            Ok(())
+        };
         self.dialog.close();
-        confirm("Discard appearance changes?", "cancel")?;
+        respond("cancel")?;
+        glib::timeout_future(std::time::Duration::from_millis(300)).await;
         if !self.dirty.get() || self.width.selected() != 2 {
             return Err("Close cancellation lost appearance changes".into());
         }
         self.smoke_capture(directory, "appearance-edited.png")
             .await?;
         self.dialog.close();
-        confirm("Discard appearance changes?", "discard")?;
+        respond("discard")?;
+        until(|| !self.dialog.is_mapped()).await?;
         self.runtime.provider.disconnect(handler);
         if !errors.borrow().is_empty() {
             return Err(format!(

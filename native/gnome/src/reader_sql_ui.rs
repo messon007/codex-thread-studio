@@ -1,4 +1,5 @@
 //! Read-only Markdown table SQL using the shared query shell and table widgets.
+const COLUMN_WIDTH: i32 = 220;
 use crate::{
     document, i18n_ui,
     reader_query::{Context, Operation, Reply, SqlPage, SqlSchema},
@@ -31,6 +32,7 @@ pub struct Sql {
     grid: gtk::ColumnView,
     viewport: gtk::ScrolledWindow,
     columns: gtk::MenuButton,
+    chart: Rc<crate::table_chart_ui::View>,
     wrap: gtk::ToggleButton,
     compact: gtk::ToggleButton,
     reset: gtk::Button,
@@ -84,10 +86,6 @@ impl Sql {
         let wrap = gtk::ToggleButton::with_label("Wrap");
         i18n_ui::bind(&wrap, "label", "Wrap");
         wrap.set_active(true);
-        controls.tools.remove(&controls.copy);
-        controls.tools.append(&columns);
-        controls.tools.append(&controls.copy);
-        controls.tools.append(&wrap);
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let grid = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(rows.clone()))));
         grid.add_css_class("studio-workspace");
@@ -97,7 +95,13 @@ impl Sql {
             .child(&grid)
             .vexpand(true)
             .build();
-        controls.output.append(&viewport);
+        let chart = crate::table_chart_ui::View::new(&viewport, true);
+        controls.tools.remove(&controls.copy);
+        controls.tools.append(&columns);
+        controls.tools.append(&chart.button);
+        controls.tools.append(&controls.copy);
+        controls.tools.append(&wrap);
+        controls.output.append(&chart.stack);
         let ui = Rc::new(Self {
             context,
             table,
@@ -108,6 +112,7 @@ impl Sql {
             rows,
             grid,
             viewport,
+            chart,
             columns,
             wrap,
             compact,
@@ -121,6 +126,12 @@ impl Sql {
             sequence: Cell::new(0),
             busy: Cell::new(false),
             closed: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.chart.stack.connect_visible_child_notify(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.wrap.set_sensitive(!ui.chart.active());
+            }
         });
         let weak = Rc::downgrade(&ui);
         ui.controls.query.connect_clicked(move |_| {
@@ -172,6 +183,42 @@ impl Sql {
             });
         }
         let weak = Rc::downgrade(&ui);
+        ui.chart.connect(move |selection| {
+            if let Some(ui) = weak
+                .upgrade()
+                .filter(|ui| !ui.busy.get() && !ui.closed.get())
+            {
+                if ui.chart.active() && selection.is_none() {
+                    ui.chart.reset();
+                } else if let Some(page) = ui.result.borrow().clone() {
+                    let mut visible = ui.visible.borrow().clone();
+                    // The default SDK projection prepends source identifiers.
+                    // Prefer actual data fields even when row numbers are numeric.
+                    if ui
+                        .schema
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|schema| schema.default_sql == page.sql)
+                        && page
+                            .columns
+                            .starts_with(&["_row".to_string(), "_line".to_string()])
+                    {
+                        visible.retain(|&i| i >= 2);
+                    }
+                    ui.chart.project(move || {
+                        crate::table_chart::project(
+                            visible.len(),
+                            page.rows.len(),
+                            page.row_start,
+                            |col| &page.columns[visible[col]],
+                            |row, col| page.rows[row][visible[col]].as_deref(),
+                            selection,
+                        )
+                    });
+                }
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.controls.copy.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
                 if let Some(page) = ui.result.borrow().as_ref() {
@@ -211,6 +258,7 @@ impl Sql {
         if self.closed.replace(true) {
             return;
         }
+        self.chart.reset();
         if let Some(page) = self.result.borrow_mut().take() {
             reader_query_ui::release_result(
                 &self.sender,
@@ -290,6 +338,8 @@ impl Sql {
             }
         };
         self.busy.set(true);
+        self.chart.reset();
+        self.chart.button.set_sensitive(false);
         self.controls.busy(true);
         self.reset.set_sensitive(false);
         self.compact.set_sensitive(false);
@@ -371,7 +421,9 @@ impl Sql {
             self.visible.replace((0..page.columns.len()).collect());
             let weak = Rc::downgrade(self);
             let names = page.columns.clone();
-            crate::table_columns_ui::install(
+            let reset = weak.clone();
+            let schema = names.clone();
+            crate::table_columns_ui::install_reader(
                 &self.columns,
                 page.columns.clone(),
                 self.visible.borrow().clone(),
@@ -385,6 +437,16 @@ impl Sql {
                     ui.visible.replace(columns.to_vec());
                     ui.rebuild_columns();
                     true
+                }),
+                Rc::new(move || {
+                    if let Some(ui) = reset.upgrade().filter(|ui| {
+                        !ui.closed.get() && !ui.busy.get() && *ui.layout.borrow() == schema
+                    }) {
+                        ui.widths.borrow_mut().clear();
+                        for (_, column) in ui.rendered.borrow().iter() {
+                            column.set_fixed_width(COLUMN_WIDTH);
+                        }
+                    }
                 }),
             );
             self.rebuild_columns();
@@ -415,6 +477,8 @@ impl Sql {
         {
             self.grid.remove_column(&column);
         }
+        self.chart.reset();
+        self.chart.button.set_sensitive(true);
         self.labels.borrow_mut().clear();
         for index in self.visible.borrow().iter().copied() {
             let title = self.layout.borrow()[index].clone();
@@ -444,13 +508,20 @@ impl Sql {
             });
             let column = gtk::ColumnViewColumn::new(Some(&title), Some(factory));
             column.set_resizable(true);
-            column.set_fixed_width(self.widths.borrow().get(&index).copied().unwrap_or(220));
+            column.set_fixed_width(
+                self.widths
+                    .borrow()
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(COLUMN_WIDTH),
+            );
             self.grid.append_column(&column);
             self.rendered.borrow_mut().push((index, column));
         }
     }
     fn update_pager(&self) {
         if let Some(page) = self.result.borrow().as_ref() {
+            self.chart.button.set_sensitive(!self.busy.get());
             self.controls
                 .previous
                 .set_sensitive(!self.busy.get() && page.row_start > 0);
@@ -459,7 +530,11 @@ impl Sql {
                 .set_sensitive(!self.busy.get() && page.row_end < page.total_rows);
             crate::table_columns_ui::row_status(
                 &self.controls.status,
-                page.row_start,
+                if page.total_rows == 0 {
+                    0
+                } else {
+                    page.row_start + 1
+                },
                 page.row_end,
                 page.total_rows,
             );
@@ -468,6 +543,8 @@ impl Sql {
     fn error(&self, message: &str) {
         self.update_pager();
         let message: String = message.chars().take(2048).collect();
-        i18n_ui::literal(&self.controls.status, "label", &message);
+        for property in ["label", "tooltip-text"] {
+            i18n_ui::literal(&self.controls.status, property, &message);
+        }
     }
 }

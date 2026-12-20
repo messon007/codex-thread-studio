@@ -26,7 +26,7 @@ pub struct Frame {
     pub original: (u32, u32),
     pub width: u32,
     pub height: u32,
-    pub pixels: Arc<[u8]>,
+    pub pixels: bytes::Bytes,
     pub identity: Option<Identity>,
     pub source: Option<studio_markdown_native::embedded_image::Image>,
     pub animation: Option<Arc<crate::image_animation::Timeline>>,
@@ -80,7 +80,7 @@ impl Frame {
         headers: reqwest::header::HeaderMap,
     ) -> Result<Self, String> {
         let identity = Identity::parse(&headers)?;
-        let mut frame = Self::parse(bytes)?;
+        let mut frame = Self::parse_at(bytes, 0)?;
         frame.animation_limited = headers
             .get("x-studio-animation-limited")
             .is_some_and(|h| h == "1");
@@ -126,14 +126,18 @@ impl Frame {
         frame.source = Some(source);
         Ok(frame)
     }
-    pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self, String> {
+    /// Keep a validated static raster in the received allocation through GDK.
+    /// A clipboard texture must not retain a large PDF header, spare capacity,
+    /// an embedded original or an entire animation timeline.
+    pub(crate) fn parse_at(packet: Vec<u8>, start: usize) -> Result<Self, String> {
+        let bytes = packet.get(start..).ok_or("Invalid raster offset")?;
         if bytes.starts_with(b"STIMA001") {
-            let (original, timeline) = crate::image_animation::Timeline::parse(&bytes)?;
+            let (original, timeline) = crate::image_animation::Timeline::parse(bytes)?;
             return Ok(Self {
                 original,
                 width: timeline.width,
                 height: timeline.height,
-                pixels: timeline.frames[0].pixels.clone(),
+                pixels: bytes::Bytes::from_owner(timeline.frames[0].pixels.clone()),
                 identity: None,
                 source: None,
                 animation: Some(Arc::new(timeline)),
@@ -161,7 +165,11 @@ impl Frame {
             original,
             width,
             height,
-            pixels: bytes[24..].into(),
+            pixels: if packet.capacity() - bytes[24..].len() > 64 * 1024 {
+                bytes::Bytes::copy_from_slice(&bytes[24..])
+            } else {
+                bytes::Bytes::from(packet).slice(start + 24..)
+            },
             identity: None,
             source: None,
             animation: None,
@@ -170,13 +178,27 @@ impl Frame {
     }
 }
 pub async fn load(api: &crate::gateway::Api, root: String, path: String) -> Result<Frame, String> {
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
     let (bytes, headers) = api
         .binary_with_headers(
             "/studio/native/image",
             &serde_json::json!({"root":root,"path":path,"animation":true}),
         )
         .await?;
-    crate::worker::compute(move || Frame::parse_image(bytes, headers)).await
+    #[cfg(debug_assertions)]
+    let (received, len) = (std::time::Instant::now(), bytes.len());
+    let result = crate::worker::compute(move || Frame::parse_image(bytes, headers)).await;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("STUDIO_GNOME_SMOKE_IMAGE_VIEWER").is_some() {
+        eprintln!(
+            "image-timing {} {} {}",
+            len,
+            received.duration_since(started).as_micros(),
+            received.elapsed().as_micros()
+        );
+    }
+    result
 }
 pub async fn load_source(api: &crate::gateway::Api, source: Source) -> Result<Frame, String> {
     match source {
@@ -399,12 +421,30 @@ mod tests {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&[255, 0, 0, 255, 0, 0, 0, 0]);
-        let frame = Frame::parse_image(bytes.clone(), headers.clone()).unwrap();
+        let packet = bytes.clone();
+        let raster = packet.as_ptr().wrapping_add(24);
+        let frame = Frame::parse_image(packet, headers.clone()).unwrap();
+        assert_eq!(frame.pixels.as_ptr(), raster);
         assert_eq!(frame.original, (2, 1));
         assert_eq!(frame.pixels.len(), 8);
         bytes.pop();
         assert!(Frame::parse_image(bytes, headers.clone()).is_err());
         assert!(Frame::parse_image(Vec::new(), headers).is_err());
+    }
+    #[test]
+    fn long_lived_textures_detach_large_envelopes_and_spare_capacity() {
+        for (prefix, spare) in [(70000, 0), (0, 70000)] {
+            let mut packet = Vec::with_capacity(prefix + spare + 28);
+            packet.resize(prefix, 0);
+            packet.extend_from_slice(b"STIMG001");
+            packet.extend_from_slice(&1u32.to_le_bytes().repeat(4));
+            packet.extend_from_slice(&[5, 7, 9, 255]);
+            let old = packet.as_ptr().wrapping_add(prefix + 24);
+            let image = Frame::parse_at(packet, prefix).unwrap();
+            assert_ne!(old, image.pixels.as_ptr());
+            assert_eq!(image.pixels.as_ref(), &[5, 7, 9, 255]);
+        }
+        assert!(Frame::parse_at(vec![], usize::MAX).is_err());
     }
     #[test]
     fn original_write_checks_identity_before_replacing_the_destination() {

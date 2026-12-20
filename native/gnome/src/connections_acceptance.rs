@@ -76,7 +76,10 @@ async fn refresh(panel: &crate::connections_ui::Panel) -> Result<(), String> {
 pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> {
     until("ready", || {
         let state = ui.state.borrow();
-        state.ready && state.history_verified && !state.loading
+        state.ready
+            && state.history_verified
+            && !state.loading
+            && state.backend_ready.contains("opencode")
     })
     .await?;
     let draft = "Unsent connection diagnostics draft 中文😀 !literal";
@@ -91,7 +94,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     let root = first.dialog.upcast_ref();
     if first.smoke_state()["events"]["codex"] != "Connected"
         || first.smoke_state()["events"]["extra"] != "Connect on demand"
-        || first.smoke_state()["events"]["opencode"] != "Connect on demand"
+        || first.smoke_state()["events"]["opencode"] != "Connected"
     {
         return Err(format!(
             "Wrong live connection states: {}",
@@ -119,7 +122,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     // Open the same dialog through its actual Backends preference action row.
     ui.open_settings();
     let settings = ui.settings.borrow().clone().ok_or("Missing Settings")?;
-    settings.dialog.set_visible_page_name("backends");
+    settings.stack.set_visible_child_name("backends");
     until("connection settings row", || {
         find(settings.dialog.upcast_ref(), &|r: &adw::ActionRow| {
             r.title() == "Connection diagnostics" && r.is_mapped()
@@ -179,7 +182,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     .await?;
     settings.dialog.close();
     until("settings closed", || ui.settings.borrow().is_none()).await?;
-    // Connect OpenCode normally, then observe both independently ready event streams.
+    // Switch foreground without replacing either built-in event stream.
     let index = ui
         .state
         .borrow()
@@ -187,7 +190,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
         .iter()
         .position(|b| b.kind == "opencode")
         .ok_or("Missing OpenCode")?;
-    ui.backend.set_selected(index as u32);
+    ui.switch_registered(index);
     until("OpenCode connected", || {
         ui.state.borrow().ready && ui.state.borrow().backend == "opencode"
     })
@@ -271,7 +274,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
         .iter()
         .position(|b| b.id == "codex")
         .unwrap();
-    ui.backend.set_selected(index as u32);
+    ui.switch_registered(index);
     until("original session restored", || {
         let state = ui.state.borrow();
         state.ready

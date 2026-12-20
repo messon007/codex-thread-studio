@@ -109,20 +109,20 @@ def run(bundle, root):
     try:
         desktop.wait('conversation', lambda: desktop.text('Native target'))
         owned.focus_only_window()
-        desktop.click('Main menu')
-        desktop.click('Favorites…')
+        desktop.click('Local workspace')
+        desktop.click('Global favorites')
         desktop.wait('Favorites catalog', lambda: desktop.text('2 of 2 favorites'))
-        row = desktop.wait('literal favorite row', lambda: desktop.find(lambda n: n.get_role_name() == 'list item' and n.get_name() == 'Save'))
-        activate(row)
-        desktop.wait('favorite editor', lambda: desktop.contents(editor('Favorite title')) == 'Save')
         original = stored()
         desktop.edit(editor('Search favorites'), 'Save')
         desktop.wait('filtered counter', lambda: desktop.text('1 of 2 favorites'))
+        row = desktop.wait('literal favorite row', lambda: desktop.find(lambda n: n.get_role_name() == 'list item' and n.get_name() == 'Save' and desktop.showing(n)))
+        activate(row)
+        desktop.wait('favorite editor', lambda: desktop.contents(editor('Favorite title')) == 'Save')
         desktop.edit(editor('Favorite title'), 'Send')
         desktop.edit(editor('Favorite tags'), 'Save, Settings, Save')
         desktop.edit(editor('Favorite note'), NOTE)
-        library = desktop.wait('Favorites dialog', lambda: desktop.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() == 'Favorites'))
-        close = desktop.wait('library Close', lambda: desktop.find(lambda n: n.get_name() == 'Close' and 'button' in n.get_role_name() and desktop.within(n, library)))
+        library = desktop.wait('Favorites panel', lambda: desktop.workspace_panel('Global favorites'))
+        close = desktop.wait('library Close', lambda: desktop.find(lambda n: n.get_name() == 'Close favorites' and 'button' in n.get_role_name() and desktop.within(n, library)))
         desktop.activate(close)
         desktop.wait('dirty close prompt', lambda: desktop.text('Save favorite changes?'))
         desktop.click('Cancel')
@@ -132,18 +132,18 @@ def run(bundle, root):
         first_saved = stored()
         assert first_saved[3:] == original[3:]
         desktop.activate(close)
-        desktop.wait('closed English library', lambda: not desktop.find(lambda n:n.get_role_name()=='dialog' and n.get_name()=='Favorites' and desktop.showing(n)))
+        desktop.wait('closed English library', lambda: not desktop.workspace_panel('Global favorites'))
         language(True)
-        desktop.click('主菜单')
-        desktop.click('收藏…')
+        desktop.click('本机工作区')
+        desktop.click('全局收藏')
+        desktop.edit(editor('搜索收藏'), 'Save')
+        desktop.wait('translated filtered counter', lambda: desktop.text('显示 1 / 2 条收藏'))
+        assert desktop.contents(editor('搜索收藏')) == 'Save'
         row = desktop.wait('saved literal row', lambda: desktop.find(lambda n:n.get_role_name()=='list item' and n.get_name()=='Send'))
         activate(row)
         assert desktop.contents(editor('收藏标题')) == 'Send'
         assert desktop.contents(editor('收藏标签')) == 'Save, Settings'
         assert desktop.contents(editor('收藏笔记')) == NOTE
-        desktop.edit(editor('搜索收藏'), 'Save')
-        desktop.wait('translated filtered counter', lambda: desktop.text('显示 1 / 2 条收藏'))
-        assert desktop.contents(editor('搜索收藏')) == 'Save'
         assert stored() == first_saved, 'Locale change translated favorite data'
         desktop.click('源码')
         desktop.wait('literal Source content', lambda: desktop.text('Settings Source Question 中文😀 {count}'))
@@ -173,9 +173,10 @@ def run(bundle, root):
         desktop.wait('remove prompt', lambda: desktop.text('移除此收藏？'))
         desktop.click('取消')
         assert stored() == saved, 'Cancelled removal changed favorite'
-        library = desktop.wait('Favorites dialog', lambda: desktop.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() == '收藏'))
-        desktop.activate(desktop.wait('library Close', lambda: desktop.find(lambda n: n.get_name() == 'Close' and 'button' in n.get_role_name() and desktop.within(n, library))))
-        desktop.wait('closed Favorites', lambda: not desktop.find(lambda n: n.get_role_name() == 'dialog' and n.get_name() == '收藏' and desktop.showing(n)))
+        library = desktop.wait('Favorites panel', lambda: desktop.workspace_panel('全局收藏'))
+        close = desktop.wait('library Close', lambda: desktop.find(lambda n: n.get_name() == '关闭收藏' and 'button' in n.get_role_name() and desktop.within(n, library)))
+        desktop.activate(close)
+        desktop.wait('closed Favorites', lambda: not desktop.workspace_panel('全局收藏'))
         language(False)
         keys([0xffe9, 0xffc1])
         child.wait(timeout=20)
@@ -194,9 +195,7 @@ def run(bundle, root):
     assert len(portal.calls) == 3 and not portal.plan and not portal.failure
     assert not runtime.starts(root), 'Favorites workflow started model inference'
     assert not any(token in (root / 'app.log').read_text() for token in ['CRITICAL', 'panicked', 'Gtk-WARNING'])
-    for name in ['backend.pid', 'opencode.pid']:
-        if (root / name).exists():
-            assert not Path('/proc', (root / name).read_text().strip()).exists(), 'Owned provider survived'
+    runtime.wait_for_provider_exit(root)
     result = dict(ok=True, packagedPair=True, installedPrefix=False, applicationHooks=False, gatewayOverride=False, nativeFavoritesLanguage=True,
                   bilingualDirtyDialogs=True, literalMetadata=True, filteredCounter=True, previewSource=True,
                   sourceDiscardGuard=True, nativeExportCancelFailureSuccess=True, localizedExportFailure=True,
@@ -219,7 +218,7 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='release-favorites-', dir=base))
     runtime.create_profile(root)
-    runtime.fixture.BACKEND, runtime.fixture.OPENCODE_BACKEND = runtime.CODEX, runtime.OPENCODE
+    runtime.fixture.BACKEND, runtime.fixture.OPENCODE_BACKEND = runtime.CODEX, runtime.IDLE_OPENCODE
     api = runtime.fixture.Gateway(bundle / 'codex-thread-studio-gateway', root, 'codex')
     try:
         preferences = api.preferences()
@@ -235,7 +234,7 @@ def main():
             assert status == 201, (status, value)
     finally:
         api.close()
-    for name, content in [('fake-codex.py', runtime.CODEX), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, content in [('fake-codex.py', runtime.CODEX), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         script = root / name
         script.write_text(content)
         script.chmod(0o700)

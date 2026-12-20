@@ -36,14 +36,15 @@ def run(native,root,backend,language,split_turn=False,direct_question=False):
         with sqlite3.connect('file:'+str(root/'config/codex-thread-studio/studio.sqlite3')+'?mode=ro',uri=True) as db:
             db.row_factory=sqlite3.Row
             return [dict(row) for row in db.execute('SELECT scope,backend,thread_id,turn_id,item_id,title,content,question,note FROM favorites ORDER BY title')]
-    def library():return client.find(lambda n:n.get_role_name()=='dialog' and n.get_name()==tr('Favorites') and client.showing(n))
+    def library():return client.workspace_panel(tr('Global favorites'))
     def choose(ordinal,index):
         client.click(tr('Turn navigation'));client.wait('turn chooser',lambda:client.text(tr('Turns in this page')))
         label=tr('User input {index}').replace('{index}',str(ordinal))+': '+history.PROMPT(index)
         client.click(label);client.wait('turn chooser closed',lambda:not client.text(tr('Turns in this page')))
     def favorite_button(index):
-        before=index==16 or (split_turn and index==4)
-        anchor=response(index) if index==16 else ('Complete favorite 4' if before else history.PROMPT(index))
+        # R4.3 places message actions after the answer, including split turns.
+        by_answer=index==16 or (split_turn and index==4)
+        anchor=response(index) if index==16 else ('Complete favorite 4' if by_answer else history.PROMPT(index))
         prompt=client.find(lambda n:n.get_name()==anchor and client.showing(n))
         if not prompt:return None
         viewport=prompt.get_parent()
@@ -55,11 +56,11 @@ def run(native,root,backend,language,split_turn=False,direct_question=False):
         for node in client.tree():
             if node.get_name()!=tr('Save displayed response to favorites') or not client.showing(node) or not client.sensitive(node):continue
             box=client.api.Component.get_extents(node.get_component_iface(),client.api.CoordType.WINDOW)
-            if box.width>0 and bounds.y<=box.y<bounds.y+bounds.height and (box.y<=origin.y if before else box.y>=origin.y):candidates.append((box.y,node))
-        return (max if before else min)(candidates,key=lambda pair:pair[0])[1] if candidates else None
+            if box.width>0 and bounds.y<=box.y<bounds.y+bounds.height and box.y>=origin.y:candidates.append((box.y,node))
+        return min(candidates,key=lambda pair:pair[0])[1] if candidates else None
     def close_library():
         lib=client.wait('favorite library',library)
-        close=client.wait('dialog close control',lambda:client.find(lambda n:n.get_name() in ('Close',tr('Close')) and n.get_role_name() in ('button','push button') and client.within(n,lib) and client.showing(n) and client.sensitive(n)))
+        close=client.wait('favorite pane close control',lambda:client.find(lambda n:n.get_name()==tr('Close favorites') and n.get_role_name() in ('button','push button') and client.within(n,lib) and client.showing(n) and client.sensitive(n)))
         client.activate(close)
         client.wait('favorite library closed',lambda:library() is None)
     def history_page(page):
@@ -100,7 +101,7 @@ def run(native,root,backend,language,split_turn=False,direct_question=False):
     try:
         client.wait('original conversation ready',lambda:client.text('Answer 15'))
         owned.focus_only_window()
-        composer=client.wait('composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name()==tr('Write a message. Ctrl+Enter sends; Enter starts a new line.')))
+        composer=client.wait('composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name()==tr('Write a message. Enter sends; Shift+Enter starts a new line.')))
         client.edit(composer,draft)
         if split_turn:
             keys([0xffe3,0xffe1,ord('h')]);client.wait('split history page one',lambda:history_page(1))
@@ -149,7 +150,8 @@ def run(native,root,backend,language,split_turn=False,direct_question=False):
             row=label
             while row.get_role_name()!='list item':row=row.get_parent()
             parent=row.get_parent();selection=parent.get_selection_iface()
-            assert selection and client.api.Selection.select_child(selection,row.get_index_in_parent())
+            index=sum(parent.get_child_at_index(i).get_role_name()=='list item' for i in range(row.get_index_in_parent()))
+            assert selection and client.api.Selection.select_child(selection,index)
         select('Native other' if backend=='codex' else 'Native oc-other')
         client.wait('optional-question source',lambda:client.text(response(16)))
         lib=save(16,'Response without oversized question','other' if backend=='codex' else 'oc-other')

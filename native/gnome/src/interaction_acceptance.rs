@@ -46,17 +46,7 @@ async fn opened(ui: &Ui, id: &Value) -> Result<Rc<Panel>, String> {
     Ok(panel(ui, id).unwrap())
 }
 async fn capture(panel: &Panel, path: &Path) -> Result<(), String> {
-    // Mapping/allocation can precede the first real paint on Wayland. Observe
-    // completed GTK renders; never manufacture allocations or frame callbacks.
-    let mut last = String::new();
-    for _ in 0..30 {
-        match super::smoke::capture_mapped_dialog(&panel.dialog, path) {
-            Ok(()) => return Ok(()),
-            Err(error) => last = error,
-        }
-        glib::timeout_future(Duration::from_millis(40)).await;
-    }
-    Err(last)
+    super::smoke::capture_painted_dialog(&panel.dialog, path).await
 }
 fn question(id: Value) -> Value {
     json!({"id":id,"method":"item/tool/requestUserInput","params":{"threadId":"target","turnId":"input-turn","itemId":"input-item","isBlocking":true,"questions":[

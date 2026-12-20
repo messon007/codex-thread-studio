@@ -119,7 +119,7 @@ def main():
     finally:service.close()
     if args.api_only:print(json.dumps({'ok':True,'artifacts':str(root),'pdfApi':True}));return
     backend=runtime.CODEX.replace("assert params['excludeTurns'] is True","pass").replace("    elif method=='turn/start':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:
+    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name;path.write_text(source);path.chmod(0o700)
     environment=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_PDF='1')
     environment.pop('DISPLAY',None);environment.pop('XAUTHORITY',None)

@@ -230,7 +230,7 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
     })
     .await?;
     let full = dialog().unwrap();
-    smoke::capture(&full, &root.join("reader-svg-cell.png"));
+    crate::window_capture::capture(&full, &root.join("reader-svg-cell.png")).await?;
     button(full.upcast_ref(), "Open image viewer")
         .ok_or("SVG image action missing")?
         .emit_clicked();
@@ -243,14 +243,31 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
         .await?;
     ui.image_viewer.close();
     ui.show_tool("document");
+    // Offscreen tables detach their row model. The first mapped frame
+    // can still have a zero scroll range, before position restoration.
     let viewport = scroll(&view).ok_or("Table viewport missing")?;
     let adjustment = viewport.vadjustment();
+    until("restored SVG row and scroll range", || {
+        adjustment.upper() > adjustment.page_size()
+            && cell_signature(ui.reader.widget.upcast_ref(), "SVG caption 中文", 5).is_some()
+    })
+    .await?;
     adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
     until("newly visible bottom image", || {
         cell_signature(ui.reader.widget.upcast_ref(), "Bottom Inner tail", 52)
             .is_some_and(|s| s != first)
     })
-    .await?;
+    .await
+    .map_err(|error| {
+        smoke::capture(&ui.window, &root.join("bottom-missing.png"));
+        format!(
+            "{error} at {} of {} visible {}",
+            adjustment.value(),
+            adjustment.upper(),
+            adjustment.page_size()
+        )
+    })?;
+    crate::window_capture::capture(&ui.window, &root.join("bottom.png")).await?;
     if crate::images_ui::loaded_count(ui.reader.widget.upcast_ref(), true) > 16 {
         return Err("Offscreen table pixels remained loaded".into());
     }

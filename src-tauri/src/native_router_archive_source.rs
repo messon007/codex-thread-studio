@@ -62,11 +62,42 @@ async fn metadata(state: &GatewayState, key: &str, cwd: &str) -> Result<Value, S
     }
     Ok(raw)
 }
+#[derive(Clone)]
 struct Turn {
     question: String,
     items: Vec<ResponseItem>,
 }
+// Coalesce only overlapping, identical reads. The session and project are
+// validated by each caller. No response or failure survives the last waiter.
+type ReadKey = (String, String, String);
+type Flight = tokio::sync::OnceCell<Result<Turn, String>>;
+#[derive(Default)]
+pub(in super::super) struct Previews(Mutex<HashMap<ReadKey, std::sync::Weak<Flight>>>);
+impl Previews {
+    fn join(&self, key: ReadKey) -> Result<Arc<Flight>, String> {
+        let mut active = self.0.lock().map_err(|_| "Preview registry unavailable")?;
+        active.retain(|_, v| v.strong_count() > 0);
+        if let Some(read) = active.get(&key).and_then(std::sync::Weak::upgrade) {
+            return Ok(read);
+        }
+        let read = Arc::new(Flight::new());
+        active.insert(key, Arc::downgrade(&read));
+        Ok(read)
+    }
+}
 async fn turn(state: &GatewayState, key: &str, cwd: &str, id: &str) -> Result<Turn, String> {
+    if !valid(id) {
+        return Err("Saved source turn identity is unavailable".into());
+    }
+    state
+        .router_runtime
+        .previews
+        .join((key.into(), cwd.into(), id.into()))?
+        .get_or_init(|| read_turn(state, key, cwd, id))
+        .await
+        .clone()
+}
+async fn read_turn(state: &GatewayState, key: &str, cwd: &str, id: &str) -> Result<Turn, String> {
     if !valid(id) {
         return Err("Saved source turn identity is unavailable".into());
     }
@@ -268,14 +299,17 @@ pub(super) async fn view(state: &GatewayState, record: &Record) -> Value {
         Ok(Err(e)) => append(&mut value, &format!("Source preview unavailable: {e}")),
         Err(_) => append(&mut value, "Source preview exceeded its time budget"),
     }
-    if value["target"].is_object() && value["responseItems"].as_array().is_some_and(Vec::is_empty) {
+    if value["previewError"].is_null()
+        && value["target"].is_object()
+        && value["responseItems"].as_array().is_some_and(Vec::is_empty)
+    {
         value["response"] = "Open the source conversation to inspect this request.".into();
     }
     value
 }
 fn append(value: &mut Value, notice: &str) {
-    let current = text(&value["dispatchNotice"]);
-    value["dispatchNotice"] = clip(&format!("{current}\n{notice}"), 1024).into();
+    let current = text(&value["previewError"]);
+    value["previewError"] = clip(format!("{current}\n{notice}").trim(), 1024).into();
 }
 
 fn base(record: &Record) -> Value {
@@ -300,6 +334,22 @@ fn base(record: &Record) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_inflight_reads_share_only_until_the_last_waiter() {
+        let reads = Previews::default();
+        let key = ("codex:one".into(), "/project".into(), "turn".into());
+        let first = reads.join(key.clone()).unwrap();
+        let same = reads.join(key.clone()).unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        let different = reads
+            .join((key.0.clone(), key.1.clone(), "other".into()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &different));
+        first.set(Err("unavailable".into())).ok().unwrap();
+        drop(first);
+        drop(same);
+        assert!(reads.join(key).unwrap().get().is_none());
+    }
     #[test]
     fn unfamiliar_saved_fields_are_bounded_without_rewriting_the_record() {
         let record = Record {

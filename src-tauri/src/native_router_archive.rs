@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Instant};
 #[path = "native_router_archive_source.rs"]
 mod source;
+pub(super) use source::Previews;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]

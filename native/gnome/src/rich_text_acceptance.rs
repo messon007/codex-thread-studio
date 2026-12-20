@@ -422,15 +422,24 @@ pub(super) async fn run(
         .frame_clock()
         .ok_or("Native frame clock missing")?;
     let previous_frame = frame.frame_counter();
-    ui.workspace.set_position(320);
+    // Exercise the narrowest split the real application permits. The
+    // divider reserves at least 35% of the available area for conversation.
+    let available = ui.conversation.allocated_width() + ui.tools.allocated_width();
+    let narrow = ui.workspace.min_position().max((available * 35 + 50) / 100);
+    if narrow >= position || narrow > ui.workspace.max_position() {
+        return Err(format!(
+            "No room to test the compact conversation ({narrow}/{position})"
+        ));
+    }
+    ui.workspace.set_position(narrow);
     until("narrow source notice layout", || {
-        ui.conversation.width() == 320 && frame.frame_counter() >= previous_frame + 2
+        ui.conversation.allocated_width() == narrow && frame.frame_counter() >= previous_frame + 2
     })
     .await?;
     fn controls(
         widget: &gtk::Widget,
         relative: &gtk::Widget,
-        count: &mut usize,
+        rows: &mut Vec<(f32, f32)>,
     ) -> Result<(), String> {
         if let Some(button) = widget.downcast_ref::<gtk::Button>().filter(|button| {
             button.is_mapped()
@@ -444,23 +453,26 @@ pub(super) async fn run(
             if bounds.x() < 0.0 || bounds.x() + bounds.width() > relative.width() as f32 + 1.0 {
                 return Err("Paragraph page control escaped the narrow pane".into());
             }
-            *count += 1;
+            rows.push((bounds.y(), bounds.height()));
         }
         let mut child = widget.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
-            controls(&widget, relative, count)?;
+            controls(&widget, relative, rows)?;
         }
         Ok(())
     }
-    let mut count = 0;
+    let mut rows = Vec::new();
     controls(
         ui.transcript_view.upcast_ref(),
         ui.conversation.upcast_ref(),
-        &mut count,
+        &mut rows,
     )?;
-    if count != 4 {
+    if rows.len() != 4 {
         return Err("Narrow source notice lost paragraph navigation controls".into());
+    }
+    if rows.iter().any(|r| *r != rows[0]) {
+        return Err(format!("Narrow text pager split across rows: {rows:?}"));
     }
     capture("rich-source-narrow.png");
     ui.workspace.set_position(position);
@@ -509,6 +521,6 @@ pub(super) async fn run(
         link = true;
     }
     Ok(
-        json!({"ok":true,"conversation":{"mappedMs":conversation_ms,"maximumGapMs":conversation_gap,"type":conversation.type_().name(),"height":conversation_height,"checks":conversation_checks,"navigation":conversation_navigation,"readingPosition":chat_position},"reader":{"mappedMs":reader_ms,"maximumGapMs":reader_gap,"type":reader.type_().name(),"height":reader_height,"checks":reader_checks,"navigation":reader_navigation,"readingPosition":reader_position},"comment":comment,"relativeLink":link,"equalRefreshRetention":true,"searchTargetPage":true,"sourceProjection":{"repeatedOccurrences":2,"splitMatch":true,"visibleSelection":true,"sourceOnlyNotice":true,"trailingSpace":true,"adaptiveNotice":true},"heartbeatTicks":ticks.get(),"draftRetention":true,"transcriptIsolation":true}),
+        json!({"ok":true,"conversation":{"mappedMs":conversation_ms,"maximumGapMs":conversation_gap,"type":conversation.type_().name(),"height":conversation_height,"checks":conversation_checks,"navigation":conversation_navigation,"readingPosition":chat_position},"reader":{"mappedMs":reader_ms,"maximumGapMs":reader_gap,"type":reader.type_().name(),"height":reader_height,"checks":reader_checks,"navigation":reader_navigation,"readingPosition":reader_position},"comment":comment,"relativeLink":link,"equalRefreshRetention":true,"searchTargetPage":true,"sourceProjection":{"repeatedOccurrences":2,"splitMatch":true,"visibleSelection":true,"sourceOnlyNotice":true,"trailingSpace":true,"adaptiveNotice":true,"alignedPager":true,"narrowWidth":narrow,"initialWidth":position},"heartbeatTicks":ticks.get(),"draftRetention":true,"transcriptIsolation":true}),
     )
 }

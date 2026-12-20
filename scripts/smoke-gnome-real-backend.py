@@ -130,7 +130,7 @@ def native_case(bundle, root, backend):
             return client.find(lambda n: n.get_name() == 'Send' and n.get_role_name() == 'button'
                                and client.showing(n) and client.sensitive(n))
 
-        def send(prompt):
+        def start(prompt):
             before = len(requests())
             client.edit(composer(), prompt)
             client.wait('Send ready without Stop', usable_send)
@@ -139,9 +139,15 @@ def native_case(bundle, root, backend):
                 n.get_name() == 'Stop' and n.get_role_name() == 'button'
                 and client.showing(n) and client.sensitive(n)))
             prefix = f'{reply_prefix} {before + 1} '
-            client.wait('live streamed prefix', lambda: client.contains_text(prefix))
-            client.wait('complete streamed reply', lambda: client.contains_text(prefix + '中文😀'))
-            client.wait('idle Send restored without manual Stop', usable_send)
+            # Markdown layout can drop the trailing space of the partial paragraph.
+            try:
+                client.wait('live streamed prefix', lambda: client.contains_text(prefix.rstrip()), seconds=10)
+            except RuntimeError:
+                (root / 'waiting-for-prefix.json').write_text(json.dumps(client.describe(), ensure_ascii=False))
+                raise
+            return before, prefix
+
+        def check_request(before, prompt):
             after = requests()
             assert len(after) == before + 1, 'Unexpected extra or replayed model request'
             assert after[-1]['body']['model'] == 'smoke'
@@ -151,9 +157,54 @@ def native_case(bundle, root, backend):
             if isinstance(content, list):
                 assert all(part.get('type') in ['text', 'input_text'] for part in content)
                 content = ''.join(part['text'] for part in content)
-            assert content == prompt
+            assert content == prompt, (prompt, content)
+
+        def send(prompt):
+            before, prefix = start(prompt)
+            client.wait('complete streamed reply', lambda: client.contains_text(prefix + '中文😀'))
+            client.wait('idle Send restored without manual Stop', usable_send)
+            check_request(before, prompt)
             assert client.contents(composer()) == ''
             return prefix + '中文😀'
+
+        def interrupt_and_resume():
+            # The reply must still be in progress when Stop is clicked. Hold
+            # only its final SSE chunk, without delaying other model requests.
+            prompt = 'Interrupt this reply 中文😀'
+            queued = 'Send only after Resume 中文😀'
+            draft = 'Unsent during Stop and Resume 中文😀 '
+            gate = root / f'hold-reply-{len(requests()) + 1}'
+            gate.touch(exist_ok=False)
+
+            def button(label):
+                return client.find(lambda n: n.get_name() == label and n.get_role_name() == 'button'
+                                   and client.showing(n) and client.sensitive(n))
+
+            try:
+                before, prefix = start(prompt)
+                check_request(before, prompt)
+                client.wait('submitted text cleared', lambda: client.contents(composer()) == '')
+                client.edit(composer(), queued)
+                client.click('Queue')
+                client.wait('queued follow-up saved', lambda: button('Pause')
+                            and client.contains_text(queued) and client.contents(composer()) == '')
+                client.edit(composer(), draft)
+                client.click('Stop')
+                client.wait('Stop restores Send and pauses queue', lambda:
+                            usable_send() and button('Resume') and not button('Stop'), seconds=15)
+                assert client.contents(composer()) == draft
+                assert not client.contains_text(prefix + '中文😀'), 'Stop lost the race to completion'
+                check_request(before, prompt)
+            finally:
+                gate.unlink(missing_ok=True)
+            client.click('Resume')
+            expected = f'{reply_prefix} {before + 2} 中文😀'
+            client.wait('one resumed reply', lambda: client.contains_text(expected))
+            client.wait('idle after resumed queue', lambda: usable_send()
+                        and not button('Stop') and not button('Resume') and not button('Pause'))
+            check_request(before + 1, queued)
+            assert not client.contains_text(prefix + '中文😀'), 'Interrupted tail reached transcript'
+            assert client.contents(composer()) == draft, 'Queue consumed an unrelated draft'
 
         def provider_processes():
             found = []
@@ -197,7 +248,12 @@ def native_case(bundle, root, backend):
         second = send('Second native request without manual Stop 中文😀')
         draft = 'Preserved draft while refreshing real backend 中文😀 '
         client.edit(composer(), draft)
-        client.click('Refresh sessions')
+        client.click('Main menu')
+        menu = client.wait('session actions', lambda: client.find(lambda n:
+            n.get_role_name() == 'menu' and client.showing(n)))
+        client.click('Refresh sessions', parent=menu)
+        client.wait('session actions dismissed', lambda: not client.find(lambda n:
+            n == menu and client.showing(n)))
         client.wait('refreshed exact history', lambda: client.contains_text(second))
         client.wait('refreshed composer', lambda: client.contents(composer()) == draft)
         count = len(requests())
@@ -206,12 +262,15 @@ def native_case(bundle, root, backend):
         client.wait('restarted persisted history', lambda: client.contains_text(second))
         client.wait('restarted idle composer', usable_send)
         assert len(requests()) == count, 'Restart replayed a model request'
+        interrupt_and_resume()
         third = send('After native restart 中文😀')
         close(child)
         result = dict(ok=True, installedPair=True, gatewayOverride=False, applicationHooks=False,
                       realProvider=backend, providerVersion=ready['version'], externalModel=False, privateNetwork=True,
                       baselineWebAdapter=backend == 'opencode', seededByCLI=backend == 'codex', seedHistory=True, liveSse=True,
                       consecutiveTurnsWithoutStop=True, draftAcrossRefresh=True,
+                      stopDuringStream=True, stopPausesQueue=True, resumeExactlyOnce=True,
+                      preservedDraftAcrossStopAndResume=True, manualSendAfterResume=True,
                       restartHistory=True, restartNoReplay=True, modelRequests=len(requests()),
                       exactPrompts=True, ownedChildrenReaped=True, observedOwnedChildren=observed_children,
                       replies=[first, second, third])

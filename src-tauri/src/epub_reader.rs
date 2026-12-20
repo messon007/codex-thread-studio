@@ -210,15 +210,17 @@ fn connection(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let connection = Connection::open(path).map_err(sql_error)?;
+    let mut connection = Connection::open(path).map_err(sql_error)?;
     connection
         .busy_timeout(Duration::from_secs(5))
         .map_err(sql_error)?;
     connection
+        .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        .map_err(sql_error)?;
+    let schema = connection.transaction().map_err(sql_error)?;
+    schema
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS epub_reading_state (
+            "CREATE TABLE IF NOT EXISTS epub_reading_state (
                  canonical_path TEXT NOT NULL,
                  root TEXT NOT NULL,
                  path TEXT NOT NULL,
@@ -237,6 +239,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
                  ON epub_reading_state(updated_at DESC);",
         )
         .map_err(sql_error)?;
+    schema.commit().map_err(sql_error)?;
     Ok(connection)
 }
 

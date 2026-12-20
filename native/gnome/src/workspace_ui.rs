@@ -29,6 +29,8 @@ pub struct Source {
     query: RefCell<Option<Rc<crate::reader_query_source::Launcher>>>,
     pub widget: gtk::Box,
     title: gtk::Label,
+    directory: Option<gtk::Label>,
+    title_dirty: Cell<bool>,
     status: gtk::Label,
     view: sourceview::View,
     close: gtk::Button,
@@ -131,21 +133,34 @@ impl Source {
     }
 
     pub fn new(sender: mpsc::Sender<Command>, toast: &adw::ToastOverlay) -> Rc<Self> {
+        Self::build(sender, toast, None)
+    }
+    pub fn embedded(
+        sender: mpsc::Sender<Command>,
+        toast: &adw::ToastOverlay,
+        file_actions: &gtk::Box,
+    ) -> Rc<Self> {
+        Self::build(sender, toast, Some(file_actions))
+    }
+    fn build(
+        sender: mpsc::Sender<Command>,
+        toast: &adw::ToastOverlay,
+        file_actions: Option<&gtk::Box>,
+    ) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let toolbar = crate::adaptive::toolbar(6);
-        toolbar.set_margin_start(12);
-        toolbar.set_margin_end(12);
-        toolbar.set_margin_top(8);
-        toolbar.set_margin_bottom(8);
-        toolbar.add_css_class("toolbar");
-        let title = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .css_classes(["heading"])
-            .build();
-        crate::i18n_ui::bind(&title, "label", "markdown-mode\u{4}Source");
-        toolbar.append(&title);
+        let (row, title, directory) = if file_actions.is_some() {
+            // Git review owns its enclosing header and relative diff path.
+            let (row, title) = header("markdown-mode\u{4}Source");
+            (row, title, None)
+        } else {
+            let row = crate::workspace_header::row();
+            let title = crate::workspace_header::label();
+            title.set_max_width_chars(14);
+            let directory = crate::workspace_header::path_label();
+            row.append(&crate::workspace_header::labels(&title, &directory));
+            (row, title, Some(directory))
+        };
+        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 3);
         let query_button = button("system-search-symbolic", "Query JSON with jq");
         crate::i18n_ui::bind(&query_button, "tooltip-text", "Query JSON with jq");
         query_button.set_visible(false);
@@ -187,13 +202,21 @@ impl Source {
             })),
         );
         let new_lines = sourceview::GutterRendererText::new();
-        let editor = source_edit_ui::Editor::new(&toolbar, &view);
+        let editor = source_edit_ui::Editor::new(&row, &toolbar, &view);
+        if let Some(actions) = file_actions {
+            toolbar.append(actions);
+        }
         toolbar.append(&query_button);
         let search =
             source_search_ui::Find::new(&toolbar, &view, editor.find_view(), &editor.preview.view);
         toolbar.append(&comment);
-        toolbar.append(&close);
-        widget.prepend(&toolbar);
+        row.append(&crate::workspace_header::actions(&toolbar));
+        row.append(&close);
+        widget.prepend(&if file_actions.is_some() {
+            crate::workspace_header::embedded(&row)
+        } else {
+            crate::workspace_header::finish(&row)
+        });
         widget.append(search.bar());
         widget.append(editor.notice());
         new_lines.set_width_request(60);
@@ -230,6 +253,8 @@ impl Source {
             query: RefCell::default(),
             widget,
             title,
+            directory,
+            title_dirty: Cell::new(false),
             status,
             view,
             close: close.clone(),
@@ -382,6 +407,27 @@ impl Source {
             request,
         });
     }
+    fn set_identity(&self, path: &str, root: Option<&str>) {
+        let dirty = self.editor.dirty.get();
+        self.title_dirty.set(dirty);
+        let Some(directory) = &self.directory else {
+            crate::i18n_ui::literal(&self.title, "label", path);
+            self.title.set_tooltip_text(Some(path));
+            return;
+        };
+        let (name, parent, full) = crate::workspace_header::file_identity(path, root);
+        let marked;
+        let title = if dirty {
+            marked = format!("{name} •");
+            &marked
+        } else {
+            name
+        };
+        crate::i18n_ui::literal(&self.title, "label", title);
+        crate::i18n_ui::literal(directory, "label", parent);
+        self.title.set_tooltip_text(Some(&full));
+        directory.set_tooltip_text(Some(&full));
+    }
     fn open_now(&self, path: &str, line: usize, request: Request) {
         self.clear_now();
         self.reload_target.replace(match &request {
@@ -404,8 +450,13 @@ impl Source {
         self.initial_line.set(line.max(1));
         self.generation.set(self.generation.get() + 1);
         self.serial.set(self.serial.get() + 1);
-        crate::i18n_ui::literal(&self.title, "label", path);
-        self.title.set_tooltip_text(Some(path));
+        self.set_identity(
+            path,
+            self.reload_target
+                .borrow()
+                .as_ref()
+                .map(|t| t.root.as_str()),
+        );
         crate::i18n_ui::bind(&self.status, "label", "Opening source…");
         self.text.borrow_mut().take();
         self.view.buffer().set_text("");
@@ -465,6 +516,20 @@ impl Source {
         }
         self.update_editor();
     }
+    pub(crate) fn diff_page_line(&self) -> usize {
+        self.line.get()
+    }
+    pub(crate) fn set_diff_page(&self, text: workspace::Text, line: usize) {
+        // A refreshed working copy can be shorter. Never reuse byte offsets.
+        self.initial_line.set(
+            line.max(1).min(
+                text.document
+                    .line_at(text.document.bytes().saturating_sub(1)),
+            ),
+        );
+        self.set_text(text);
+        self.initial_line.set(1);
+    }
     pub fn set_text(&self, text: workspace::Text) {
         self.reading.set(false);
         self.cancel_search();
@@ -485,8 +550,10 @@ impl Source {
             .or_else(|| manager.guess_language(Some(&text.path), None));
         self.editor_language(syntax.as_ref());
         self.new_lines.set_visible(text.diff.is_some());
-        crate::i18n_ui::literal(&self.title, "label", &text.path);
-        self.title.set_tooltip_text(Some(&text.path));
+        self.set_identity(
+            &text.path,
+            text.file.as_ref().map(|file| file.root.as_str()),
+        );
         if let Ok(buffer) = self.view.buffer().downcast::<sourceview::Buffer>() {
             buffer.set_language(syntax.as_ref());
         }
@@ -522,6 +589,17 @@ impl Source {
         }
         if let Some(context) = restore {
             self.restore_reload_mode(context.mode);
+            let same = self
+                .text
+                .borrow()
+                .as_ref()
+                .and_then(|t| t.file.as_ref())
+                .is_some_and(|f| context.same_revision(&f.hash));
+            if same && searchable {
+                if let Some(search) = context.search {
+                    self.restore_search(&search);
+                }
+            }
         }
     }
     /// Replace a previous asynchronous source request with worker-prepared data.
@@ -567,6 +645,10 @@ impl Source {
         self.view.buffer().set_text("");
         crate::i18n_ui::literal(&self.title, "label", "");
         self.title.set_tooltip_text(None);
+        if let Some(directory) = &self.directory {
+            directory.set_text("");
+            directory.set_tooltip_text(None);
+        }
         crate::i18n_ui::literal(&self.status, "label", "");
         self.previous.set_sensitive(false);
         self.next.set_sensitive(false);
@@ -728,29 +810,19 @@ impl Source {
 }
 
 pub fn header(name: &str) -> (gtk::Box, gtk::Label) {
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    header.set_margin_start(12);
-    header.set_margin_end(12);
-    header.set_margin_top(8);
-    header.set_margin_bottom(8);
-    header.add_css_class("toolbar");
-    let title = gtk::Label::builder()
-        .label(name)
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .build();
-    title.add_css_class("heading");
+    let header = crate::workspace_header::row();
+    let title = crate::workspace_header::label();
     crate::i18n_ui::bind(&title, "label", name);
     header.append(&title);
     (header, title)
 }
 pub fn button(name: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tooltip)
-        .valign(gtk::Align::Center)
-        .build();
+    let button = if name == "window-close-symbolic" {
+        crate::workspace_header::close_button()
+    } else {
+        gtk::Button::from_icon_name(name)
+    };
+    button.set_valign(gtk::Align::Center);
     crate::i18n_ui::bind(&button, "tooltip-text", tooltip);
     button
 }
@@ -765,4 +837,31 @@ pub fn footer() -> gtk::Label {
         .build();
     label.add_css_class("caption");
     label
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use crate::workspace_header::file_identity;
+    #[test]
+    fn file_identity_keeps_the_filename_and_disambiguates_directories() {
+        let root = Some("/work/project");
+        for path in ["src/调度.rs", "/work/project/src/调度.rs"] {
+            assert_eq!(
+                file_identity(path, root),
+                ("调度.rs", "src", "/work/project/src/调度.rs".into())
+            );
+        }
+        assert_eq!(
+            file_identity("Source", root),
+            ("Source", "project", "/work/project/Source".into())
+        );
+        assert_eq!(
+            file_identity("/work/project2/Source", root),
+            ("Source", "/work/project2", "/work/project2/Source".into())
+        );
+        assert_eq!(
+            file_identity("a/b.rs", None),
+            ("b.rs", "a", "a/b.rs".into())
+        );
+    }
 }

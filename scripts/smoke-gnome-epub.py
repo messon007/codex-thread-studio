@@ -102,7 +102,7 @@ def main():
         archive.writestr('../outside', 'bad')
     (project / 'escape.epub').symlink_to('/etc/passwd')
     runtime.fixture.BACKEND = runtime.CODEX
-    runtime.fixture.OPENCODE_BACKEND = runtime.OPENCODE
+    runtime.fixture.OPENCODE_BACKEND = runtime.IDLE_OPENCODE
     service = runtime.fixture.Gateway(Path(gateway), root, 'codex')
 
     def post(operation, authorized=True, **fields):
@@ -179,7 +179,7 @@ def main():
         return
 
     backend = runtime.CODEX.replace("assert params['excludeTurns'] is True", 'pass').replace("    elif method=='turn/start':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         file = root / name
         file.write_text(source)
         file.chmod(0o700)

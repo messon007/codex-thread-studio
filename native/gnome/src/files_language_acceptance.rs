@@ -220,10 +220,15 @@ impl Files {
                     .unwrap()
                     .size
                     .text()
-                    != if chinese { "只读" } else { "Read only" }
+                    != if chinese {
+                        "源码 · 只读"
+                    } else {
+                        "Source code · Read only"
+                    }
                 || rows.last().unwrap().size.text()
                     != format!(
-                        "{} · {}",
+                        "{} · {} · {}",
+                        if chinese { "源码" } else { "Source code" },
                         glib::format_size(1024),
                         if chinese { "只读" } else { "Read only" }
                     )
@@ -297,7 +302,12 @@ impl Files {
             i18n_ui::apply();
             if recycled.label.text() != "加载更多文件"
                 || recycled.label.tooltip_text().as_deref() != Some("Files")
-                || !recycled.size.text().is_empty()
+                || recycled.size.text()
+                    != if locale == "zh-CN" {
+                        "源码"
+                    } else {
+                        "Source code"
+                    }
                 || diagnostic.label.text() != "Send"
                 || diagnostic.label.tooltip_text().as_deref() != Some("Empty folder")
             {

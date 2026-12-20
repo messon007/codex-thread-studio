@@ -97,7 +97,13 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
     })
     .await?;
     let diagram_ids = ui.chat_diagrams.streaming_probe().0;
-    let probe = crate::chat_ui::stream_probe(&ui.transcript, &ui.transcript_view).await?;
+    // Use the same navigation path as an explicit user jump. A raw
+    // ListView scroll would race the pending follow-tail frame callback.
+    let probe = crate::chat_ui::stream_probe(&ui.transcript, |position| {
+        ui.transcript_navigation
+            .jump(&ui.transcript_view, position, gtk::ListScrollFlags::NONE);
+    })
+    .await?;
     let values = (40..80)
         .map(|i| delta(&format!(" chunk-{i} 中文😀")))
         .collect::<Vec<_>>();

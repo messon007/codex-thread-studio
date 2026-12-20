@@ -23,7 +23,7 @@ enum Anchor {
 }
 
 pub(super) struct Find {
-    bar: gtk::Box,
+    bar: adw::WrapBox,
     toggle: gtk::ToggleButton,
     entry: gtk::SearchEntry,
     case: gtk::ToggleButton,
@@ -43,10 +43,13 @@ pub(super) struct Find {
     index: Cell<Option<usize>>,
     targets: RefCell<Option<Vec<EditTarget>>>,
     anchor: RefCell<Option<Anchor>>,
+    restoring: Cell<bool>,
+    // WebKit search scrolls to a hit. Count first on return to a chapter.
+    html_count_only: Cell<bool>,
 }
 impl Find {
     pub(super) fn new(
-        toolbar: &adw::WrapBox,
+        toolbar: &gtk::Box,
         view: &sourceview::View,
         editor: &sourceview::View,
         preview: &sourceview::View,
@@ -58,7 +61,7 @@ impl Find {
         crate::i18n_ui::bind(&toggle, "tooltip-text", "Find in source");
         crate::i18n_ui::accessible_label(&toggle, "Find in source");
         toolbar.append(&toggle);
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let bar = crate::adaptive::toolbar(6);
         bar.set_visible(false);
         bar.set_margin_start(12);
         bar.set_margin_end(12);
@@ -92,19 +95,23 @@ impl Find {
         previous.set_sensitive(false);
         next.set_sensitive(false);
         let count = gtk::Label::new(None);
-        count.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        count.set_max_width_chars(18);
+        count.set_wrap(true);
+        count.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        count.set_max_width_chars(24);
         count.add_css_class("caption");
-        for widget in [
-            entry.upcast_ref::<gtk::Widget>(),
-            case.upcast_ref(),
-            previous.upcast_ref(),
-            next.upcast_ref(),
-            count.upcast_ref(),
-            close.upcast_ref(),
-        ] {
-            bar.append(widget);
-        }
+        // Keep the query and its case modifier together. In a narrow pane
+        // the navigation group can move below them without clipping counts.
+        let input = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        input.append(&entry);
+        input.append(&case);
+        input.set_hexpand(true);
+        let results = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        results.append(&previous);
+        results.append(&next);
+        results.append(&count);
+        results.append(&close);
+        bar.append(&input);
+        bar.append(&results);
         let settings = sourceview::SearchSettings::new();
         settings.set_regex_enabled(false);
         let buffer = view
@@ -147,9 +154,11 @@ impl Find {
             index: Cell::new(None),
             targets: RefCell::new(None),
             anchor: RefCell::new(None),
+            restoring: Cell::new(false),
+            html_count_only: Cell::new(false),
         }
     }
-    pub(super) fn bar(&self) -> &gtk::Box {
+    pub(super) fn bar(&self) -> &adw::WrapBox {
         &self.bar
     }
     pub(super) fn wire(source: &Rc<Source>) {
@@ -158,6 +167,9 @@ impl Find {
         source.search.toggle.connect_toggled(move |toggle| {
             if let Some(source) = weak.upgrade() {
                 source.search.bar.set_visible(toggle.is_active());
+                if source.search.restoring.get() {
+                    return;
+                }
                 if toggle.is_active() {
                     source.search.entry.grab_focus();
                     source.schedule_search();
@@ -259,7 +271,11 @@ impl Source {
                 crate::i18n_ui::bind_format(
                     &source.search.count,
                     "label",
-                    "{count} matches",
+                    if count == 1 {
+                        "1 match"
+                    } else {
+                        "{count} matches"
+                    },
                     &[(
                         "count",
                         &if count == u32::MAX {
@@ -276,7 +292,7 @@ impl Source {
         let weak = Rc::downgrade(self);
         self.editor.html.loaded.replace(Some(Box::new(move || {
             if let Some(source) = weak.upgrade().filter(|s| s.html_active()) {
-                source.schedule_search();
+                source.schedule_search_job();
             }
         })));
     }
@@ -285,6 +301,22 @@ impl Source {
         self.search.toggle.set_active(true);
         self.search.entry.set_text(query);
         self.search.entry.emit_activate();
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn smoke_html_previous(&self) {
+        self.search.previous.emit_clicked();
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn smoke_html_find_started(&self) -> bool {
+        use webkit6::prelude::*;
+        self.editor
+            .html
+            .smoke_web()
+            .and_then(|web| web.find_controller())
+            .is_some_and(|find| {
+                find.search_text().as_deref() == Some("Keyword")
+                    && find.options() & webkit6::FindOptions::BACKWARDS.bits() != 0
+            })
     }
     #[cfg(debug_assertions)]
     pub(super) fn smoke_find_has_match(&self) -> bool {
@@ -327,11 +359,59 @@ impl Source {
         self.search.bar.set_visible(self.search.toggle.is_active());
         self.schedule_search();
     }
+    pub(super) fn search_visit(&self) -> Option<Box<crate::source_reload::Search>> {
+        let query = self.search.entry.text();
+        let visible = self.search.toggle.is_active();
+        let case = self.search.case.is_active();
+        if query.len() > crate::source_search::MAX_QUERY || (!visible && query.is_empty() && !case)
+        {
+            return None;
+        }
+        let start = self
+            .search
+            .index
+            .get()
+            .and_then(|i| {
+                self.search
+                    .matches
+                    .borrow()
+                    .hits
+                    .get(i)
+                    .map(|hit| hit.start)
+            })
+            .or_else(|| match *self.search.anchor.borrow() {
+                Some(Anchor::Logical(start)) => Some(start),
+                _ => None,
+            });
+        Some(Box::new(crate::source_reload::Search {
+            query: query.to_string(),
+            case,
+            visible,
+            start,
+        }))
+    }
+    pub(super) fn restore_search(&self, saved: &crate::source_reload::Search) {
+        // Populate the hidden controls first. Restoring a visit must not focus the search entry.
+        self.search.restoring.set(true);
+        self.search.entry.set_text(&saved.query);
+        self.search.case.set_active(saved.case);
+        self.search.toggle.set_active(saved.visible);
+        self.search.restoring.set(false);
+        if saved.visible {
+            self.search
+                .html_count_only
+                .set(self.html_active() && !saved.query.is_empty());
+            self.search.anchor.replace(saved.start.map(Anchor::Logical));
+            self.schedule_search_job();
+        }
+    }
     pub(super) fn reset_search(&self) {
+        self.search.html_count_only.set(false);
         self.search.anchor.borrow_mut().take();
         self.cancel_search();
         self.search.toggle.set_active(false);
         self.search.entry.set_text("");
+        self.search.case.set_active(false);
         self.configure_find_mode(false);
         self.search.toggle.set_sensitive(false);
     }
@@ -371,7 +451,7 @@ impl Source {
                 .settings
                 .set_search_text(Some(&self.search.entry.text()));
         } else {
-            self.schedule_search();
+            self.schedule_search_job();
         }
     }
     fn close_search(&self) {
@@ -388,6 +468,7 @@ impl Source {
         self.schedule_search();
     }
     pub(super) fn schedule_search(&self) {
+        self.search.html_count_only.set(false);
         self.search.anchor.borrow_mut().take();
         self.schedule_search_job();
     }
@@ -422,9 +503,16 @@ impl Source {
     }
     fn start_search(&self) {
         if self.html_active() {
-            self.editor
-                .html
-                .find(&self.search.entry.text(), self.search.case.is_active());
+            let action = if self.search.html_count_only.get() {
+                crate::html_ui::Find::Count
+            } else {
+                crate::html_ui::Find::Forward
+            };
+            self.editor.html.find(
+                &self.search.entry.text(),
+                self.search.case.is_active(),
+                action,
+            );
             return;
         }
         let text = self.text.borrow();
@@ -494,8 +582,20 @@ impl Source {
                 self.search
                     .settings
                     .set_search_text(Some(&self.search.entry.text()));
+                let anchor = self.search.anchor.borrow_mut().take();
                 if has_matches {
-                    self.search_select(0);
+                    let index = match anchor {
+                        Some(Anchor::Logical(start)) => self
+                            .search
+                            .matches
+                            .borrow()
+                            .hits
+                            .iter()
+                            .position(|hit| hit.start == start)
+                            .unwrap_or_default(),
+                        _ => 0,
+                    };
+                    self.search_select(index);
                 } else {
                     crate::i18n_ui::bind(&self.search.count, "label", "No matches found");
                 }
@@ -568,7 +668,26 @@ impl Source {
     }
     fn search_step(&self, forward: bool) {
         if self.html_active() {
-            self.editor.html.step(forward);
+            if !self.editor.html.ready.get() || !self.search.bar.is_visible() {
+                return;
+            }
+            let query = self.search.entry.text();
+            if query.is_empty() || query.len() > crate::source_search::MAX_QUERY {
+                return;
+            }
+            if self.search.html_count_only.replace(false) || self.search.timer.borrow().is_some() {
+                self.stop_search_work();
+                let action = if forward {
+                    crate::html_ui::Find::Forward
+                } else {
+                    crate::html_ui::Find::Backward
+                };
+                self.editor
+                    .html
+                    .find(&query, self.search.case.is_active(), action);
+            } else {
+                self.editor.html.step(forward);
+            }
             return;
         }
         let len = self.search.matches.borrow().hits.len();

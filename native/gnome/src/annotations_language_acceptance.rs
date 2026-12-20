@@ -53,8 +53,8 @@ impl Panel {
             ),
             (
                 json!({"provider":"document","anchor":{"filePath":"Source","startLine":2,"endLine":4,"baseHash":"Saved comments"}}),
-                "Source / line 2–4 / base Saved comments",
-                "Source / 第 2–4 行 / 基准 Saved comments",
+                "Source · line 2–4",
+                "Source · 第 2–4 行",
             ),
             (
                 json!({"provider":"table","anchor":{"filePath":"Source","sheet":"Saved comments","range":"B2:C4","sql":"SELECT 1"}}),
@@ -99,7 +99,7 @@ impl Panel {
 
     pub fn smoke_language_check(&self, probe: &LanguageProbe, chinese: bool) -> Result<(), String> {
         let expected = |en, zh| if chinese { zh } else { en };
-        if self.dialog.title() != expected("Comments", "批注")
+        if self.panel.heading.title() != expected("Comments", "批注")
             || self.save.label().as_deref() != Some(expected("Save", "保存"))
             || self.send.label().as_deref() != Some(expected("Send comments", "发送批注"))
             || self.insert.label().as_deref() != Some(expected("Insert into message", "插入消息"))
@@ -175,7 +175,7 @@ impl Panel {
         if self.status.text() != crate::language::tr("Saved comments") {
             return Err("Saved Comments feedback lost its language".into());
         }
-        self.dialog.close();
+        self.panel.close();
         Ok(())
     }
 }

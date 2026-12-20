@@ -352,7 +352,9 @@ impl Tools {
         let count = self.choices.borrow().len();
         match key {
             Key::Escape => self.close(),
-            Key::Return | Key::KP_Enter | Key::Tab if count > 0 => self.select(self.selected.get()),
+            Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::Tab if count > 0 => {
+                self.select(self.selected.get())
+            }
             Key::Down | Key::Up if count > 0 => {
                 let selected = if key == Key::Down {
                     (self.selected.get() + 1) % count

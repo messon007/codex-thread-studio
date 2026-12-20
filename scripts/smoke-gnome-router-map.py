@@ -183,7 +183,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--api-only',action='store_true');parser.add_argument('--private-root');args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));gateway=str(Path(args.gateway).resolve());native=str(Path(args.native).resolve())
     if args.private_root:return gui(native,gateway,Path(args.private_root))
-    base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(parents=True,exist_ok=True);root=Path(tempfile.mkdtemp(prefix='router-map-',dir=base));report=api_checks(gateway,root)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke').resolve()
+    base.mkdir(parents=True,exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix='router-map-',dir=base));report=api_checks(gateway,root)
     if args.api_only:print(json.dumps(dict(ok=True,api=report,artifacts=str(root))));return
     ui_root=Path(tempfile.mkdtemp(prefix='router-map-ui-',dir=base));runtime.create_profile(ui_root);runtime.fixture.BACKEND=codex();oc=ui_root/'fake-opencode.py';oc.write_text(runtime.OPENCODE);oc.chmod(0o700)
     api=runtime.fixture.Gateway(Path(gateway),ui_root,'codex',oc)

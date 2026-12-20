@@ -27,6 +27,11 @@ pub struct Favorite {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub id: String,
+    pub backend: String,
+    pub thread_id: String,
+    pub created_at: String,
+    pub tags: Vec<String>,
+    pub question_snippet: String,
     pub title: String,
     pub thread_title: String,
     pub snippet: String,
@@ -100,11 +105,26 @@ impl Capture {
         Ok((self.favorite, question_issue))
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub backend: String,
+    pub thread: String,
+}
+
+impl Session {
+    pub fn query(&self) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("backend", &self.backend)
+            .append_pair("threadId", &self.thread)
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub enum Request {
     Preview(Favorite),
     Capture(Capture),
-    List(String),
+    List(String, Option<Session>),
     Get(String),
     Save { favorite: Favorite, new: bool },
     Delete(String),
@@ -231,20 +251,31 @@ pub async fn execute(api: &Api, request: Request) -> Result<Reply, String> {
             })
             .await
         }
-        Request::List(query) => {
+        Request::List(query, session) => {
+            let filter = session
+                .as_ref()
+                .map(|s| format!("&{}", s.query()))
+                .unwrap_or_default();
             let query =
                 percent_encoding::utf8_percent_encode(&query, percent_encoding::NON_ALPHANUMERIC);
             let value = api
                 .json(
                     Method::GET,
-                    &format!("/studio/favorites?q={query}&limit=2000"),
+                    &format!("/studio/favorites?q={query}&limit=2000{filter}"),
                     None,
                 )
                 .await?;
             crate::worker::compute(move || {
-                serde_json::from_value(value)
-                    .map(Reply::List)
-                    .map_err(|_| "The server returned an invalid favorites list".into())
+                let list: List = serde_json::from_value(value)
+                    .map_err(|_| "The server returned an invalid favorites list".to_string())?;
+                if session.is_some_and(|s| {
+                    list.items
+                        .iter()
+                        .any(|r| r.backend != s.backend || r.thread_id != s.thread)
+                }) {
+                    return Err("The server returned an invalid favorites list".into());
+                }
+                Ok(Reply::List(list))
             })
             .await
         }

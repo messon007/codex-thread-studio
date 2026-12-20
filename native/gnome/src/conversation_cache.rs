@@ -18,7 +18,6 @@ pub struct View {
     pub sending: bool,
     pub valid: bool,
     pub session_model: String,
-    pub session_tier: String,
 }
 impl Weight for View {
     fn weight(&self) -> usize {
@@ -29,7 +28,6 @@ impl Weight for View {
             + self.thread.title.capacity()
             + self.thread.cwd.capacity()
             + self.session_model.capacity()
-            + self.session_tier.capacity()
             + self.history_changes.weight()
             + self.items.capacity() * std::mem::size_of::<Arc<Item>>()
             + self.items.iter().map(|item| item.weight()).sum::<usize>()

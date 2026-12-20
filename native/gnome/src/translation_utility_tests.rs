@@ -179,6 +179,7 @@ async fn supervisor_decisions_read_authoritative_output_and_only_delete_the_owne
                 id: "codex".into(),
                 name: "Test".into(),
                 kind: "codex".into(),
+                tag: "CX".into(),
                 socket_path: "/ws/codex".into(),
             },
             socket: 1,

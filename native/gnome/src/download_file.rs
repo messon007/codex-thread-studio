@@ -43,6 +43,9 @@ impl Target {
         check(cancelled)?;
         Ok(target)
     }
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
     pub fn staging_path(&self) -> &Path {
         &self.stage
     }

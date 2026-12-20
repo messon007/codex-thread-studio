@@ -1,7 +1,71 @@
 //! Shared native clipping and adjustment observation. GTK owns geometry; this
 //! module schedules no polling and never forces widget allocation.
 use gtk::{glib, prelude::*};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+
+// A list can be hidden or waiting for its list to be allocated.
+// Apply the saved offset once after layout, including on the next reveal.
+pub(crate) struct ListPosition {
+    adjustment: gtk::Adjustment,
+    window: gtk::ScrolledWindow,
+    pending: Rc<Cell<Option<f64>>>,
+    frame: Rc<FrameUpdate>,
+}
+
+impl ListPosition {
+    pub(crate) fn new(window: &gtk::ScrolledWindow) -> Self {
+        Self::axis(window, window.vadjustment())
+    }
+
+    pub(crate) fn horizontal(window: &gtk::ScrolledWindow) -> Self {
+        Self::axis(window, window.hadjustment())
+    }
+
+    fn axis(window: &gtk::ScrolledWindow, adjustment: gtk::Adjustment) -> Self {
+        let weak = window.downgrade();
+        let scroll = adjustment.downgrade();
+        let pending = Rc::new(Cell::new(None));
+        let offset = pending.clone();
+        let frame = FrameUpdate::new(Rc::new(move |_| {
+            if weak.upgrade().is_some_and(|w| w.is_mapped()) {
+                if let (Some(value), Some(scroll)) = (offset.take(), scroll.upgrade()) {
+                    scroll.set_value(value);
+                }
+            }
+        }));
+        let mapped = frame.clone();
+        window.connect_map(move |window| mapped.queue(window));
+        Self {
+            adjustment,
+            window: window.clone(),
+            pending,
+            frame,
+        }
+    }
+
+    pub(crate) fn value(&self) -> f64 {
+        self.pending
+            .get()
+            .unwrap_or_else(|| self.adjustment.value())
+    }
+
+    pub(crate) fn reset(&self) {
+        self.pending.set(None);
+        self.frame.clear();
+        self.adjustment.set_value(0.0);
+    }
+
+    pub(crate) fn restore(&self, y: f64) {
+        if y > 0.0 {
+            self.pending.set(Some(y));
+            self.frame.queue(&self.window);
+        }
+    }
+}
 
 pub type Scopes = Vec<glib::WeakRef<gtk::ScrolledWindow>>;
 pub fn scopes(widget: &impl IsA<gtk::Widget>) -> Scopes {

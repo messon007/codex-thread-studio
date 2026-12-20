@@ -253,7 +253,7 @@ async fn run_inner(
         .iter()
         .position(|b| b.kind == "opencode")
         .ok_or("OpenCode fixture backend missing")?;
-    ui.backend.set_selected(index as u32);
+    ui.switch_registered(index);
     until(|| {
         ui.state.borrow().ready
             && !ui.state.borrow().catalog_loading

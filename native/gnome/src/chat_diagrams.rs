@@ -698,13 +698,14 @@ impl Renderer {
                 return Err("Diagram source was not created on demand".into());
             }
             source.set_active(false);
+            let expected = crate::language::format("Inspect {kind} diagram", &[("kind", kind)]);
             let inspect = root
                 .first_child()
                 .and_then(|header| {
                     let mut child = header.first_child();
                     while let Some(current) = child {
                         child = current.next_sibling();
-                        if current.tooltip_text().as_deref() == Some("Inspect diagram") {
+                        if current.tooltip_text().as_deref() == Some(expected.as_str()) {
                             return current.downcast::<gtk::Button>().ok();
                         }
                     }

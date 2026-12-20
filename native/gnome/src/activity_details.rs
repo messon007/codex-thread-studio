@@ -4,6 +4,60 @@ use crate::{
     model::text,
 };
 use serde_json::Value;
+/// Small wire-derived facts used in the transcript. Never read or parse
+/// the retained provider snapshot while GTK binds a recycled row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Other,
+    UserShell,
+    Explore,
+    Command,
+    Tool,
+    Search,
+    Files(usize),
+    Progress,
+    Reasoning,
+    Plan,
+}
+pub fn kind(value: &Value, body: &str) -> Kind {
+    match text(value, "type") {
+        "commandExecution" if value["source"] == "userShell" => Kind::UserShell,
+        "commandExecution" => {
+            // Use the bounded command line, excluding the command output.
+            let line = body.lines().next().unwrap_or("").trim_start_matches("$ ");
+            let explore = line.split([';', '&', '|']).any(|segment| {
+                let mut words = segment.split_whitespace();
+                let mut word = words.next().unwrap_or("");
+                if matches!(word, "bash" | "sh" | "zsh") {
+                    word = words.next().unwrap_or("");
+                    if word.starts_with('-') && word.ends_with('c') {
+                        word = words.next().unwrap_or("");
+                    }
+                }
+                match word.trim_start_matches(['\'', '"']) {
+                    "git" => words.next() == Some("grep"),
+                    "rg" | "grep" | "ls" | "find" | "fd" | "tree" | "cat" | "sed" | "head"
+                    | "tail" | "less" | "bat" => true,
+                    _ => false,
+                }
+            });
+            if explore {
+                Kind::Explore
+            } else {
+                Kind::Command
+            }
+        }
+        "agentMessage" if value["phase"] == "commentary" => Kind::Progress,
+        "reasoning" => Kind::Reasoning,
+        "plan" => Kind::Plan,
+        "webSearch" => Kind::Search,
+        "fileChange" => Kind::Files(value["changes"].as_array().map_or(0, Vec::len)),
+        "mcpToolCall" | "collabToolCall" | "dynamicToolCall" => Kind::Tool,
+        _ => Kind::Other,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub text: String,
@@ -12,6 +66,13 @@ pub struct Status {
 }
 /// Display only. Tool completion/failure never determines session idle state.
 pub fn status(value: &Value) -> Option<Status> {
+    if !matches!(&value["error"], Value::Null | Value::Bool(false)) && value["error"] != "" {
+        return Some(Status {
+            text: "Failed".into(),
+            translated: true,
+            failed: true,
+        });
+    }
     let raw = value["status"]
         .as_str()
         .or_else(|| value.pointer("/status/type").and_then(Value::as_str))?;

@@ -1,0 +1,4 @@
+{
+  "zh-CN": "请根据下面引用的会话输出或项目文件内容，以及我的批注进行回应。请逐项处理，不要遗漏。涉及文件时，请先读取当前版本并依据文件路径、引用和上下文定位内容；如果文件已变化，以当前内容为准谨慎修改。\n{{annotations}}\n{{additional}}",
+  "en-US": "Please respond to the quoted conversation output or project file content and my comments below. Address every item. For file comments, read the current version first and locate the passage using its path, quote, and context; if the file changed, modify the current content carefully.\n{{annotations}}\n{{additional}}"
+}

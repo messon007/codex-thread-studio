@@ -74,7 +74,7 @@ def main():
         assert not memory.web_content_alive(), 'Owned EPUB process survived'
         print(json.dumps(dict(ok=True, checks=result, memory=measured, sourceFilesUnchanged=True, ownedCleanup=True, artifacts=str(root))))
         return
-    base = Path(__file__).resolve().parents[1]/'target/gnome-native-smoke'
+    base = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke')
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='workspace-navigation-', dir=base))
     runtime.create_profile(root)
@@ -83,13 +83,17 @@ def main():
     if args.continuous:
         with (project/'start.md').open('a') as document:
             document.write('\n| Name | Value |\n|---|---|\n'+''.join(f'| ROW-{i} | VALUE-{i} |\n' for i in range(70)))
+    for name in ('b','c','d'):
+        (project/(name+'.md')).write_text(f'# {name}\n\nDocument {name} / line three.\n')
     (project/'sample.csv').write_text('name,value\nUnicode,你好\nSecond,2\n')
     (project/'sample.patch').write_text('--- a/example\n+++ b/example\n@@ -1 +1 @@\n-before\n+after\n')
     (project/'sample.png').write_bytes(module('navigation_image', 'smoke-gnome-images.py').png(320, 240))
     module('navigation_pdf', 'smoke-gnome-pdf.py').document(project/'sample.pdf')
     module('navigation_epub', 'smoke-gnome-epub.py').book(project/'sample.epub', 'https://example.invalid')
     code = runtime.CODEX.replace("    elif method=='thread/read':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,{'data':[],'nextCursor':None})\n    elif method=='thread/read':")
-    for name, body in [('fake-codex.py', code), ('fake-opencode.py', runtime.OPENCODE)]:
+    # The unified list subscribes before the first OpenCode selection.
+    opencode = runtime.IDLE_OPENCODE
+    for name, body in [('fake-codex.py', code), ('fake-opencode.py', opencode)]:
         path = root/name
         path.write_text(body)
         path.chmod(0o700)

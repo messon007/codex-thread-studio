@@ -1,0 +1,295 @@
+diff --git a/crates/marknoria/src/files.rs b/crates/marknoria/src/files.rs
+index 0e8344a..0fb2f2d 100644
+--- a/crates/marknoria/src/files.rs
++++ b/crates/marknoria/src/files.rs
+@@ -34,6 +34,7 @@ pub struct Document {
+ }
+ 
+ pub struct Documents {
++    pub(crate) native_tables: bool,
+     pub root: PathBuf,
+     current: Mutex<Option<Arc<Document>>>,
+     jobs: Mutex<Vec<JoinHandle<()>>>,
+@@ -83,6 +84,7 @@ pub fn confined_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
+ impl Documents {
+     pub fn new(root: PathBuf) -> Self {
+         Self {
++            native_tables: false,
+             root,
+             current: Mutex::new(None),
+             jobs: Mutex::new(Vec::new()),
+@@ -129,6 +131,7 @@ impl Documents {
+             cache: Mutex::new(Some(cache)),
+         });
+         let worker = document.clone();
++        let native_tables = self.native_tables;
+         let index_work = self.index_work.clone();
+         let job = thread::Builder::new()
+             .name("markdown-index".into())
+@@ -142,7 +145,7 @@ impl Documents {
+                     }
+                     thread::sleep(Duration::from_millis(20));
+                 };
+-                index_document(&worker, &source);
++                index_document(&worker, &source, native_tables);
+                 drop(permit);
+             })?;
+         let old = self.current.lock().unwrap().replace(document.clone());
+@@ -171,10 +174,14 @@ impl Documents {
+     }
+ }
+ 
+-fn index_document(document: &Document, source: &Path) {
++fn index_document(document: &Document, source: &Path, native_tables: bool) {
+     let outcome = (|| -> Result<Index, String> {
+         let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
+-            .arg("--marknoria-index")
++            .arg(if native_tables {
++                "--marknoria-native-index"
++            } else {
++                "--marknoria-index"
++            })
+             .arg(source)
+             .arg(&document.directory)
+             .stdin(Stdio::null())
+diff --git a/crates/marknoria/src/lib.rs b/crates/marknoria/src/lib.rs
+index ae08526..f0e41bc 100644
+--- a/crates/marknoria/src/lib.rs
++++ b/crates/marknoria/src/lib.rs
+@@ -20,6 +20,9 @@ use std::{
+ 
+ pub const MAX_SOURCE: u64 = 128 * 1024 * 1024;
+ pub const MAX_HTML: usize = 128 * 1024;
++// Only source-based GTK table fragments can use the four-window range budget.
++// Browser HTML, headers, non-table blocks and the aggregate cache stay bounded.
++const NATIVE_TABLE_BYTES: usize = 4 * source::SOURCE_BYTES;
+ const PAGE_BYTES: usize = 16 * 1024;
+ const MAX_EVENTS: usize = 16_384;
+ const MAX_CACHE: u64 = 512 * 1024 * 1024;
+@@ -260,6 +263,7 @@ fn annotate_rows(
+ }
+ 
+ struct Writer<'a> {
++    table_bytes: usize,
+     source: &'a str,
+     starts: Vec<usize>,
+     file: BufWriter<File>,
+@@ -418,10 +422,16 @@ impl Writer<'_> {
+                 rendered = annotate_rows(&rendered, anchors, &self.starts)?;
+             }
+         }
+-        if rendered.len() > MAX_HTML {
+-            return Err(invalid(
+-                "An indivisible block exceeds 128 KiB of HTML; this prototype cannot display it safely",
+-            ));
++        let limit = if table.is_some() {
++            self.table_bytes
++        } else {
++            MAX_HTML
++        };
++        if rendered.len() > limit {
++            return Err(invalid(&format!(
++                "An indivisible block exceeds the {} KiB rendered page limit",
++                limit / 1024
++            )));
+         }
+         let row_start = table.map_or(0, |id| self.tables[id].rows);
+         if let Some(id) = table {
+@@ -475,6 +485,10 @@ fn table_page<'a>(
+ }
+ 
+ pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
++    index_with_table_budget(path, directory, MAX_HTML)
++}
++
++fn index_with_table_budget(path: &Path, directory: &Path, table_bytes: usize) -> io::Result<Index> {
+     let started = Instant::now();
+     let file = File::open(path)?;
+     if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_SOURCE {
+@@ -495,6 +509,7 @@ pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
+     }
+     lines.flush()?;
+     let mut writer = Writer {
++        table_bytes,
+         source: &source,
+         starts,
+         file: BufWriter::new(File::create(directory.join("pages.html"))?),
+@@ -705,10 +720,17 @@ pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
+                 let end_row = matches!(event, Event::End(TagEnd::TableRow));
+                 chunk_span.end = row_span.end;
+                 rows.push(event);
+-                if rows.len() + header.len() > MAX_EVENTS
+-                    || chunk_span.end.saturating_sub(chunk_span.start) > MAX_HTML
+-                {
+-                    return Err(invalid("A table row exceeds the prototype event budget"));
++                if rows.len() + header.len() > MAX_EVENTS {
++                    return Err(invalid("Table fragment exceeds the Markdown event limit"));
++                }
++                if chunk_span.end.saturating_sub(chunk_span.start) > table_bytes {
++                    return Err(invalid(&format!(
++                        "Table fragment exceeds the {} KiB source limit at line {}",
++                        table_bytes / 1024,
++                        writer
++                            .starts
++                            .partition_point(|offset| *offset <= row_span.start)
++                    )));
+                 }
+                 if end_row {
+                     row_count += 1;
+@@ -880,11 +902,22 @@ fn finish_index(
+ }
+ 
+ pub fn read_page(directory: &Path, index: &Index, page: usize) -> io::Result<String> {
++    read_cached_page(directory, index, page, MAX_HTML)
++}
++
++// Internal table consumers can read one larger row. Never return this HTML
++// through the document or window endpoints.
++fn read_cached_page(
++    directory: &Path,
++    index: &Index,
++    page: usize,
++    limit: usize,
++) -> io::Result<String> {
+     let metadata = index
+         .pages
+         .get(page)
+         .ok_or_else(|| invalid("Page out of range"))?;
+-    if metadata.bytes > MAX_HTML {
++    if metadata.bytes > limit || (metadata.table.is_none() && metadata.bytes > MAX_HTML) {
+         return Err(invalid("Invalid page budget"));
+     }
+     let mut file = File::open(directory.join("pages.html"))?;
+@@ -1264,7 +1297,7 @@ pub fn search(directory: &Path, index: &Index, query: &str) -> io::Result<Vec<Ma
+                 .get(page)
+                 .is_some_and(|page| page.table.is_some())
+             {
+-                let content = read_page(directory, index, page)?;
++                let content = read_cached_page(directory, index, page, NATIVE_TABLE_BYTES)?;
+                 let position =
+                     content
+                         .split("<tr")
+@@ -1415,6 +1448,37 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn native_long_row_preserves_source_and_web_limits() {
++        let temp = tempfile::tempdir().unwrap();
++        let source = temp.path().join("long.md");
++        let row = "测量<br>".repeat(2_100);
++        let row = format!("{row}{}", "x".repeat(MAX_HTML));
++        let text = format!("| Name | Value |\n| --- | --- |\n| a | {row} |\n| b | end |\n");
++        fs::write(&source, &text).unwrap();
++        assert!(build_index(&source, temp.path()).is_err());
++        let index = index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).unwrap();
++        assert_eq!(index.tables[0].rows, 2);
++        let page = index.tables[0].first_page;
++        assert!(read_page(temp.path(), &index, page).is_err());
++        let first = &index.pages[page];
++        let window = source::read_range(temp.path(), &index, first.start, first.end).unwrap();
++        assert_eq!(&text[first.start..first.end], window.text);
++        assert!(window.text.contains(&row));
++        assert_eq!(index.pages[page + 1].line, 4);
++        let hits = search(temp.path(), &index, "测量").unwrap();
++        assert_eq!(hits[0].line, 3);
++        assert_eq!(hits[0].table_row, Some(0));
++        fs::write(
++            &source,
++            format!("| v |\n|---|\n| {} |\n", "x".repeat(NATIVE_TABLE_BYTES)),
++        )
++        .unwrap();
++        assert!(index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).is_err());
++        fs::write(&source, "x".repeat(MAX_HTML + 1)).unwrap();
++        assert!(index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).is_err());
++    }
++
+     #[test]
+     fn table_projection_validates_columns_and_supports_header_only_tables() {
+         let (directory, index) = fixture("| A | B |\n|---|---|\n");
+diff --git a/crates/marknoria/src/server.rs b/crates/marknoria/src/server.rs
+index b7818fd..26a0bf8 100644
+--- a/crates/marknoria/src/server.rs
++++ b/crates/marknoria/src/server.rs
+@@ -984,12 +984,11 @@ pub fn index_worker() -> Option<std::io::Result<()>> {
+         return Some(result);
+     }
+     let arguments: Vec<_> = env::args_os().collect();
+-    if arguments
+-        .get(1)
+-        .is_none_or(|argument| argument != "--marknoria-index")
+-    {
+-        return None;
+-    }
++    let native = match arguments.get(1)?.to_str()? {
++        "--marknoria-native-index" => true,
++        "--marknoria-index" => false,
++        _ => return None,
++    };
+     Some((|| {
+         let source = arguments
+             .get(2)
+@@ -997,7 +996,15 @@ pub fn index_worker() -> Option<std::io::Result<()>> {
+         let output = arguments
+             .get(3)
+             .ok_or_else(|| std::io::Error::other("Missing cache directory"))?;
+-        build_index(Path::new(source), Path::new(output))?;
++        if native {
++            crate::index_with_table_budget(
++                Path::new(source),
++                Path::new(output),
++                crate::NATIVE_TABLE_BYTES,
++            )?;
++        } else {
++            build_index(Path::new(source), Path::new(output))?;
++        }
+         Ok(())
+     })())
+ }
+@@ -1056,22 +1063,28 @@ impl Service {
+     }
+ 
+     pub async fn start(source: std::path::PathBuf) -> std::io::Result<Self> {
+-        Self::start_with_editing(source, false).await
++        Self::start_with_editing(source, false, false).await
+     }
+ 
+     pub async fn start_editable(source: std::path::PathBuf) -> std::io::Result<Self> {
+-        Self::start_with_editing(source, true).await
++        Self::start_with_editing(source, true, false).await
++    }
++
++    pub async fn start_native(source: std::path::PathBuf, editable: bool) -> std::io::Result<Self> {
++        Self::start_with_editing(source, editable, true).await
+     }
+ 
+     async fn start_with_editing(
+         source: std::path::PathBuf,
+         editable: bool,
++        native_tables: bool,
+     ) -> std::io::Result<Self> {
+         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+         let address = listener.local_addr()?;
+-        let documents = Arc::new(files::Documents::new(
+-            source.parent().unwrap_or(Path::new(".")).to_owned(),
+-        ));
++        let mut documents =
++            files::Documents::new(source.parent().unwrap_or(Path::new(".")).to_owned());
++        documents.native_tables = native_tables;
++        let documents = Arc::new(documents);
+         documents.open(source, files::cache_directory()?)?;
+         let token = uuid::Uuid::new_v4().to_string();
+         let app = App {
+diff --git a/crates/marknoria/src/table_query.rs b/crates/marknoria/src/table_query.rs
+index 3c32887..a349dcc 100644
+--- a/crates/marknoria/src/table_query.rs
++++ b/crates/marknoria/src/table_query.rs
+@@ -205,7 +205,7 @@ fn build_input(
+                 "SQL input preparation cancelled or exceeded 15 seconds",
+             ));
+         }
+-        let html = crate::read_page(parent, index, page)?;
++        let html = crate::read_cached_page(parent, index, page, crate::NATIVE_TABLE_BYTES)?;
+         let dom = kuchikiki::parse_html().one(html);
+         for row in dom.select("tbody tr").map_err(|_| error("Invalid table"))? {
+             number += 1;

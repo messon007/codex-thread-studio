@@ -15,6 +15,7 @@ pub mod source_projection;
 pub mod structured;
 #[cfg(feature = "syntax-highlight")]
 pub mod syntax;
+mod tex;
 pub mod text;
 pub mod text_coordinates;
 pub mod text_edit;
@@ -127,16 +128,25 @@ pub struct Cell {
 }
 
 pub const CELL_PREVIEW_BYTES: usize = 256;
+pub const CELL_PREVIEW_LINES: usize = 5;
 impl Cell {
     fn new(content: RichText, source: SourceRange) -> Self {
         let mut preview_math = Vec::new();
-        let preview = (content.plain.len() > CELL_PREVIEW_BYTES
+        // Pango applies a negative line limit per paragraph. Bound explicit
+        // breaks as well as bytes, retaining a literal prefix for selections.
+        let mut end = content.plain.len().min(CELL_PREVIEW_BYTES);
+        while !content.plain.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some((break_at, _)) = content.plain[..end]
+            .match_indices(['\n', '\r', '\u{2029}'])
+            .nth(CELL_PREVIEW_LINES - 1)
+        {
+            end = break_at;
+        }
+        let preview = (end < content.plain.len()
             || content.markup.len() > inline::SCROLLABLE_TEXT_BYTES)
             .then(|| {
-                let mut end = content.plain.len().min(CELL_PREVIEW_BYTES);
-                while !content.plain.is_char_boundary(end) {
-                    end -= 1;
-                }
                 if !content.source_only {
                     preview_math = content
                         .math
@@ -153,6 +163,15 @@ impl Cell {
             preview_math,
             source,
         }
+    }
+
+    /// GTK's wrapped label budget counts lines in *each* paragraph.
+    pub fn preview_lines_per_paragraph(&self) -> i32 {
+        let paragraphs = self
+            .preview
+            .as_deref()
+            .map_or(1, |s| 1 + s.matches(['\n', '\r', '\u{2029}']).count());
+        (CELL_PREVIEW_LINES / paragraphs).max(1) as i32
     }
 
     pub fn title(&self) -> &str {
@@ -612,12 +631,23 @@ pub(crate) fn parse_inline(fragment: &Fragment, retain_inline: bool) -> Result<V
             .get(&references::Key::new(label.to_owned()))
             .cloned()
     };
-    let mut tokens = references::events(
-        &normalized,
+    let (delimited, inline_math) = tex::tex_delimiters(&normalized, options);
+    let events = references::events(
+        &delimited,
         options,
         (!definitions.is_empty()).then_some(&lookup as &references::Lookup<'_>),
-    )
-    .peekable();
+    );
+    let events: references::Events<'_> = if inline_math.is_empty() {
+        events
+    } else {
+        Box::new(events.map(|(event, span)| {
+            (
+                tex::restore_inline_math(event, span.start, &inline_math),
+                span,
+            )
+        }))
+    };
+    let mut tokens = events.peekable();
     let mut budget = 16_384;
     let mut blocks = nodes(
         &mut tokens,
@@ -657,9 +687,7 @@ fn rich(
     maps: &Maps,
     retain_short: bool,
 ) -> RichText {
-    // Inline math remains exact readable source until native inline image
-    // layout is available. Enabling display math must never drop inline TeX,
-    // currency-like text, or its selection/source anchors.
+    // Keep the original, byte-aligned source spelling for text and selection.
     let original = events;
     let literal;
     let has_math = events
@@ -769,15 +797,16 @@ fn rich(
                 };
                 let (original_event, range) = &original[index];
                 let display = matches!(original_event, Event::DisplayMath(_));
+                let double_delimiter = display || value.starts_with("\\(");
                 if matches!(original_event, Event::InlineMath(_) | Event::DisplayMath(_))
                     && image_depth == 0
                     && math.len() < inline::MATH_SPANS
                     && !value.contains('\0')
                     // A closer immediately followed by a digit is ambiguous
                     // currency ("$5 and $10"), so retain its literal spelling.
-                    && (display || !input.as_bytes().get(range.end).is_some_and(u8::is_ascii_digit))
+                    && (double_delimiter || !input.as_bytes().get(range.end).is_some_and(u8::is_ascii_digit))
                 {
-                    let delimiters = if display { 2 } else { 1 };
+                    let delimiters = if double_delimiter { 2 } else { 1 };
                     let body = delimiters..value.len().saturating_sub(delimiters);
                     if body.start < body.end
                         && body.len() <= inline::MATH_SOURCE_BYTES
@@ -914,6 +943,7 @@ fn nodes(
                 let diagram = match language.to_ascii_lowercase().as_str() {
                     "mermaid" => Some("mermaid"),
                     "d2" => Some("d2"),
+                    "svg" => Some("svg"),
                     "plantuml" | "puml" | "uml" => Some("plantuml"),
                     "math" | "latex" | "tex" => Some("math"),
                     _ => None,
@@ -1153,6 +1183,71 @@ mod tests {
         assert!(super::parse_readable(&fragment).is_err());
         assert!(super::parse_text_readable(&"x".repeat(512 * 1024 + 1)).is_err());
     }
+    #[test]
+    fn inline_breaks_preserve_cell_coordinates_and_literal_code() {
+        let source = concat!(
+            "| State<BR/>detail | Literal |\r\n|---|---|\r\n",
+            "| 中文😀<br>**next**<br />end | `<br>` &lt;br&gt; <br onclick=bad> |\r\n",
+        );
+        let blocks = super::parse_text(source).unwrap();
+        let super::BlockKind::Table { header, rows, .. } = &blocks[0].kind else {
+            panic!("table missing")
+        };
+        assert_eq!(header[0].content.plain, "State\ndetail");
+        let cell = &rows[0].cells[0];
+        assert_eq!(cell.source.line, 3);
+        assert_eq!(cell.content.plain, "中文😀\nnext\nend");
+        assert_eq!(cell.content.markup, "中文😀\n<b>next</b>\nend");
+        let escaped = &rows[0].cells[1].content;
+        assert_eq!(escaped.plain, "<br> <br> <br onclick=bad>");
+        assert!(escaped.markup.contains("&lt;br onclick=bad&gt;"));
+        assert_eq!(super::markup::markup("A<br>B").trim(), "A\nB");
+    }
+
+    #[test]
+    fn cell_breaks_map_to_one_scalar_before_links_and_across_page_boundaries() {
+        let row = "中文😀<br>".repeat(1900);
+        let source = format!("| Case |\n|---|\n| {row}[target](review.md) |\n");
+        let blocks = super::parse_text(&source).unwrap();
+        let super::BlockKind::Table { rows, .. } = &blocks[0].kind else {
+            panic!("table missing")
+        };
+        let cell = &rows[0].cells[0];
+        assert_eq!(cell.source.line, 3);
+        let attrs = cell.content.attributes.as_ref().unwrap();
+        assert!(attrs.pages.len() > 1);
+        assert_eq!(attrs.text, format!("{}target", "中文😀\n".repeat(1900)));
+        assert_eq!(attrs.links[0].start, 7600);
+        let pos = source.rfind("target").unwrap();
+        let projected = attrs.project(&source, 0, pos..pos + 6).unwrap();
+        assert_eq!(projected.characters, 7600..7606);
+        let last = source.rfind("<br>").unwrap();
+        let br = attrs
+            .sources
+            .iter()
+            .find(|s| s.source.start == last)
+            .unwrap();
+        assert_eq!(br.source, last..last + 4);
+        assert_eq!(br.rendered, 7599..7600);
+        assert!(!br.direct);
+    }
+
+    #[test]
+    fn multiline_cells_bound_the_excerpt_without_losing_the_full_value() {
+        let body = "a<br>b<br>c<br>d<br>e<br>**tail**";
+        let source = format!("| Name | Value |\n|---|---|\n| normal | {body} |\n");
+        let blocks = super::parse_text(&source).unwrap();
+        let super::BlockKind::Table { rows, .. } = &blocks[0].kind else {
+            panic!("table missing")
+        };
+        let value = &rows[0].cells[1];
+        assert_eq!(value.preview.as_deref(), Some("a\nb\nc\nd\ne…"));
+        assert_eq!(value.content.plain, "a\nb\nc\nd\ne\ntail");
+        assert!(value.content.markup.ends_with("<b>tail</b>"));
+        assert_eq!(value.preview_lines_per_paragraph(), 1);
+        assert_eq!(rows[0].cells[0].preview, None);
+    }
+
     #[test]
     fn table_excerpts_bound_unicode_labels_and_keep_full_styled_shared_source() {
         let body = format!("**bold 中文😀** {} tail-cell", "字😀abcdef".repeat(9000));
@@ -1544,6 +1639,22 @@ mod tests {
         );
         assert!(matches!(&blocks[1].kind,BlockKind::Diagram {kind,..} if kind=="d2"));
     }
+    #[test]
+    fn svg_fences_preserve_offsets_and_leave_other_markup_literal() {
+        let raw = "# 中文😀\r\n\r\n~~~SvG title\r\n<svg width=\"20\" height=\"10\"/>\r\n~~~\r\n\r\n~~~xml\r\n<svg/>\r\n~~~\r\n";
+        let blocks = parse(&fragment(raw)).unwrap();
+        let block = &blocks[1];
+        assert!(matches!(&block.kind, BlockKind::Diagram { kind, source }
+            if kind == "svg" && source.trim_end() == "<svg width=\"20\" height=\"10\"/>"));
+        assert_eq!((block.source.line, block.source.end_line), (3, 5));
+        assert_eq!(block.source.start, raw.find("~~~SvG").unwrap());
+        assert_eq!(
+            raw[block.source.start..block.source.end].trim_end(),
+            "~~~SvG title\r\n<svg width=\"20\" height=\"10\"/>\r\n~~~"
+        );
+        assert!(matches!(&blocks[2].kind, BlockKind::Code { language, .. } if language == "xml"));
+    }
+
     #[test]
     fn embedded_image_metadata_retains_only_decoded_bytes_and_source_lines() {
         let source = format!("# Image\n\n[![中文😀](data:image/png;base64,{})](next.md)\n\n![Invalid](data:text/html,%3Cscript%3E)", "QUFB".repeat(4000));

@@ -48,6 +48,7 @@ def plan(root):
             dict(upload, uris=[selected]), dict(save, status=1),
             dict(save, uris=[uri('downloaded original 中文.bin')]),
             dict(save, uris=['https://example.invalid/download.bin']),
+            dict(interface='OpenURI', method='OpenDirectory', path=str(root/'downloaded original 中文.bin'), options={'writable':False}),
             dict(save, hold=True, lateUris=[uri('cancelled-download.bin')]),
             dict(save, hold=True, lateUris=[uri('exited-download.bin')]),
             dict(upload, hold=True, lateUris=[selected]), dict(save, uris=[uri('keep-existing.bin')]), dict(save, hold=True, lateUris=[uri('policy-cancelled.bin')])]
@@ -113,7 +114,8 @@ def run(native, gateway, root):
         result = json.loads((root/'browser-ui.json').read_text())
         assert child.returncode == 0 and result['ok'], (root, child.returncode, result, (root/'app.log').read_text()[-2000:])
         assert not portal.failure and not portal.plan and not portal.objects, (root, portal.failure, portal.plan, list(portal.objects))
-        assert len(portal.calls) == 16 and len(portal.closed) == 6, (root, portal.calls, portal.closed)
+        assert portal.calls[11]['readOnlyFd'] and result['downloadPageBack'] and result['savedFilename'] and result['removeRecord']
+        assert len(portal.calls) == 17 and len(portal.closed) == 6, (root, portal.calls, portal.closed)
         assert sum(t.get('event') == 'late-response' for t in portal.trace) == 6, (root, portal.trace)
         single = [dict(name='upload 中文 #.txt', text='Explicit upload 中文😀\r\n')]
         assert uploads == [single, single + [dict(name='second.txt', text='Second explicit upload\n')], single], (root, uploads)
@@ -147,7 +149,7 @@ def main():
     native, gateway = str(Path(args.native).resolve()), str(Path(args.gateway).resolve())
     if args.private_root:
         return run(native, gateway, Path(args.private_root))
-    base = Path(__file__).resolve().parents[1]/'target/gnome-native-smoke'; base.mkdir(parents=True, exist_ok=True)
+    base = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke'); base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='browser-files-', dir=base)); runtime.create_profile(root)
     (root/'project/upload 中文 #.txt').write_bytes('Explicit upload 中文😀\r\n'.encode())
     (root/'project/second.txt').write_text('Second explicit upload\n')
@@ -156,7 +158,7 @@ def main():
     (root/'original-hashes.json').write_text(json.dumps(hashes))
     (root/'keep-existing.bin').write_bytes(b'Existing destination must survive')
     backend = runtime.CODEX.replace("    elif method=='thread/read':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,{'data':[],'nextCursor':None})\n    elif method=='thread/read':")
-    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         path = root/name; path.write_text(source); path.chmod(0o700)
     (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps(dict(selectedBackend='codex', selectedSession='target')))
     env = dict(os.environ, CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway, CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'), CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'), CODEX_HOME=str(root/'codex'), XDG_CONFIG_HOME=str(root/'config'), XDG_DATA_HOME=str(root/'data'), XDG_CACHE_HOME=str(root/'cache'), READER_CACHE_DIR=str(root/'reader-cache'), GDK_BACKEND='wayland', GTK_USE_PORTAL='1', GIO_USE_VFS='local', GIO_USE_VOLUME_MONITOR='unix', STUDIO_GNOME_SMOKE_DIR=str(root), STUDIO_GNOME_SMOKE_BROWSER_FILES='1', STUDIO_OWNED_MUTTER_INPUT='1')

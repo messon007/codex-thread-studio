@@ -122,15 +122,7 @@ impl Paragraph {
         if count <= 1 {
             return;
         }
-        let header = crate::adaptive::toolbar(4);
-        let status = gtk::Label::builder()
-            .hexpand(true)
-            .xalign(0.0)
-            .wrap(true)
-            .width_chars(1)
-            .build();
-        status.add_css_class("caption");
-        header.append(&status);
+        let (header, status, buttons) = crate::adaptive::text_pager();
         self.imp().status.set(status).unwrap();
         let actions = gio::SimpleActionGroup::new();
         for (i, (name, icon, tip)) in [
@@ -154,12 +146,12 @@ impl Paragraph {
                     return;
                 };
                 let reading = root.imp().reading.get().unwrap();
-                reading.select(match i {
-                    0 => 0,
-                    1 => reading.page.get().saturating_sub(1),
-                    2 => (reading.page.get() + 1).min(count - 1),
-                    _ => count - 1,
+                let pages = &root.imp().content.get().unwrap().attributes.pages;
+                let index = reading.turn_page(i, count, |index| {
+                    let part = &pages[index];
+                    part.character..part.character + part.characters
                 });
+                root.navigate(index);
             });
             actions.add_action(&action);
             let button = gtk::Button::builder()
@@ -170,7 +162,7 @@ impl Paragraph {
             button.add_css_class("flat");
             crate::i18n_ui::bind(&button, "tooltip-text", tip);
             crate::i18n_ui::accessible_label(&button, tip);
-            header.append(&button);
+            buttons.append(&button);
             self.imp().controls.borrow_mut().push(button);
         }
         self.insert_action_group("rich-page", Some(&actions));
@@ -183,6 +175,8 @@ impl Paragraph {
         };
         let reading = self.imp().reading.get().unwrap();
         let count = self.imp().content.get().unwrap().attributes.pages.len();
+        reading.page_status.set(Some(status));
+        reading.page_count.set(count);
         let index = reading.page.get().min(count - 1);
         let mut parts = vec![crate::i18n_ui::Part::message(
             "Page {page}/{pages}",
@@ -380,6 +374,7 @@ impl Paragraph {
                 buffer.select_range(&a, &b);
             }
             view.scroll_to_mark(&buffer.get_insert(), 0.1, true, 0.0, 0.35);
+            crate::content_widgets::reveal_view(&view);
         }
         self.update_toolbar();
     }

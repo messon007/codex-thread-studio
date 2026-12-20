@@ -163,12 +163,40 @@ class Handler(BaseHTTPRequestHandler):
 port=int(sys.argv[sys.argv.index('--port')+1]);ThreadingHTTPServer(('127.0.0.1',port),Handler).serve_forever()
 '''
 
+# The mixed session catalog subscribes on startup. Opt into an idle stream
+# for fixtures that do not inject their own event sequence.
+IDLE_OPENCODE = OPENCODE.replace("        if path=='/global/health':", """        if path=='/global/event':
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: {"type":"server.connected"}\\n\\n')
+            self.wfile.flush()
+            self.connection.recv(1)
+            return
+        if path=='/global/health':""")
+
 def until(test,seconds=15):
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
         if test():return
         time.sleep(.06)
     raise AssertionError('Native Router runtime deadline exceeded')
+
+
+def wait_for_provider_exit(root, seconds=10):
+    # Closing the native parent pipe starts asynchronous gateway cleanup.
+    # Snapshot the owned PIDs once and give both providers one shared deadline.
+    started = time.monotonic()
+    pids = {name: int((root / name).read_text()) for name in ('backend.pid', 'opencode.pid')
+            if (root / name).is_file()}
+    while True:
+        remaining = {name: pid for name, pid in pids.items() if Path('/proc', str(pid)).exists()}
+        elapsed = time.monotonic() - started
+        if not remaining:
+            return elapsed
+        if elapsed >= seconds:
+            raise AssertionError(('Owned providers survived cleanup', remaining))
+        time.sleep(.05)
 
 
 def requests(root):

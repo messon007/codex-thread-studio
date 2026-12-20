@@ -67,8 +67,11 @@ def inspect(root,bundle):
                 c=bounds(longer)
                 if not all(v['height']>0 and v['y']>=viewport['y'] and v['y']+v['height']<=viewport['y']+viewport['height']+1 for v in (a,b,c)):return None
                 first_cell=bounds(ancestor(first,'table cell'));last_cell=bounds(ancestor(longer,'table cell'))
-                if last_cell['height']>c['height']+40:return None
-                return dict(viewport=viewport,first=a,last=b,wrapped=c,columns=[first_cell,last_cell])
+                metrics=dict(viewport=viewport,first=a,last=b,wrapped=c,columns=[first_cell,last_cell])
+                if last_cell['height']>c['height']+40 or c['x']+c['width']>last_cell['x']+last_cell['width']+1:
+                    nav.save(root/'pending-reflow.json',metrics)
+                    return None
+                return metrics
             try:
                 client.wait('connected',lambda:node('Connected','label'),seconds=40)
                 owned.focus_only_window();time.sleep(.3)
@@ -102,15 +105,15 @@ def inspect(root,bundle):
                 marker_before=bounds(marker)
                 shot('page-first')
                 client.click('Next table page')
-                client.wait('last page',lambda:node('51–51 of 51 rows','label') and node('row-51','label'))
+                client.wait('last page',lambda:node('51 of 51 rows','label') and node('row-51','label'))
                 time.sleep(.4);after=bounds(node('Next table page','button'));marker_after=bounds(node('After paged table.','label'))
-                check('last page retains toolbar and following-content position',abs(before['y']-after['y'])<=1 and abs(marker_before['y']-marker_after['y'])<=1,dict(before=before,after=after,markerBefore=marker_before,markerAfter=marker_after))
+                check('last page retains toolbar and following-content position',all(abs(before[k]-after[k])<=1 for k in ('x','y')) and abs(marker_before['y']-marker_after['y'])<=1,dict(before=before,after=after,markerBefore=marker_before,markerAfter=marker_after))
                 last=node('row-51','label');v=bounds(ancestor(last,'scroll pane'));b=bounds(last)
                 check('last page row fully visible',b['y']>=v['y'] and b['y']+b['height']<=v['y']+v['height']+1,dict(row=b,viewport=v))
                 shot('page-last')
                 client.click('Previous table page');client.wait('first page restored',lambda:node('1–50 of 51 rows','label'))
                 time.sleep(.3)
-                check('previous page retains toolbar position',abs(bounds(node('Next table page','button'))['y']-before['y'])<=1)
+                check('previous page retains toolbar position',all(abs(bounds(node('Next table page','button'))[k]-before[k])<=1 for k in ('x','y')))
                 check('no model turns started',not nav.outputs.runtime.starts(root))
                 result['ok']=True;nav.save(root/'tables.json',result);print(json.dumps(result),flush=True)
             except BaseException:

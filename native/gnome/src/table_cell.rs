@@ -4,7 +4,7 @@ use crate::content_widgets::{self, OpenLink, ParagraphState};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::{cell::RefCell, rc::Rc};
-use studio_markdown_native::Cell;
+use studio_markdown_native::{inline::Match, Cell};
 
 pub type ConfigureText = Rc<dyn Fn(&gtk::Widget)>;
 pub type RenderImages = Rc<dyn Fn(&gtk::Box, &studio_markdown_native::RichText, bool)>;
@@ -34,6 +34,16 @@ pub fn widget(
     configure: Option<ConfigureText>,
     images: Option<RenderImages>,
 ) -> (gtk::Box, gtk::Label) {
+    widget_at(cell, open, configure, images, None)
+}
+
+pub fn widget_at(
+    cell: &Cell,
+    open: OpenLink,
+    configure: Option<ConfigureText>,
+    images: Option<RenderImages>,
+    selection: Option<Match>,
+) -> (gtk::Box, gtk::Label) {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 4);
     container.set_margin_start(10);
     container.set_margin_end(10);
@@ -56,7 +66,12 @@ pub fn widget(
         label.set_text(preview.strip_suffix('…').unwrap_or(preview));
         crate::inline_math::decorate_excerpt(&label, cell);
         label.set_widget_name("studio-cell-excerpt");
-        label.set_lines(5);
+        let lines = cell.preview_lines_per_paragraph();
+        // Pango already splits explicit paragraphs. For one line per
+        // paragraph, ellipsize directly instead of asking GTK to wrap and
+        // then discard every continuation line during its height request.
+        label.set_wrap(lines > 1);
+        label.set_lines(lines);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     } else {
         label.set_markup(&cell.content.markup);
@@ -65,6 +80,12 @@ pub fn widget(
     if let Some(configure) = &configure {
         configure(label.upcast_ref());
     }
+    // GtkColumnView also asks for width at the measured row height.
+    // WordChar's inverse measurement overestimates mixed CJK/Latin lines.
+    // Use word boundaries for the natural request only, keeping WordChar
+    // for actual wrapping of long unbroken tokens in narrow columns.
+    label.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
+    label.set_yalign(0.0);
     container.append(&label);
     if !cell.content.images.is_empty() {
         if let Some(images) = &images {
@@ -92,7 +113,7 @@ pub fn widget(
         let reader = ReadCell::new(cell, container.upcast_ref(), open, configure, images);
         button.connect_clicked(move |button| {
             if button.is_mapped() {
-                reader.present();
+                reader.present_at(selection.as_ref());
             }
         });
         container.prepend(&button);
@@ -100,10 +121,12 @@ pub fn widget(
     (container, label)
 }
 
+type PresentCell = Rc<dyn Fn(Option<&Match>)>;
+
 /// One native reading window per source cell. Its owner controls its lifetime.
 #[derive(Clone)]
 pub struct ReadCell {
-    present: Rc<dyn Fn()>,
+    present: PresentCell,
     close: Rc<dyn Fn()>,
 }
 impl ReadCell {
@@ -126,7 +149,7 @@ impl ReadCell {
         let cleanup = close.clone();
         owner.connect_unmap(move |_| cleanup());
         let parent = owner.downgrade();
-        let present = Rc::new(move || {
+        let present = Rc::new(move |selection: Option<&Match>| {
             let Some(parent) = parent.upgrade().filter(|w| w.is_mapped()) else {
                 return;
             };
@@ -155,6 +178,11 @@ impl ReadCell {
             header.pack_end(&copy);
             root.add_top_bar(&header);
             let reading = Rc::new(ParagraphState::default());
+            // Set the destination before constructing the paged widget.
+            // Its first layout should already contain the search result.
+            if let Some(hit) = selection {
+                reading.focus(hit.page, hit.characters.clone());
+            }
             let paged_math = content
                 .attributes
                 .as_ref()
@@ -177,6 +205,7 @@ impl ReadCell {
                 formatted
             };
             let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            formatted.add_css_class("studio-cell-text");
             body.append(&formatted);
             if !content.images.is_empty() {
                 if let Some(images) = &images {
@@ -227,6 +256,13 @@ impl ReadCell {
             }
             crate::i18n_ui::bind(&dialog, "title", "Table cell");
             dialog.set_widget_name("studio-selection-window");
+            if selection.is_some() {
+                // GtkTextView cannot reveal the insertion mark until it has
+                // its final wrap width. Use the same reveal as in-cell Find.
+                if let Some(view) = reading.view.upgrade() {
+                    content_widgets::reveal_view(&view);
+                }
+            }
             find::Find::install(
                 content.clone(),
                 reading,
@@ -240,8 +276,11 @@ impl ReadCell {
         });
         Self { present, close }
     }
+    fn present_at(&self, selection: Option<&Match>) {
+        (self.present)(selection);
+    }
     pub fn present(&self) {
-        (self.present)();
+        self.present_at(None);
     }
     pub fn close(&self) {
         (self.close)();

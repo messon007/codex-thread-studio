@@ -117,16 +117,28 @@ def run(native, gateway, root):
     def read_text(value):
         return desktop.contains_text(value)
 
-    def activate_row(row):
+    def activate_focused(control):
         # GtkActionRow may expose keyboard activation without an AT-SPI action.
         # Use the ordinary focus chain on our verified compositor only.
         for _ in range(80):
             focused = desktop.find(lambda n: n.get_state_set().contains(desktop.api.StateType.FOCUSED))
-            if focused and desktop.within(focused, row):
+            if focused and (focused == control or desktop.within(focused, control)):
                 keys([0xff0d])
                 return
             keys([0xff09])
-        raise RuntimeError(('Native preference row not keyboard reachable', row.get_name()))
+        raise RuntimeError(('Native control not keyboard reachable', control.get_name()))
+
+    def open_document():
+        keys([0xffe3, ord('o')])
+        dialog('Open document')
+
+    def choose_folder():
+        # Traverse the path entry before activating its suffix, so GtkText
+        # receives focus-out before the modal chooser disables the entry.
+        activate_focused(wait('folder picker button', lambda: desktop.find(lambda n:
+            n.get_name() == 'Choose folder' and n.get_role_name() == 'button'
+            and desktop.showing(n) and desktop.sensitive(n))))
+        dialog('Add shared folder')
 
     def close_preferences(title):
         current = wait(title + ' preferences', lambda: desktop.find(lambda n:
@@ -147,39 +159,54 @@ def run(native, gateway, root):
             n.get_name().startswith('Write a message.') and desktop.showing(n)
             and n.get_editable_text_iface()))
         desktop.edit(composer, DRAFT)
-        desktop.click('Open document')
-        dialog('Open document')
+        open_document()
         chooser.click('Close')
         closed('Open document')
         still_draft()
         cases.append('openCancel')
 
-        desktop.click('Open document')
-        dialog('Open document')
+        open_document()
         location(root / 'project/selected 中文 #.md')
         chooser.click('Open')
         closed('Open document')
         wait('selected Markdown rendered', lambda: read_text('Real portal selection'))
         still_draft()
         cases.append('unicodeMarkdown')
+        desktop.click('Chart')
+        saved_chart = root / 'exports/chart.svg'
+        for accept in (False, True):
+            desktop.click('Export chart as SVG…')
+            dialog('Export chart as SVG')
+            if accept:
+                location(root / 'exports')
+                chooser.wait('private SVG directory', lambda: chooser.find(lambda n:
+                    n.get_name() == 'exports' and n.get_role_name() == 'button' and chooser.showing(n)))
+            chooser.click('Save' if accept else 'Close')
+            closed('Export chart as SVG')
+            if not accept:
+                assert not saved_chart.exists()
+                cases.append('chartCancel')
+        wait('chart saved', saved_chart.exists)
+        import xml.etree.ElementTree as ET
+        chart_text = list(ET.parse(saved_chart).getroot().itertext())
+        assert all(value in chart_text for value in ['Count','42','-3']),chart_text
+        still_draft()
+        cases.append('chartExport')
         desktop.click('Close document')
 
         # Real folder selection must remain an in-memory edit until explicit Save.
-        desktop.click('Main menu')
-        desktop.click('Settings…')
-        page = wait('Files preferences page', lambda: desktop.find(lambda n:
-            n.get_name() == 'Files' and n.get_role_name() == 'page tab' and desktop.showing(n)))
+        keys([0xffe3, ord(',')])
+        page = wait('Chat preferences page', lambda: desktop.find(lambda n:
+            n.get_name() == 'Chat' and n.get_role_name() in ('button', 'toggle button') and desktop.showing(n)))
         desktop.activate(page)
         row = wait('Shared folders preference row', lambda: desktop.find(lambda n:
             n.get_name() == 'Shared folders' and n.get_role_name() == 'list item' and desktop.showing(n)))
-        activate_row(row)
-        desktop.click('Choose folder')
-        dialog('Add shared folder')
+        activate_focused(row)
+        choose_folder()
         chooser.click('Close')
         closed('Add shared folder')
         cases.append('folderCancel')
-        desktop.click('Choose folder')
-        dialog('Add shared folder')
+        choose_folder()
         location(root / 'shared folder 中文 #')
         chooser.click('Select')
         closed('Add shared folder')
@@ -191,11 +218,10 @@ def run(native, gateway, root):
         cases.append('unicodeFolderExplicitSave')
         close_preferences('Shared folders')
         close_preferences('Settings')
-        wait('settings closed', lambda: desktop.find(lambda n: n.get_name() == 'Open document'
+        wait('settings closed', lambda: desktop.find(lambda n: n.get_name() == 'Main menu'
             and desktop.showing(n) and desktop.sensitive(n)))
 
-        desktop.click('Open document')
-        dialog('Open document')
+        open_document()
         location(root / 'project/source 中文 #.png')
         chooser.click('Open')
         closed('Open document')
@@ -203,7 +229,7 @@ def run(native, gateway, root):
         dialog('Save original image')
         chooser.click('Close')
         closed('Save original image')
-        assert not list((root / 'exports').iterdir()), 'Cancelling Save wrote a file'
+        assert list((root / 'exports').iterdir()) == [saved_chart], 'Cancelling Save wrote a file'
         cases.append('imageSaveCancel')
         desktop.click('Save original image…')
         dialog('Save original image')
@@ -225,7 +251,7 @@ def run(native, gateway, root):
         updated_settings = json.loads(settings.read_text())
         assert {k:v for k,v in updated_settings.items() if k != 'sharedDocumentDirectories'} == {
             k:v for k,v in original_settings.items() if k != 'sharedDocumentDirectories'}, 'Unrelated settings changed'
-        assert len(chooser_calls) == 7, chooser_calls
+        assert len(chooser_calls) == 9, chooser_calls
         assert not runtime.starts(root), 'Real chooser started a model turn'
         for relative, expected in json.loads((root / 'source-hashes.json').read_text()).items():
             assert digest(root / relative) == expected, relative
@@ -280,7 +306,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='desktop-portal-', dir=base))
     runtime.create_profile(root)
     (root / 'raw-items.json').write_text('[]')
-    (root / 'project/selected 中文 #.md').write_text('# Real portal selection\n\nUnchanged text.\n')
+    (root / 'project/selected 中文 #.md').write_text('# Real portal selection\n\nUnchanged text.\n\n| Case | Count |\n| --- | ---: |\n| A | 42 |\n| B | -3 |\n')
     (root / 'shared folder 中文 #').mkdir()
     (root / 'shared folder 中文 #/notes.md').write_text('# Shared folder notes\n')
     (root / 'exports').mkdir()

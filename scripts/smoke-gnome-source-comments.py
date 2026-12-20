@@ -121,7 +121,7 @@ def main():
 
 def write_providers(root):
     code = runtime.CODEX.replace("    elif method=='thread/read':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,{'data':[],'nextCursor':None})\n    elif method=='thread/read':")
-    for name, body in [('fake-codex.py',code), ('fake-opencode.py',runtime.OPENCODE)]:
+    for name, body in [('fake-codex.py',code), ('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name
         path.write_text(body)
         path.chmod(0o700)

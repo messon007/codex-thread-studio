@@ -56,6 +56,8 @@ mod continuation_controller;
 mod conversation_pages_acceptance;
 #[path = "conversation_paging.rs"]
 mod conversation_paging;
+#[path = "delete_failure.rs"]
+mod delete_failure;
 #[cfg(debug_assertions)]
 #[path = "embedded_image_acceptance.rs"]
 mod embedded_image_acceptance;
@@ -141,8 +143,6 @@ mod session_map_controller;
 #[cfg(debug_assertions)]
 #[path = "session_map_sync_acceptance.rs"]
 mod session_map_sync_acceptance;
-#[path = "session_release_controller.rs"]
-mod session_release_controller;
 #[path = "session_resources_controller.rs"]
 mod session_resources_controller;
 #[cfg(debug_assertions)]
@@ -171,11 +171,17 @@ mod table_image_acceptance;
 #[path = "translation_workflow_acceptance.rs"]
 mod translation_acceptance;
 
+#[path = "mixed_catalog.rs"]
+mod mixed_catalog;
+#[path = "session_workspace.rs"]
+mod session_workspace;
+#[path = "workspace_menu.rs"]
+mod workspace_menu;
 #[derive(Clone)]
 enum Pending {
-    Release {
-        thread: String,
-        ticket: u64,
+    OtherPage {
+        append: bool,
+        id: u64,
     },
     Agents {
         dialog: u64,
@@ -217,7 +223,10 @@ enum Pending {
         images: Vec<String>,
         references: Vec<String>,
     },
-    Stop(String),
+    Stop {
+        thread: String,
+        turn: String,
+    },
 }
 
 struct PendingRequest {
@@ -228,9 +237,7 @@ struct PendingRequest {
 impl Pending {
     fn thread(&self) -> Option<&str> {
         match self {
-            Self::Select(thread, _) | Self::Stop(thread) | Self::Release { thread, .. } => {
-                Some(thread)
-            }
+            Self::Select(thread, _) | Self::Stop { thread, .. } => Some(thread),
             Self::Operation { thread, .. } => Some(thread),
             Self::Queue { thread, .. } => Some(thread),
             Self::Send { thread, .. } | Self::SessionMutation { thread, .. } => Some(thread),
@@ -239,9 +246,38 @@ impl Pending {
     }
 }
 
+// GTK marks are Unicode character offsets. Keep them with the exact
+// in-memory draft so removal on a send/queue acknowledgement is atomic.
+#[derive(Clone, Default)]
+struct ComposerDraft {
+    text: String,
+    cursor: i32,
+    bound: i32,
+}
+impl ComposerDraft {
+    fn capture(buffer: &gtk::TextBuffer) -> Self {
+        Self {
+            text: buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .into(),
+            cursor: buffer.cursor_position(),
+            bound: buffer.iter_at_mark(&buffer.selection_bound()).offset(),
+        }
+    }
+
+    fn restore(&self, view: &gtk::TextView) {
+        let buffer = view.buffer();
+        buffer.set_text(&self.text);
+        buffer.select_range(
+            &buffer.iter_at_offset(self.cursor),
+            &buffer.iter_at_offset(self.bound),
+        );
+        view.scroll_mark_onscreen(&buffer.get_insert());
+    }
+}
+
 #[derive(Default)]
 struct State {
-    releases: crate::session_release::Book,
     startup_generation: u64,
     startup_ready: bool,
     command_data: crate::command_data::Book,
@@ -260,7 +296,8 @@ struct State {
     fast_models: HashSet<String>,
     default_model: String,
     session_model: String,
-    session_tier: String,
+    tiers: crate::turn_options::ObservedTiers,
+    tier_catalogs: HashSet<String>,
     model_efforts: HashMap<String, Vec<String>>,
     efforts: Vec<String>,
     activity: HashMap<String, crate::activity::Activity>,
@@ -275,10 +312,16 @@ struct State {
     visibility: Option<Arc<crate::session_directory_policy::Filter>>,
     visibility_revision: String,
     session_rows_serial: u64,
+    other_catalogs: HashMap<String, mixed_catalog::Catalog>,
+    // A cold Create is valid only for the explicitly selected connection.
+    create_after_connect: Option<(u64, String)>,
     catalog_generation: u64,
     catalog_loading: bool,
-    catalog_truncated: bool,
+    pages: crate::session_list::Pagination,
     archived: bool,
+    // Backend and ID only. A fresh normal catalog must authorize the return.
+    before_archives: Option<(String, String)>,
+    archive_errors: HashMap<String, String>,
     pinned_only: bool,
     session_mutation: bool,
     pins: Vec<String>,
@@ -295,7 +338,6 @@ struct State {
     ready: bool,
     threads: Vec<Thread>,
     selected: Option<Thread>,
-    cursor: Option<String>,
     items: Vec<Arc<Item>>,
     active_turn: Option<String>,
     models: Vec<String>,
@@ -304,11 +346,60 @@ struct State {
     sequence: u64,
     sending: bool,
     loading: bool,
-    drafts: HashMap<String, String>,
+    drafts: HashMap<String, ComposerDraft>,
     render_dirty: bool,
 }
 
+impl State {
+    fn live_turn<'a>(&'a self, backend: &str, thread: &str, key: &str) -> Option<&'a str> {
+        if self.backend == backend && self.selected.as_ref().is_some_and(|t| t.id == thread) {
+            return self.active_turn.as_deref();
+        }
+        if let Some(view) = self
+            .cache
+            .0
+            .peek(key)
+            .filter(|view| self.backend_generations.get(backend) == Some(&view.generation))
+        {
+            return view.active_turn.as_deref();
+        }
+        self.activity
+            .get(key)
+            .and_then(|activity| activity.active_turn())
+    }
+
+    // Decide once, before the sidebar, cached history, queue, and composer
+    // observe the notification. OpenCode uses ID-less completion events.
+    fn stale_turn_event(&mut self, backend: &str, payload: &Value) -> bool {
+        let method = model::text(payload, "method");
+        if !matches!(method, "turn/started" | "turn/completed") || payload.get("id").is_some() {
+            return false;
+        }
+        let params = &payload["params"];
+        let Some(turn) = crate::activity::turn_id(params) else {
+            return false;
+        };
+        let thread = model::text(params, "threadId");
+        let key = format!("{backend}:{thread}");
+        if self.activity.get(&key).is_some_and(|a| a.finished(turn)) {
+            return true;
+        }
+        if method == "turn/completed"
+            && self
+                .live_turn(backend, thread, &key)
+                .is_some_and(|id| id != turn)
+        {
+            if let Some(activity) = self.activity.get_mut(&key) {
+                activity.remember_finished(turn);
+            }
+            return true;
+        }
+        false
+    }
+}
+
 struct Ui {
+    local_menu: workspace_menu::Menu,
     recovery: RefCell<backend_recovery::Recovery>,
     gateway_stopped: Cell<bool>,
     streaming: RefCell<streaming_controller::Book>,
@@ -345,6 +436,7 @@ struct Ui {
     interactions: RefCell<crate::interaction_ui::Book>,
     approvals: RefCell<crate::interaction_ui::Approvals>,
     permission_dialog: RefCell<Option<adw::Dialog>>,
+    delete_lookup: delete_failure::Lookup,
     status_dialog: RefCell<Option<adw::Dialog>>,
     shell_hint: gtk::Label,
     composer_tools: Rc<crate::composer_tools_ui::Tools>,
@@ -372,15 +464,16 @@ struct Ui {
     fast: gtk::ToggleButton,
     fast_cue: gtk::Label,
     session_list: gtk::ListView,
-    pin: gtk::ToggleButton,
+    pin: gio::SimpleAction,
     scope: Rc<crate::session_scope_ui::Scope>,
     session_headers: gtk::SignalListItemFactory,
     window: adw::ApplicationWindow,
     split: adw::OverlaySplitView,
-    title: adw::WindowTitle,
+    title: gtk::Label,
+    subtitle: gtk::Label,
     status: gtk::Label,
     toast: adw::ToastOverlay,
-    backend: gtk::DropDown,
+    title_badge: gtk::Label,
     sessions: crate::session_store::Store,
     selection: gtk::SingleSelection,
     search: gtk::SearchEntry,
@@ -388,10 +481,13 @@ struct Ui {
     transcript: gio::ListStore,
     transcript_scroll: gtk::ScrolledWindow,
     transcript_view: gtk::ListView,
-    transcript_navigation: Rc<crate::list_navigation::Navigation>,
+    transcript_navigation:
+        Rc<crate::list_navigation::Navigation<crate::chat_visibility::ReadingPoint>>,
     turn_navigation: Rc<crate::turn_navigation_ui::Panel>,
     history_pages: Rc<crate::conversation_pages_ui::Pager>,
     composer: gtk::TextView,
+    composer_placeholder: gtk::Label,
+    composer_shortcuts: gtk::Label,
     send: gtk::Button,
     stop: gtk::Button,
     model: gtk::DropDown,
@@ -407,14 +503,16 @@ struct Ui {
     epub: Rc<crate::epub_ui::Epub>,
     browser: Rc<crate::browser_ui::Browser>,
     workspace: gtk::Paned,
+    divider: Cell<crate::workspace_navigation::Divider>,
+    layout_queued: Cell<bool>,
     conversation: adw::ToolbarView,
     tools: gtk::Stack,
     tool_navigation: RefCell<crate::workspace_navigation::Navigation>,
-    terminal: Rc<crate::terminal::Terminal>,
+    session_workspaces: RefCell<session_workspace::Memory>,
+    terminal: Rc<crate::terminal::Terminals>,
     files: Rc<crate::workspace_ui::Files>,
     source: Rc<crate::workspace_ui::Source>,
     git: Rc<crate::git_ui::Git>,
-    compare: Rc<crate::compare_ui::Compare>,
     state: RefCell<State>,
 }
 
@@ -427,14 +525,12 @@ fn activate_from_desktop_request(app: &adw::Application) {
 }
 
 pub fn run() -> glib::ExitCode {
-    let runtime = Rc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .max_blocking_threads(2)
-            .enable_all()
-            .build()
-            .expect("native asynchronous runtime"),
-    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+        .expect("native asynchronous runtime");
     let id = if cfg!(debug_assertions) && std::env::var_os("STUDIO_GNOME_SMOKE_DIR").is_some() {
         let private = std::env::var_os("STUDIO_GNOME_SMOKE_DIR")
             .map(std::path::PathBuf::from)
@@ -485,14 +581,20 @@ pub fn run() -> glib::ExitCode {
         }
     });
     app.add_action(&action);
-    let runtime_for_app = runtime.clone();
+    let runtime_for_app = runtime.handle().clone();
+    let shutdowns = Rc::new(RefCell::new(Vec::new()));
+    let on_activate = shutdowns.clone();
+    // A file launch has its own workspace focus destination.
+    let opening_file = Rc::new(Cell::new(false));
+    let file_activation = opening_file.clone();
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
             window.present();
             return;
         }
-        let (sender, documents, events, session_rows_sender, launch_control, turn_rows) =
+        let (sender, documents, events, session_rows_sender, launch_control, turn_rows, shutdown) =
             protocol::start(&runtime_for_app);
+        on_activate.borrow_mut().push(shutdown);
         let ui = build(
             app,
             sender,
@@ -523,8 +625,8 @@ pub fn run() -> glib::ExitCode {
                 return glib::ControlFlow::Break;
             };
             ui.router_tick();
-            ui.streaming_tick();
-            if ui.state.borrow().render_dirty || ui.history_pages.needs_render() {
+            let defer_raw = ui.streaming_tick();
+            if (!defer_raw && ui.state.borrow().render_dirty) || ui.history_pages.needs_render() {
                 #[cfg(debug_assertions)]
                 let started = std::time::Instant::now();
                 ui.render_items();
@@ -543,13 +645,20 @@ pub fn run() -> glib::ExitCode {
         ui.window.connect_destroy(move |_| {
             owner_close.borrow_mut().take();
         });
+        // Set the initial focus before GTK picks a sidebar scroller. Never
+        // reclaim it on catalog updates, history replies or repeat activation.
+        if !file_activation.get() {
+            gtk::prelude::GtkWindowExt::set_focus(&ui.window, Some(&ui.composer));
+        }
         ui.window.present();
         #[cfg(debug_assertions)]
         smoke::start(&ui);
     });
     app.connect_open(move |app, files, _| {
         if controller.borrow().upgrade().is_none() {
+            opening_file.set(true);
             activate_from_desktop_request(app);
+            opening_file.set(false);
         }
         if let Some(ui) = controller.borrow().upgrade() {
             ui.window.present();
@@ -564,10 +673,20 @@ pub fn run() -> glib::ExitCode {
     });
     let code = app.run();
     drop(app);
-    // Give the actor time to close the parent pipe and reap the owned gateway.
-    if let Ok(runtime) = Rc::try_unwrap(runtime) {
-        runtime.shutdown_timeout(Duration::from_secs(6));
-    }
+    // Wait only after GTK exits, never on a live window's event loop. A
+    // secondary D-Bus activation owns no gateway and returns immediately.
+    let pending = shutdowns.take();
+    runtime.block_on(async move {
+        let close =
+            futures_util::future::join_all(pending.into_iter().map(protocol::Shutdown::finish));
+        if tokio::time::timeout(Duration::from_secs(10), close)
+            .await
+            .is_err()
+        {
+            eprintln!("Studio gateway cleanup exceeded the shutdown deadline");
+        }
+    });
+    runtime.shutdown_timeout(Duration::from_secs(2));
     code
 }
 
@@ -599,7 +718,7 @@ fn build(
     let epub = crate::epub_ui::Epub::new(&window, sender.clone());
     let browser = crate::browser_ui::Browser::new(&window, sender.clone());
     reader.image_renderer.replace(Some(images.clone()));
-    let terminal = crate::terminal::Terminal::new(sender.clone(), &toast);
+    let terminal = crate::terminal::Terminals::new(&window, sender.clone(), &toast);
     let files = crate::workspace_ui::Files::new(&window, sender.clone(), &toast);
     let source = crate::workspace_ui::Source::new(sender.clone(), &toast);
     source.enable_queries(&window, documents.clone());
@@ -609,106 +728,50 @@ fn build(
     let selection = gtk::SingleSelection::new(Some(sessions.clone()));
     selection.set_autoselect(false);
     selection.set_can_unselect(true);
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, object| {
-        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        row.add_css_class("studio-session-row");
-        row.set_margin_top(8);
-        row.set_margin_bottom(8);
-        row.set_margin_start(12);
-        row.set_margin_end(12);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let activity = gtk::Image::new();
-        activity.set_pixel_size(12);
-        let title = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        title.add_css_class("heading");
-        let pin = gtk::Image::from_icon_name("view-pin-symbolic");
-        pin.set_pixel_size(12);
-        pin.add_css_class("dim-label");
-        crate::i18n_ui::bind(&pin, "tooltip-text", "Pinned");
-        heading.append(&activity);
-        heading.append(&title);
-        heading.append(&pin);
-        let cwd = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .build();
-        cwd.add_css_class("caption");
-        cwd.add_css_class("dim-label");
-        row.append(&heading);
-        row.append(&cwd);
-        item.set_child(Some(&row));
-    });
-    factory.connect_bind(|_, object| {
-        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-        let data = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
-        let thread = data.borrow::<Thread>();
-        let row = item.child().unwrap();
-        let heading = row.first_child().unwrap();
-        let activity = heading.first_child().and_downcast::<gtk::Image>().unwrap();
-        let title = activity
-            .next_sibling()
-            .and_downcast::<gtk::Label>()
-            .unwrap();
-        let pin = title.next_sibling().unwrap();
-        // Session names stay literal. Status and pinning must not displace the
-        // identifying part of long names or be confused with the Attention scope.
-        crate::i18n_ui::literal(&title, "label", &thread.title);
-        pin.set_visible(thread.pinned);
-        let (icon, label, class) = match thread.activity.as_str() {
-            "attention" => ("mail-unread-symbolic", "Unread activity", "accent"),
-            "active" => ("media-playback-start-symbolic", "Working", "success"),
-            "unknown" => ("dialog-question-symbolic", "Unknown", "dim-label"),
-            _ => ("", "", ""),
-        };
-        for name in ["accent", "success", "dim-label"] {
-            activity.remove_css_class(name);
-        }
-        activity.set_visible(!icon.is_empty());
-        if !icon.is_empty() {
-            activity.set_icon_name(Some(icon));
-            activity.add_css_class(class);
-            crate::i18n_ui::bind(&activity, "tooltip-text", label);
-            crate::i18n_ui::accessible_label(&activity, label);
-        }
-        heading
-            .next_sibling()
-            .and_downcast::<gtk::Label>()
-            .unwrap()
-            .set_text(&thread.cwd);
-    });
+    let factory = mixed_catalog::factory();
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     let session_headers = sessions.header_factory();
     list.set_header_factory(Some(&session_headers));
     list.add_css_class("navigation-sidebar");
-    list.set_single_click_activate(true);
+    list.add_css_class("studio-sessions");
+    // Selection already opens the session on click, arrows and AT-SPI.
+    // GTK single-click activation also selects on hover, which can open
+    // a row underneath a disappearing Retry button without a user click.
+    list.set_single_click_activate(false);
+    // Share the actual measured title and path heights across both headers.
+    // The empty lower cells keep controls on the title line at every font size.
+    let title_line = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+    let path_line = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+    let header_cell = |widget: &gtk::Widget| {
+        let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        cell.set_valign(gtk::Align::Center);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        title_line.add_widget(widget);
+        path_line.add_widget(&spacer);
+        cell.append(widget);
+        cell.append(&spacer);
+        cell
+    };
     let sidebar_header = adw::HeaderBar::new();
     sidebar_header.add_css_class("studio-header");
     let new = gtk::Button::builder()
         .action_name("win.new-session")
         .build();
-    new.add_css_class("suggested-action");
-    let new_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    new_content.append(&gtk::Image::from_icon_name("list-add-symbolic"));
-    let new_label = gtk::Label::new(None).ui_text("label", "New session");
-    new_content.append(&new_label);
+    let new_content = adw::ButtonContent::builder()
+        .icon_name("list-add-symbolic")
+        .build()
+        .ui_text("label", "New session");
     new.set_child(Some(&new_content));
     crate::i18n_ui::accessible_label(&new, "New session");
-    sidebar_header.set_title_widget(Some(&new));
-    sidebar_header.pack_end(&icon_button(
-        "view-refresh-symbolic",
-        "Refresh sessions",
-        "win.refresh",
-    ));
-    let backend = gtk::DropDown::from_strings(&["Starting gateway…"]);
-    crate::adaptive::string_selector(&backend, 14);
-    backend.add_css_class("flat");
-    backend.set_sensitive(false);
+    sidebar_header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+    new.add_css_class("flat");
+    sidebar_header.pack_start(&header_cell(new.upcast_ref()));
+    let hide = icon_button(
+        "sidebar-show-symbolic",
+        "Toggle session sidebar",
+        "win.sidebar",
+    );
+    sidebar_header.pack_end(&header_cell(hide.upcast_ref()));
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search sessions or paths")
         .build();
@@ -719,19 +782,24 @@ fn build(
     controls.set_margin_start(12);
     controls.set_margin_end(12);
     controls.set_margin_bottom(12);
-    controls.append(&search);
-    let filters = crate::adaptive::toolbar(4);
-    filters.add_css_class("studio-sidebar-filters");
-    filters.set_align(0.0);
-    filters.append(&backend);
     let scope = crate::session_scope_ui::Scope::new();
-    filters.append(&scope.menu);
-    controls.append(&filters);
+    let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    search.set_hexpand(true);
+    search.set_width_chars(4);
+    search_row.append(&search);
+    search_row.append(&scope.menu);
+    controls.append(&scope.archive_header);
+    controls.append(&search_row);
     controls.append(&scope.widget);
     let more = gtk::Button::with_label("Load more sessions");
     crate::i18n_ui::bind(&more, "label", "Load more sessions");
     more.set_visible(false);
+    more.set_margin_start(12);
+    more.set_margin_end(12);
+    more.set_margin_bottom(6);
     let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    controls.append(&scope.archive_status);
+    controls.append(&scope.retry);
     sidebar_box.append(&controls);
     sidebar_box.append(
         &gtk::ScrolledWindow::builder()
@@ -745,6 +813,8 @@ fn build(
     sidebar.add_css_class("studio-sidebar");
     sidebar.add_top_bar(&sidebar_header);
     sidebar.set_content(Some(&sidebar_box));
+    let local_menu = workspace_menu::Menu::new();
+    sidebar.add_bottom_bar(&local_menu.footer);
 
     let header = adw::HeaderBar::new();
     header.add_css_class("studio-header");
@@ -754,42 +824,94 @@ fn build(
         .visible(false)
         .build();
     crate::i18n_ui::bind(&router_back, "tooltip-text", "Return to Router");
-    header.pack_start(&router_back);
-    let title = adw::WindowTitle::new("Codex Thread Studio", "Choose a session or open a document");
-    crate::i18n_ui::bind(&title, "subtitle", "Choose a session or open a document");
-    header.set_title_widget(Some(&title));
-    let pin = gtk::ToggleButton::builder()
-        .sensitive(false)
-        .build()
-        .ui_text("tooltip-text", "Pin selected session");
-    pin.set_child(Some(&gtk::Image::from_gicon(&gio::ThemedIcon::from_names(
-        &["view-pin-symbolic", "starred-symbolic"],
-    ))));
-    header.pack_end(&pin);
-    header.pack_end(&icon_button(
-        "system-search-symbolic",
-        "Find in conversation (Ctrl+Shift+F)",
-        "win.find-conversation",
-    ));
-    header.pack_start(&icon_button(
+    let back_cell = header_cell(router_back.upcast_ref());
+    router_back
+        .bind_property("visible", &back_cell, "visible")
+        .sync_create()
+        .build();
+    header.pack_start(&back_cell);
+    // Left-align the heading independently of the window decoration widths.
+    let title = gtk::Label::builder()
+        .label("Codex Thread Studio")
+        .xalign(0.)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    let subtitle = gtk::Label::builder()
+        .xalign(0.)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    crate::i18n_ui::bind(&subtitle, "label", "Choose a session or open a document");
+    let title_badge = mixed_catalog::badge();
+    title_badge.set_visible(false);
+    title_line.add_widget(&title);
+    path_line.add_widget(&subtitle);
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    labels.set_hexpand(true);
+    labels.append(&title);
+    labels.append(&subtitle);
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    heading.set_valign(gtk::Align::Center);
+    heading.set_hexpand(true);
+    let badge_row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    title_badge.set_valign(gtk::Align::Center);
+    title_badge.set_vexpand(true);
+    badge_row.append(&title_badge);
+    let badge_cell = header_cell(badge_row.upcast_ref());
+    title_badge
+        .bind_property("visible", &badge_cell, "visible")
+        .sync_create()
+        .build();
+    heading.append(&badge_cell);
+    heading.append(&labels);
+    let restore = icon_button(
         "sidebar-show-symbolic",
         "Toggle session sidebar",
         "win.sidebar",
-    ));
-    header.pack_end(&icon_button(
-        "document-open-symbolic",
-        "Open document",
-        "win.open-document",
-    ));
-    header.pack_end(&icon_button(
-        "utilities-terminal-symbolic",
-        "Terminal",
-        "win.terminal",
-    ));
-    header.pack_end(&icon_button("folder-symbolic", "Files", "win.files"));
+    );
+    let restore_cell = header_cell(restore.upcast_ref());
+    restore
+        .bind_property("visible", &restore_cell, "visible")
+        .sync_create()
+        .build();
+    header.pack_start(&restore_cell);
+    // A centered title widget reserves a matching empty slot for the
+    // window controls on the left. Fill a single start group instead.
+    header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+    header.pack_start(&heading);
     let menu = gio::Menu::new();
     update_menu(&menu);
-    header.pack_end(&crate::action_menu::button(&menu).ui_text("tooltip-text", "Main menu"));
+    let tools_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    for (icon, label, action) in [
+        (
+            "session-search",
+            "Find in conversation (Ctrl+Shift+F)",
+            "win.find-conversation",
+        ),
+        ("session-comments", "Comments…", "win.annotations"),
+        (
+            "session-favorites",
+            "View session favorites",
+            "win.session-favorites",
+        ),
+        ("session-resources", "Resources", "win.resources"),
+        ("session-files", "Files", "win.files"),
+        ("session-terminal", "Terminal", "win.terminal"),
+        ("session-git-review", "Git Review", "win.git"),
+    ] {
+        let tool = crate::studio_icons::button(icon, label, action);
+        if icon == "session-favorites" {
+            local_menu.attach_session_count(&tool);
+        }
+        tools_row.append(&tool);
+    }
+    let more_actions = crate::action_menu::button(&menu).ui_text("tooltip-text", "Main menu");
+    more_actions.set_child(Some(&crate::studio_icons::glyph("session-more")));
+    more_actions.add_css_class("flat");
+    crate::i18n_ui::accessible_label(&more_actions, "Main menu");
+    tools_row.append(&more_actions);
+    header.pack_end(&header_cell(tools_row.upcast_ref()));
 
     let transcript = gio::ListStore::new::<glib::BoxedAnyObject>();
     let link_owner: Rc<RefCell<std::rc::Weak<Ui>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
@@ -859,6 +981,50 @@ fn build(
             }
         }
     });
+    let fork_owner = link_owner.clone();
+    let fork_enabled = gio::SimpleAction::new("fork-availability", None);
+    fork_enabled.set_enabled(false);
+    window.add_action(&fork_enabled);
+    let fork: crate::chat_ui::SourceAction = Rc::new(move |message| {
+        let Some(ui) = fork_owner.borrow().upgrade() else {
+            return;
+        };
+        let Some((thread, backend, generation)) = ui.session_target() else {
+            return;
+        };
+        // A stale widget must never fork the newly selected session, even if
+        // two providers happened to allocate the same item/turn identifier.
+        let current = ui
+            .history_pages
+            .items()
+            .unwrap_or_else(|| ui.state.borrow().items.clone());
+        if message.origin.is_none()
+            && !message.turn_id.is_empty()
+            && !ui.state.borrow().archived
+            && current
+                .iter()
+                .any(|item| std::sync::Arc::ptr_eq(item, &message))
+        {
+            ui.change_session(
+                &thread,
+                &backend,
+                generation,
+                "fork",
+                message.turn_id.clone(),
+            );
+        }
+    });
+    let activity_owner = link_owner.clone();
+    let activity_anchor: crate::chat_ui::ActivityAnchor = Rc::new(move |position, anchor| {
+        if let Some(ui) = activity_owner.borrow().upgrade() {
+            ui.transcript_navigation.jump_start(
+                &ui.transcript_view,
+                &ui.transcript_scroll,
+                position,
+                anchor,
+            );
+        }
+    });
     let items_factory = crate::chat_ui::factory_observed(
         open,
         crate::content_widgets::Styles::new(),
@@ -869,6 +1035,8 @@ fn build(
         Some(chat_visibility.clone()),
         Some(open_target),
         Some(image_content),
+        Some((fork, fork_enabled)),
+        Some(activity_anchor),
     );
     let transcript_view = gtk::ListView::new(
         Some(gtk::NoSelection::new(Some(transcript.clone()))),
@@ -896,15 +1064,9 @@ fn build(
         .right_margin(12)
         .build();
     composer.set_accepts_tab(false);
-    crate::i18n_ui::bind(
-        &composer,
-        "tooltip-text",
-        "Write a message. Ctrl+Enter sends; Enter starts a new line.",
-    );
-    crate::i18n_ui::accessible_label(
-        &composer,
-        "Write a message. Ctrl+Enter sends; Enter starts a new line.",
-    );
+    let instructions = "Write a message. Enter sends; Shift+Enter starts a new line.";
+    crate::i18n_ui::bind(&composer, "tooltip-text", instructions);
+    crate::i18n_ui::accessible_label(&composer, instructions);
     let composer_scroll = gtk::ScrolledWindow::builder()
         .child(&composer)
         .min_content_height(75)
@@ -927,11 +1089,10 @@ fn build(
         .can_target(false)
         .focusable(false)
         .accessible_role(gtk::AccessibleRole::Presentation)
-        .build()
-        .ui_text(
-            "label",
-            "Write a message. Ctrl+Enter sends; Enter starts a new line.",
-        );
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .lines(2)
+        .build();
     placeholder.add_css_class("dim-label");
     placeholder.add_css_class("studio-composer-placeholder");
     composer_input.add_overlay(&placeholder);
@@ -951,11 +1112,11 @@ fn build(
         }
     });
     let model = gtk::DropDown::from_strings(&["Default model"]);
-    crate::adaptive::string_selector(&model, 18);
+    crate::adaptive::provider_selector(&model, 18);
     model.set_hexpand(false);
     model.add_css_class("flat");
     let effort = gtk::DropDown::from_strings(&["Default effort", "low", "medium", "high", "xhigh"]);
-    crate::adaptive::string_selector(&effort, 16);
+    crate::adaptive::provider_selector(&effort, 16);
     effort.set_hexpand(false);
     effort.add_css_class("flat");
     let fast = gtk::ToggleButton::builder()
@@ -1070,6 +1231,9 @@ fn build(
     actions.add_css_class("studio-composer-actions");
     actions.append(&stop);
     actions.append(&queue_button);
+    let submit_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+    submit_width.add_widget(&continue_button);
+    submit_width.add_widget(&send);
     actions.append(&continue_button);
     actions.append(&send);
     let footer = crate::adaptive::toolbar(8);
@@ -1113,7 +1277,7 @@ fn build(
     let composer_clamp = crate::appearance_ui::reading_clamp(&composer_box);
     composer_clamp.set_margin_top(12);
     composer.add_css_class("studio-content");
-    composer_clamp.set_margin_bottom(16);
+    composer_clamp.set_margin_bottom(6);
     let status = gtk::Label::builder()
         .label("Starting Studio…")
         .xalign(0.0)
@@ -1121,8 +1285,6 @@ fn build(
         .build();
     status.add_css_class("caption");
     status.add_css_class("dim-label");
-    status.set_margin_start(24);
-    status.set_margin_end(24);
     status.set_hexpand(true);
     let supervision_status = gtk::Label::builder()
         .xalign(1.0)
@@ -1136,22 +1298,51 @@ fn build(
     status_line.append(&status);
     status_line.append(&turn_navigation.widget);
     status_line.append(&supervision_status);
+    let composer_shortcuts = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .visible(false)
+        .build()
+        .ui_text("label", "Enter to send · Shift+Enter for a new line");
+    status_line.append(&composer_shortcuts);
     let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let router_bar = crate::router_ui::Bar::new();
     let history_pages = crate::conversation_pages_ui::Pager::new(sender.clone());
     content_box.append(&router_bar.widget);
     content_box.append(&history_pages.widget);
-    content_box.append(&transcript_scroll);
-    content_box.append(&status_line);
+    // Keep feedback in the conversation. A window-wide overlay can intercept
+    // Send, queue controls and drag targets when the right workspace opens.
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    history.append(&scope.archive_empty);
+    history.append(&transcript_scroll);
+    toast.set_child(Some(&history));
+    toast.set_vexpand(true);
+    content_box.append(&toast);
+    scope
+        .archive_empty
+        .bind_property("visible", &transcript_scroll, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    content_box.append(&router_bar.notice.widget);
     content_box.append(&queue.widget);
     content_box.append(&composer_clamp);
+    content_box.append(&scope.archive_footer);
+    scope
+        .archive_header
+        .bind_property("visible", &composer_clamp, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    let status_clamp = crate::appearance_ui::reading_clamp(&status_line);
+    status_clamp.set_margin_bottom(6);
+    content_box.append(&status_clamp);
     let conversation = adw::ToolbarView::new();
     let finder = crate::session_search_ui::Search::new();
+    conversation.add_top_bar(&header);
     conversation.add_top_bar(&finder.widget);
     conversation.set_content(Some(&content_box));
     let workspace = gtk::Paned::new(gtk::Orientation::Horizontal);
-    let compare =
-        crate::compare_ui::Compare::new(&window, documents.clone(), sender.clone(), &toast);
     workspace.set_start_child(Some(&conversation));
     let tools = gtk::Stack::new();
     tools.set_hhomogeneous(false);
@@ -1162,13 +1353,10 @@ fn build(
     tools.add_named(&pdf.widget, Some("pdf"));
     tools.add_named(&epub.widget, Some("epub"));
     tools.add_named(&browser.widget, Some("browser"));
-    compare.left.image_renderer.replace(Some(images.clone()));
-    compare.right.image_renderer.replace(Some(images.clone()));
     tools.add_named(&terminal.widget, Some("terminal"));
     tools.add_named(&files.widget, Some("files"));
     tools.add_named(&source.widget, Some("source"));
     tools.add_named(&git.widget, Some("git"));
-    tools.add_named(&compare.widget, Some("compare"));
     let session_map = crate::session_map_ui::Panel::new(&window, sender.clone());
     tools.add_named(&session_map.widget, Some("map"));
     let resources = crate::session_resources_ui::Panel::new(sender.clone());
@@ -1181,13 +1369,33 @@ fn build(
     // smaller allocations clips controls when typography or queued rows grow.
     workspace.set_shrink_start_child(false);
     workspace.set_shrink_end_child(false);
-    workspace.set_position(600);
-    // Keep the conversation/workspace titlebar alongside the sidebar titlebar.
-    // It spans the optional document pane too, so native window controls remain
-    // at the window edge and the app menu survives document-only layouts.
-    let content = adw::ToolbarView::new();
-    content.add_top_bar(&header);
-    content.set_content(Some(&workspace));
+    tools
+        .bind_property("visible", &header, "show-end-title-buttons")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    let heights = terminal.headers.clone();
+    heights.add_widget(&sidebar_header);
+    heights.add_widget(&header);
+    for panel in [
+        reader.widget.upcast_ref::<gtk::Widget>(),
+        files.widget.upcast_ref(),
+        source.widget.upcast_ref(),
+        git.widget.upcast_ref(),
+        session_map.widget.upcast_ref(),
+        resources.widget.upcast_ref(),
+    ] {
+        if let Some(first) = panel.first_child() {
+            heights.add_widget(&first);
+        }
+    }
+    let content = gtk::Overlay::new();
+    content.set_child(Some(&workspace));
+    let allocation = gtk::DrawingArea::builder()
+        .can_target(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    content.add_overlay(&allocation);
     let split = adw::OverlaySplitView::builder()
         .sidebar(&sidebar)
         .content(&content)
@@ -1195,14 +1403,18 @@ fn build(
         .max_sidebar_width(300.0)
         .sidebar_width_fraction(0.175)
         .build();
-    let breakpoint =
-        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 800sp").unwrap());
-    breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
-    window.add_breakpoint(breakpoint);
-    toast.set_child(Some(&split));
-    window.set_content(Some(&toast));
+    split
+        .bind_property("show-sidebar", &restore, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+
+    window.set_content(Some(&split));
     let translation = crate::translation_ui::Runtime::new(&window, sender.clone());
+    let pin = gio::SimpleAction::new_stateful("pin-session", None, &false.to_variant());
+    window.add_action(&pin);
     let ui = Rc::new(Ui {
+        local_menu,
         launch_control,
         recovery: RefCell::new(Default::default()),
         gateway_stopped: Cell::new(false),
@@ -1251,9 +1463,10 @@ fn build(
         window,
         split,
         title,
+        subtitle,
         status,
         toast,
-        backend,
+        title_badge,
         sessions,
         selection,
         search,
@@ -1265,12 +1478,15 @@ fn build(
         turn_navigation,
         history_pages,
         composer,
+        composer_placeholder: placeholder,
+        composer_shortcuts,
         composer_tools,
         shell_hint,
         palette: RefCell::new(None),
         interactions: RefCell::new(Default::default()),
         approvals: RefCell::new(Default::default()),
         permission_dialog: RefCell::new(None),
+        delete_lookup: Default::default(),
         status_dialog: RefCell::new(None),
         mcp: RefCell::new(None),
         agents: RefCell::new(None),
@@ -1305,14 +1521,16 @@ fn build(
         epub,
         browser,
         workspace,
+        divider: Cell::default(),
+        layout_queued: Cell::new(false),
         conversation,
         tools,
         tool_navigation: RefCell::default(),
+        session_workspaces: RefCell::default(),
         terminal,
         files,
         source,
         git,
-        compare,
         state: RefCell::new(State::default()),
     });
     let weak = Rc::downgrade(&ui);
@@ -1347,6 +1565,12 @@ fn build(
             ui.error(error);
         }
     }));
+    let weak = Rc::downgrade(&ui);
+    allocation.connect_resize(move |_, _, _| {
+        if let Some(ui) = weak.upgrade() {
+            ui.queue_workspace_layout();
+        }
+    });
     *link_owner.borrow_mut() = Rc::downgrade(&ui);
     ui.connect_session_map();
     ui.connect_resources();
@@ -1371,7 +1595,6 @@ fn update_menu(menu: &gio::Menu) {
         ("Files", "files"),
         ("Terminal", "terminal"),
         ("Git Review", "git"),
-        ("Compare Markdown files", "compare"),
     ] {
         workspace_menu.append(
             Some(&crate::language::tr(label)),
@@ -1390,6 +1613,10 @@ fn update_menu(menu: &gio::Menu) {
     menu.append(
         Some(&crate::language::tr("Resources")),
         Some("win.resources"),
+    );
+    menu.append(
+        Some(&crate::language::tr("Project environment")),
+        Some("win.project-environment"),
     );
     menu.append(
         Some(&crate::language::tr("Open file…")),
@@ -1421,8 +1648,8 @@ fn update_menu(menu: &gio::Menu) {
         Some("win.router-mark-visible-read"),
     );
     menu.append(
-        Some(&crate::language::tr("Favorites…")),
-        Some("win.favorites"),
+        Some(&crate::language::tr("Session favorites")),
+        Some("win.session-favorites"),
     );
     menu.append(
         Some(&crate::language::tr("Comments…")),
@@ -1452,8 +1679,9 @@ fn update_menu(menu: &gio::Menu) {
     let session_menu = gio::Menu::new();
     for (label, action) in [
         ("Rename session…", "rename-session"),
+        ("Pin selected session", "pin-session"),
+        ("Refresh sessions", "refresh"),
         ("Fork session", "fork-session"),
-        ("Release session to CLI", "release-session"),
         ("Archive session", "archive-session"),
         ("Restore archived session", "restore-session"),
         ("Delete session…", "delete-session"),
@@ -1486,6 +1714,8 @@ fn icon_button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
 }
 
 fn connect(ui: &Rc<Ui>) {
+    ui.connect_workspace_menu();
+    crate::text_links::connect_feedback(&ui.window, &ui.toast);
     crate::translation_ui::bind(&ui.composer);
     let action = gio::SimpleAction::new("translate-selection", None);
     let weak = Rc::downgrade(ui);
@@ -1503,6 +1733,7 @@ fn connect(ui: &Rc<Ui>) {
     *ui.language.on_changed.borrow_mut() = Some(Box::new(move || {
         if let Some(ui) = weak.upgrade() {
             update_menu(&ui.menu);
+            ui.workspace_browser_status();
             ui.message_flow.refresh_language();
         }
     }));
@@ -1654,28 +1885,39 @@ fn connect(ui: &Rc<Ui>) {
                 return;
             }
             let archived = scope.selected() == 2;
-            let open_code = {
-                let state = ui.state.borrow();
-                state
-                    .backends
-                    .iter()
-                    .any(|backend| backend.id == state.backend && backend.kind == "opencode")
-            };
-            if archived && open_code {
-                scope.set_selected(0);
-                ui.error("OpenCode does not provide archived sessions");
-                return;
-            }
             let changed = ui.state.borrow().archived != archived;
+            if changed {
+                if !ui.can_leave_workspace() {
+                    scope.cancel_archive_switch();
+                    return;
+                }
+                ui.leave_workspace();
+                ui.stash_current();
+            }
             {
                 let mut state = ui.state.borrow_mut();
+                if changed {
+                    if archived {
+                        ui.local_menu.archive_count(None);
+                        state.before_archives = state
+                            .selected
+                            .as_ref()
+                            .map(|thread| (state.backend.clone(), thread.id.clone()));
+                    }
+                    state.session_rows_serial += 1;
+                    state.threads.clear();
+                    state.archive_errors.clear();
+                    state.pages = Default::default();
+                    state.other_catalogs.clear();
+                    state.catalog_generation += 1;
+                    state.catalog_loading = false;
+                    state.restore_selection = None;
+                }
                 state.archived = archived;
                 state.reference_selection = None;
                 state.pinned_only = scope.selected() == 1;
             }
             if changed {
-                ui.stash_current();
-                ui.remember_draft();
                 {
                     let mut state = ui.state.borrow_mut();
                     state.reconnecting = None;
@@ -1684,8 +1926,24 @@ fn connect(ui: &Rc<Ui>) {
                     state.active_turn = None;
                     state.render_dirty = true;
                 }
+                crate::i18n_ui::bind(
+                    &ui.title,
+                    "label",
+                    if archived {
+                        "Archived sessions"
+                    } else {
+                        "Codex Thread Studio"
+                    },
+                );
+                crate::i18n_ui::literal(&ui.subtitle, "label", "");
                 ui.composer.buffer().set_text("");
+                ui.sessions.remove_all();
+                ui.reset_search_context();
+                ui.scope.switch_search(&ui.search);
+                ui.search.grab_focus();
+                ui.more.set_visible(false);
                 ui.catalog(false);
+                ui.render_sessions();
             } else {
                 ui.render_sessions();
             }
@@ -1693,51 +1951,39 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     let weak = Rc::downgrade(ui);
-    ui.pin.connect_clicked(move |_| {
+    ui.pin.connect_activate(move |_, _| {
         if let Some(ui) = weak.upgrade() {
             ui.toggle_pin();
         }
     });
     let weak = Rc::downgrade(ui);
-    *ui.compare.on_reader.borrow_mut() = Some(Box::new(move || {
-        if let Some(ui) = weak.upgrade() {
-            if let Some((root, path)) = ui.compare.left.location() {
-                if ui.reader.location().as_ref() != Some(&(root.clone(), path.clone())) {
-                    ui.reader.open_project_path(&root, &path, None, None);
-                    if ui.reader.location().as_ref() != Some(&(root, path)) {
-                        return;
-                    }
-                }
-            }
-            ui.show_tool("document");
-        }
-    }));
-    let weak = Rc::downgrade(ui);
     let open_workspace = Rc::new(move |root: &str, path: &str| {
         if let Some(ui) = weak.upgrade() {
-            let extension = std::path::Path::new(path)
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(extension.as_str(), "md" | "markdown" | "mdown") {
-                ui.reader.open_project_path(
-                    std::path::Path::new(root),
-                    &std::path::Path::new(root).join(path),
-                    None,
-                    None,
-                );
-            } else if crate::epub::supports(std::path::Path::new(path)) {
-                ui.epub.open(root, path);
-            } else if crate::pdf::supports(std::path::Path::new(path)) {
-                ui.pdf.open(root, path, 0);
-            } else if crate::images::supports(std::path::Path::new(path)) {
-                ui.image_viewer.open(root, path);
-            } else if crate::tables::supports(std::path::Path::new(path)) {
-                ui.tables.open(root, path);
-            } else {
-                ui.source.open(root, path);
-                ui.show_tool("source");
+            use crate::workspace_navigation::FileView;
+            match FileView::for_path(std::path::Path::new(path)) {
+                FileView::Markdown => {
+                    ui.reader.open_project_path(
+                        std::path::Path::new(root),
+                        &std::path::Path::new(root).join(path),
+                        None,
+                        None,
+                    );
+                }
+                FileView::Epub => {
+                    ui.epub.open(root, path);
+                }
+                FileView::Pdf => {
+                    ui.pdf.open(root, path, 0);
+                }
+                FileView::Image => {
+                    ui.image_viewer.open(root, path);
+                }
+                FileView::Table => {
+                    ui.tables.open(root, path);
+                }
+                FileView::Source => {
+                    ui.source.open(root, path);
+                }
             }
         }
     });
@@ -1750,7 +1996,8 @@ fn connect(ui: &Rc<Ui>) {
             ui.comment_panel(Some(capture));
         }
     }));
-    for reader in [&ui.reader, &ui.compare.left, &ui.compare.right] {
+    {
+        let reader = &ui.reader;
         let weak = Rc::downgrade(ui);
         *reader.on_comment.borrow_mut() = Some(Box::new(move |capture| {
             if let Some(ui) = weak.upgrade() {
@@ -1800,9 +2047,24 @@ fn connect(ui: &Rc<Ui>) {
             Ok(())
         }),
     });
-    for reader in [&ui.reader, &ui.compare.left, &ui.compare.right] {
-        reader.comments.replace(Some(comments.clone()));
-    }
+    ui.reader.comments.replace(Some(comments.clone()));
+    let weak = Rc::downgrade(ui);
+    ui.reader.bind_marks(
+        ui.sender.clone(),
+        Box::new(move |owner, mark| {
+            let Some(ui) = weak
+                .upgrade()
+                .filter(|ui| ui.composer_key().as_deref() == Some(owner))
+            else {
+                return;
+            };
+            ui.open_annotations();
+            let panel = ui.annotations.borrow().clone();
+            if let Some(panel) = panel.filter(|panel| panel.key == owner) {
+                panel.edit_saved(mark);
+            }
+        }),
+    );
     ui.browser.comments.replace(Some(comments.clone()));
     ui.epub.comments.replace(Some(comments.clone()));
     ui.pdf.comments.replace(Some(comments.clone()));
@@ -1850,16 +2112,32 @@ fn connect(ui: &Rc<Ui>) {
         }
     });
     let weak = Rc::downgrade(ui);
-    let previous_width = std::cell::Cell::new(0);
-    ui.workspace.add_tick_callback(move |_, _| {
-        let Some(ui) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let width = ui.toast.width();
-        if width != previous_width.replace(width) {
-            ui.update_workspace();
+    ui.workspace.connect_position_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.queue_workspace_layout();
         }
-        glib::ControlFlow::Continue
+    });
+    for prop in ["min-position", "max-position"] {
+        let weak = Rc::downgrade(ui);
+        ui.workspace.connect_notify_local(Some(prop), move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.queue_workspace_layout();
+            }
+        });
+    }
+    let weak = Rc::downgrade(ui);
+    ui.tools.connect_visible_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.divider.set(ui.divider.get().invalidate());
+            ui.queue_workspace_layout();
+        }
+    });
+    let weak = Rc::downgrade(ui);
+    ui.tools.connect_visible_child_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.divider.set(ui.divider.get().invalidate());
+            ui.queue_workspace_layout();
+        }
     });
     for (name, handler) in [
         ("new-session", Ui::new_session as fn(&Rc<Ui>)),
@@ -1868,10 +2146,18 @@ fn connect(ui: &Rc<Ui>) {
         ("reconnect", Ui::reconnect),
         ("about", Ui::about),
         ("settings", Ui::open_settings),
+        ("project-environment", |ui| {
+            ui.open_settings_at(crate::settings_ui::Destination::Project)
+        }),
+        ("browser-settings", |ui| {
+            ui.open_settings_at(crate::settings_ui::Destination::Browser)
+        }),
         ("commands", Ui::open_commands),
         ("router-settings", Ui::open_router_settings),
         ("router-mark-visible-read", Ui::router_mark_visible_read),
         ("favorites", Ui::open_favorites),
+        ("session-favorites", Ui::open_session_favorites),
+        ("archived-sessions", |ui| ui.scope.set_selected(2)),
         ("annotations", Ui::open_annotations),
         ("find-conversation", Ui::find_conversation),
         ("history", Ui::open_history_pages),
@@ -1885,10 +2171,8 @@ fn connect(ui: &Rc<Ui>) {
         ("session-info", Ui::open_session_info),
         ("connections", Ui::open_connections),
         ("git", Ui::open_git),
-        ("compare", Ui::open_compare),
         ("rename-session", Ui::rename_session),
         ("fork-session", Ui::fork_session),
-        ("release-session", Ui::release_session),
         ("archive-session", Ui::archive_session),
         ("restore-session", Ui::restore_session),
         ("delete-session", Ui::delete_session),
@@ -1916,28 +2200,52 @@ fn connect(ui: &Rc<Ui>) {
         ui.window.add_action(&action);
     }
     let weak = Rc::downgrade(ui);
-    ui.backend.connect_selected_notify(move |dropdown| {
-        if let Some(ui) = weak.upgrade() {
-            let backend = ui
-                .state
-                .borrow()
-                .backends
-                .get(dropdown.selected() as usize)
-                .cloned();
-            if let Some(backend) = backend {
-                ui.switch_backend(backend);
-            }
-        }
-    });
-    let weak = Rc::downgrade(ui);
     ui.selection.connect_selected_item_notify(move |selection| {
         if let Some(ui) = weak.upgrade() {
             if let Some(item) = selection
                 .selected_item()
                 .and_downcast::<glib::BoxedAnyObject>()
             {
-                let thread = item.borrow::<Thread>().clone();
-                ui.select(thread);
+                let entry = item.borrow::<mixed_catalog::Entry>();
+                ui.choose_entry(&entry.backend, entry.thread.clone());
+            }
+        }
+    });
+    let weak = Rc::downgrade(ui);
+    // Arrows and a single click keep focus in the list for browsing.
+    // Only explicit activation (Enter or double click) resumes editing.
+    ui.session_list.connect_activate(move |list, position| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(item) = list
+            .model()
+            .and_then(|m| m.item(position))
+            .and_downcast::<glib::BoxedAnyObject>()
+        else {
+            return;
+        };
+        let entry = item.borrow::<mixed_catalog::Entry>();
+        let current = {
+            let s = ui.state.borrow();
+            !s.archived
+                && !entry.archived
+                && !s.session_mutation
+                && s.backend == entry.backend
+                && s.selected
+                    .as_ref()
+                    .is_some_and(|thread| thread.id == entry.thread.id)
+        };
+        if current && ui.selection.selected() == position && ui.composer.is_editable() {
+            ui.composer.grab_focus();
+        }
+    });
+    let weak = Rc::downgrade(ui);
+    ui.scope.retry.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            if ui.state.borrow().archived {
+                // The retry button disappears on success. Keep keyboard focus in the sidebar.
+                ui.search.grab_focus();
+                ui.catalog(false);
+                ui.render_sessions();
             }
         }
     });
@@ -1965,23 +2273,6 @@ fn connect(ui: &Rc<Ui>) {
             ui.interrupt();
         }
     });
-    let keys = gtk::EventControllerKey::new();
-    let weak = Rc::downgrade(ui);
-    keys.connect_key_pressed(move |_, key, _, modifiers| {
-        if key == gtk::gdk::Key::Return && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-        {
-            if let Some(ui) = weak.upgrade() {
-                if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-                    ui.start_continuation();
-                } else {
-                    ui.submit();
-                }
-            }
-            return glib::Propagation::Stop;
-        }
-        glib::Propagation::Proceed
-    });
-    ui.composer.add_controller(keys);
     let sender = ui.sender.clone();
     let launch_control = ui.launch_control.clone();
     let weak = Rc::downgrade(ui);
@@ -2003,14 +2294,14 @@ fn connect(ui: &Rc<Ui>) {
             let router=ui.router_settings.borrow().clone();
             if router.is_some_and(|panel|!panel.allow_window_close()){return glib::Propagation::Stop;}
             let favorites = ui.favorites.borrow().clone();
-            if let Some(favorites) = favorites.filter(|favorites| !favorites.allow_window_close()) {
-                favorites.dialog.present(Some(&ui.window));
+            if favorites.is_some_and(|favorites| !favorites.allow_window_close()) {
+                ui.display_tool("favorites");
                 ui.notice("Save or discard favorite changes before closing");
                 return glib::Propagation::Stop;
             }
             let settings = ui.settings.borrow().clone();
             if let Some(settings) = settings.filter(|settings| !settings.may_close()) {
-                settings.dialog.present(Some(&ui.window));
+                settings.active_dialog().present(Some(&ui.window));
                 ui.error("Save or discard settings changes before closing");
                 return glib::Propagation::Stop;
             }
@@ -2032,6 +2323,7 @@ fn connect(ui: &Rc<Ui>) {
             if !ui.message_flow.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.epub.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.browser.allow_window_close(){return glib::Propagation::Stop;}
+            if !ui.terminal.allow_window_close(){return glib::Propagation::Stop;}
             ui.recovery.borrow_mut().stop();
             ui.notifications.flush();
             let maximized=ui.window.is_maximized();
@@ -2057,6 +2349,7 @@ impl Ui {
     fn reset_search_context(&self) {
         self.transcript_navigation.reset();
         self.turn_navigation.reset();
+        self.router_bar.notice.clear();
         self.finder.clear();
         self.command(Command::ConversationFocus(None));
         let previous = self.history_context.borrow_mut().take();
@@ -2173,13 +2466,55 @@ impl Ui {
             self.finder.open();
         }
     }
+    fn favorite_session(&self) -> Option<crate::favorites::Session> {
+        let state = self.state.borrow();
+        Some(crate::favorites::Session {
+            backend: state.backend.clone(),
+            thread: state.selected.as_ref()?.id.clone(),
+        })
+    }
+    fn open_session_favorites(self: &Rc<Self>) {
+        let Some(session) = self.favorite_session() else {
+            return;
+        };
+        self.open_favorite_visit(crate::favorites_ui::Visit {
+            session: Some(session),
+            ..Default::default()
+        });
+    }
     fn open_favorites(self: &Rc<Self>) {
-        self.favorites_library();
+        self.open_favorite_visit(Default::default());
+    }
+    fn open_favorite_visit(self: &Rc<Self>, visit: crate::favorites_ui::Visit) {
+        if visit.session.is_some() && visit.session != self.favorite_session() {
+            return;
+        }
+        let previous = self.favorites.borrow().clone();
+        if let Some(current) = previous {
+            if !current.in_session(&visit.session) {
+                if current.busy() {
+                    self.present_viewer("favorites");
+                    self.transient_notice("Save or discard changes before switching favorites");
+                    return;
+                }
+                current.panel.force_close();
+            }
+        }
+        if visit.session.is_some() {
+            self.update_session_favorite_count(true);
+        }
+        self.library_for(visit).focus_catalog();
     }
     fn favorites_library(self: &Rc<Self>) -> Rc<crate::favorites_ui::Favorites> {
+        self.library_for(Default::default())
+    }
+    fn library_for(
+        self: &Rc<Self>,
+        visit: crate::favorites_ui::Visit,
+    ) -> Rc<crate::favorites_ui::Favorites> {
         let current = self.favorites.borrow().clone();
         if let Some(current) = current {
-            current.dialog.present(Some(&self.window));
+            self.present_viewer("favorites");
             return current;
         }
         let id = {
@@ -2198,14 +2533,14 @@ impl Ui {
                     return;
                 }
                 let root = favorites.project_path();
-                favorites.dialog.close();
+                favorites.panel.close();
                 ui.activate_reference_from(reference, &root);
             }
         });
         let favorites = crate::favorites_ui::Favorites::new(
-            &self.window,
             self.write_feedback.clone(),
             id,
+            visit,
             self.sender.clone(),
             self.document_sender.clone(),
             open,
@@ -2230,19 +2565,24 @@ impl Ui {
             }
         }));
         let weak = Rc::downgrade(self);
-        favorites.dialog.connect_closed(move |_| {
+        favorites.panel.on_close.replace(Some(Box::new(move || {
             if let Some(ui) = weak.upgrade() {
-                let current = ui
-                    .favorites
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|favorites| favorites.id == id);
-                if current {
+                let current = ui.favorites.borrow().clone();
+                if let Some(current) = current.filter(|f| f.id == id) {
+                    current.cancel_export_picker();
+                    ui.close_tool("favorites");
+                    ui.tool_navigation
+                        .borrow_mut()
+                        .forget(crate::workspace_navigation::Pane::Favorites);
+                    ui.tools.remove(&current.panel.widget);
                     ui.favorites.borrow_mut().take();
                 }
             }
-        });
+        })));
+        self.tools
+            .add_named(&favorites.panel.widget, Some("favorites"));
         self.favorites.replace(Some(favorites.clone()));
+        self.present_viewer("favorites");
         favorites
     }
     fn save_favorite(self: &Rc<Self>, item: Arc<Item>, selection: Option<String>) {
@@ -2476,13 +2816,14 @@ impl Ui {
         };
         if let Some(panel) = self.annotations.borrow().clone() {
             if panel.key != key {
+                self.present_viewer("comments");
                 self.notice("Close the current session's Comments panel first");
                 return;
             }
             if let Some(capture) = capture {
                 panel.add(capture);
             }
-            panel.dialog.present(Some(&self.window));
+            self.present_viewer("comments");
             return;
         }
         let panel = crate::annotations_ui::Panel::new(
@@ -2494,11 +2835,19 @@ impl Ui {
             capture,
         );
         let weak = Rc::downgrade(self);
-        panel.dialog.connect_closed(move |_| {
+        panel.panel.on_close.replace(Some(Box::new(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.annotations.borrow_mut().take();
+                let current = ui.annotations.borrow().clone();
+                if let Some(current) = current.filter(|p| p.id == id) {
+                    ui.close_tool("comments");
+                    ui.tool_navigation
+                        .borrow_mut()
+                        .forget(crate::workspace_navigation::Pane::Comments);
+                    ui.tools.remove(&current.panel.widget);
+                    ui.annotations.borrow_mut().take();
+                }
             }
-        });
+        })));
         let weak = Rc::downgrade(self);
         *panel.on_source.borrow_mut() = Some(Box::new(move |source, excerpt| {
             let ui = weak.upgrade().ok_or("Studio window is closed")?;
@@ -2526,6 +2875,7 @@ impl Ui {
                             std::path::Path::new(&path),
                             anchor,
                             &excerpt,
+                            Some(&source),
                         )?;
                     } else {
                         ui.source.open_comment(&root, &path, anchor, &excerpt)?;
@@ -2613,8 +2963,9 @@ impl Ui {
             }
             Ok(())
         }));
-        panel.dialog.present(Some(&self.window));
+        self.tools.add_named(&panel.panel.widget, Some("comments"));
         self.annotations.replace(Some(panel));
+        self.present_viewer("comments");
     }
     fn annotation_result(&self, ticket: &Arc<crate::annotations::Submission>, accepted: bool) {
         let panel = self.annotations.borrow().clone();
@@ -2645,9 +2996,12 @@ impl Ui {
         self.browser.open(None);
     }
     fn open_settings(self: &Rc<Self>) {
+        self.open_settings_at(crate::settings_ui::Destination::Studio);
+    }
+    fn open_settings_at(self: &Rc<Self>, destination: crate::settings_ui::Destination) {
         let existing = self.settings.borrow().clone();
         if let Some(settings) = existing {
-            settings.dialog.present(Some(&self.window));
+            settings.active_dialog().present(Some(&self.window));
             return;
         }
         let root = self
@@ -2660,6 +3014,7 @@ impl Ui {
         let backend = self.state.borrow().backend.clone();
         let settings = crate::settings_ui::Settings::new(
             &self.window,
+            destination,
             self.sender.clone(),
             &root,
             &backend,
@@ -2688,12 +3043,12 @@ impl Ui {
             }
         }));
         let weak = Rc::downgrade(self);
-        settings.dialog.connect_closed(move |_| {
+        settings.active_dialog().connect_closed(move |_| {
             if let Some(ui) = weak.upgrade() {
                 ui.settings.borrow_mut().take();
             }
         });
-        settings.dialog.present(Some(&self.window));
+        settings.active_dialog().present(Some(&self.window));
         self.settings.replace(Some(settings));
     }
     fn open_local_file(self: &Rc<Self>, path: &std::path::Path) {
@@ -2745,7 +3100,9 @@ impl Ui {
         };
         let backend = state.backend.clone();
         let key = format!("{backend}:{}", thread.id);
-        state.last_selected.insert(backend.clone(), thread.clone());
+        if !state.archived {
+            state.last_selected.insert(backend.clone(), thread.clone());
+        }
         let view = crate::conversation_cache::View {
             backend,
             thread,
@@ -2759,7 +3116,6 @@ impl Ui {
             sending: state.sending,
             valid: state.ready && !state.loading && !state.sending && state.active_turn.is_none(),
             session_model: state.session_model.clone(),
-            session_tier: state.session_tier.clone(),
         };
         state.cache.0.insert(key, view);
     }
@@ -2811,7 +3167,7 @@ impl Ui {
                     .acknowledged(&key, &images, payload.get("error").is_none());
                 if information.is_none()
                     && payload.get("error").is_none()
-                    && state.drafts.get(&key) == Some(&text)
+                    && state.drafts.get(&key).map(|draft| &draft.text) == Some(&text)
                 {
                     state.drafts.remove(&key);
                 }
@@ -3043,7 +3399,11 @@ impl Ui {
                 } else {
                     "default".into()
                 }
-            } else if self.fast.is_active() && !state.fast_models.contains(effective) {
+            } else if model != state.options.model
+                && self.fast.is_active()
+                && state.tier_catalogs.contains(effective)
+                && !state.fast_models.contains(effective)
+            {
                 "default".into()
             } else {
                 state.options.service_tier.clone()
@@ -3104,7 +3464,6 @@ impl Ui {
             .or_default()
             .apply(method, params, selected);
         state.cache.0.update(&key, |view| view.valid = false);
-        let visible = state.backend == backend;
         drop(state);
         if completed
             && !matches!(
@@ -3120,9 +3479,7 @@ impl Ui {
                 params.pointer("/turn/status").and_then(Value::as_str) == Some("failed"),
             );
         }
-        if visible {
-            self.render_sessions();
-        }
+        self.render_sessions();
     }
     fn notification_caption(&self, backend: &str, thread: &str) -> String {
         let state = self.state.borrow();
@@ -3185,6 +3542,13 @@ impl Ui {
                 return;
             }
         }
+        if kind == "delete" && self.terminal.live(&format!("{backend}:{}", thread.id)) {
+            self.transient_notice("Stop this session’s terminal before deleting it");
+            return;
+        }
+        if kind != "rename" && !self.can_leave_workspace() {
+            return;
+        }
         let method = match kind {
             "rename" => "thread/name/set",
             "fork" => "thread/fork",
@@ -3198,6 +3562,8 @@ impl Ui {
         let mut params = json!({"threadId":thread.id});
         if kind == "rename" {
             params["name"] = name.clone().into();
+        } else if kind == "fork" && !name.is_empty() {
+            params["lastTurnId"] = name.clone().into();
         }
         self.rpc(
             Pending::SessionMutation {
@@ -3265,10 +3631,15 @@ impl Ui {
         };
         let dialog = adw::MessageDialog::builder()
             .transient_for(&self.window)
-            .heading("Delete session permanently?")
-            .body("The session and its stored history will be deleted. This cannot be undone.")
+            .heading(crate::language::tr("Delete session permanently?"))
+            .body(crate::language::tr(
+                "The session and its stored history will be deleted. This cannot be undone.",
+            ))
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        dialog.add_responses(&[
+            ("cancel", &crate::language::tr("Cancel")),
+            ("delete", &crate::language::tr("Delete")),
+        ]);
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -3382,39 +3753,51 @@ impl Ui {
             Err(error) => self.error(&error),
         }
     }
+    fn queue_workspace_layout(self: &Rc<Self>) {
+        if self.layout_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.layout_queued.set(false);
+            ui.update_workspace();
+            if !ui.tools.is_mapped() || !ui.conversation.is_mapped() {
+                return;
+            }
+            let pane = &ui.workspace;
+            let available = ui.conversation.allocated_width() + ui.tools.allocated_width();
+            // Child allocations can still describe the previous stack page.
+            if available < pane.max_position() || available < 2 || available > pane.width() {
+                return;
+            }
+            let mut divider = ui.divider.get();
+            let position = divider.resolve(
+                available,
+                pane.min_position(),
+                pane.max_position(),
+                pane.position(),
+            );
+            ui.divider.set(divider);
+            if position != pane.position() {
+                pane.set_position(position);
+            }
+        });
+    }
+
     fn update_workspace(&self) {
-        let width = self.toast.width().max(1);
-        let document = self.tools.is_visible();
-        // Give the document its own full pane on narrow windows. On wider
-        // windows the divider remains available without squeezing controls.
-        let minimum = if matches!(
-            self.tools.visible_child_name().as_deref(),
-            Some("git" | "compare" | "table" | "image" | "pdf" | "epub" | "browser")
-        ) {
-            1600
-        } else {
-            1100
-        };
-        // Compare is a focus view: both readers share the workspace instead of
-        // competing with chat. Returning to Reader/closing restores this policy.
-        let comparing = document && self.tools.visible_child_name().as_deref() == Some("compare");
-        self.conversation
-            .set_visible(!comparing && (!document || width >= minimum));
-        // At desktop widths preserve explicit sidebar visibility. The previous
-        // 1700px cutoff hid navigation even in a 1600px three-pane workspace.
-        self.split
-            .set_collapsed(width < 800 || (document && width < 1400));
-        if document && self.split.is_collapsed() {
-            self.split.set_show_sidebar(false);
+        self.workspace_browser_status();
+        let width = self.split.width();
+        if width <= 0 {
+            return;
+        }
+        // A compact window may overlay its session list, never the conversation.
+        let compact = width < 800 || (self.tools.is_visible() && width < 1400);
+        if self.split.is_collapsed() != compact {
+            self.split.set_collapsed(compact);
         }
     }
     fn open_document(self: &Rc<Self>) {
-        if self.tools.visible_child_name().as_deref() == Some("compare") {
-            if let Some(callback) = self.compare.on_reader.borrow().as_ref() {
-                callback();
-            }
-            return;
-        }
         if self.reader.widget.is_visible() {
             self.show_tool("document");
         } else {
@@ -3468,11 +3851,6 @@ impl Ui {
         });
     }
 
-    fn open_compare(self: &Rc<Self>) {
-        self.compare.open(self.reader.location());
-        self.show_tool("compare");
-    }
-
     fn current_tool(&self) -> Option<crate::workspace_navigation::Pane> {
         self.tools
             .is_visible()
@@ -3483,6 +3861,8 @@ impl Ui {
     fn tool_available(&self, pane: crate::workspace_navigation::Pane) -> bool {
         use crate::workspace_navigation::Pane;
         match pane {
+            Pane::Favorites => self.favorites.borrow().is_some(),
+            Pane::Comments => self.annotations.borrow().is_some(),
             Pane::Document => self.reader.location().is_some(),
             Pane::Source => self.source.has_document(),
             Pane::Image => self.image_viewer.has_document(),
@@ -3494,7 +3874,6 @@ impl Ui {
             | Pane::Files
             | Pane::Git
             | Pane::Terminal
-            | Pane::Compare
             | Pane::Resources
             | Pane::Map => true,
         }
@@ -3521,7 +3900,22 @@ impl Ui {
                 });
         match decision {
             crate::workspace_navigation::Closed::Ignore => {}
-            crate::workspace_navigation::Closed::Hide => self.hide_tools(),
+            crate::workspace_navigation::Closed::Hide => {
+                // Only an explicit close of the final pane returns to chat. A
+                // late close must not steal focus from search or a dialog.
+                // Some viewers already unmap their controls before notifying us.
+                let resume = gtk::prelude::GtkWindowExt::focus(&self.window)
+                    .is_none_or(|w| w == self.tools || w.is_ancestor(&self.tools));
+                self.hide_tools();
+                if resume
+                    && self.window.visible_dialog().is_none()
+                    && self.composer.is_editable()
+                    && self.composer.is_sensitive()
+                    && self.composer.is_mapped()
+                {
+                    self.composer.grab_focus();
+                }
+            }
             crate::workspace_navigation::Closed::Show(parent) => self.display_tool(parent.name()),
         }
     }
@@ -3549,8 +3943,17 @@ impl Ui {
     }
 
     fn open_terminal(self: &Rc<Self>) {
-        if self.terminal.is_started() {
+        if self.state.borrow().session_mutation {
+            self.transient_notice("Wait for the session change before opening a terminal");
+            return;
+        }
+        let key = self.workspace_owner().unwrap_or_default();
+        let Some(terminal) = self.terminal.activate(&key) else {
+            return;
+        };
+        if terminal.is_started() {
             self.show_tool("terminal");
+            terminal.focus();
             return;
         }
         let root = self
@@ -3562,7 +3965,7 @@ impl Ui {
             .filter(|root| !root.is_empty());
         if let Some(root) = root {
             self.show_tool("terminal");
-            self.terminal.open(&root);
+            terminal.open(&root);
             return;
         }
         let dialog = gtk::FileDialog::builder()
@@ -3571,9 +3974,20 @@ impl Ui {
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
             if let (Some(ui), Ok(folder)) = (weak.upgrade(), result) {
+                if ui.state.borrow().session_mutation
+                    || ui.workspace_owner().unwrap_or_default() != key
+                {
+                    return;
+                }
                 if let Some(path) = folder.path() {
+                    let Some(terminal) = ui.terminal.activate(&key) else {
+                        return;
+                    };
+                    if terminal.is_started() {
+                        return;
+                    }
                     ui.show_tool("terminal");
-                    ui.terminal.open(&path.to_string_lossy());
+                    terminal.open(&path.to_string_lossy());
                 }
             }
         });
@@ -3607,6 +4021,7 @@ impl Ui {
             self.show_tool("git");
             return;
         }
+        let owner = self.workspace_owner();
         let dialog = gtk::FileDialog::builder()
             .title("Choose Git repository")
             .build();
@@ -3614,6 +4029,9 @@ impl Ui {
         dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
             if let (Some(ui), Ok(folder)) = (weak.upgrade(), result) {
                 if let Some(path) = folder.path() {
+                    if ui.workspace_owner() != owner {
+                        return;
+                    }
                     ui.git.open(&path.to_string_lossy());
                     ui.show_tool("git");
                 }
@@ -3745,13 +4163,6 @@ impl Ui {
             if matches!(action, Pending::Select(..)) {
                 self.state.borrow_mut().loading = false;
             }
-            if let Pending::Release { thread, ticket } = &action {
-                let (backend, generation) = {
-                    let state = self.state.borrow();
-                    (state.backend.clone(), state.socket_generation)
-                };
-                self.release_result(&backend, generation, thread, *ticket, &json!({"error":{"message":"Session release could not be sent; reload before sending"}}));
-            }
             self.update_composer();
         }
     }
@@ -3772,11 +4183,19 @@ impl Ui {
     fn toast_error(&self, message: &str) {
         let toast = adw::Toast::new(message);
         toast.set_use_markup(false);
+        toast.set_button_label(Some(&crate::language::tr("Copy error")));
+        let clipboard = self.window.clipboard();
+        let text = message.to_owned();
+        toast.connect_button_clicked(move |_| clipboard.set_text(&text));
         self.toast.add_toast(toast);
     }
 
     fn notice(&self, source: &'static str) {
         crate::i18n_ui::bind(&self.status, "label", source);
+        self.transient_notice(source);
+    }
+
+    fn transient_notice(&self, source: &'static str) {
         let toast = adw::Toast::new("").ui_text("title", source);
         toast.set_use_markup(false);
         self.toast.add_toast(toast);
@@ -3790,7 +4209,7 @@ impl Ui {
     }
 
     fn remember_draft(&self) {
-        let text = self.composer_text();
+        let draft = ComposerDraft::capture(&self.composer.buffer());
         let mut state = self.state.borrow_mut();
         if let Some(thread) = state
             .selected
@@ -3799,12 +4218,12 @@ impl Ui {
             .or(state.reconnecting.as_ref())
         {
             let key = format!("{}:{thread}", state.backend);
-            state.drafts.insert(key, text);
+            if draft.text.is_empty() {
+                state.drafts.remove(&key);
+            } else {
+                state.drafts.insert(key, draft);
+            }
         }
-    }
-
-    fn switch_backend(self: &Rc<Self>, backend: Backend) {
-        self.connect_backend(backend, false);
     }
 
     fn connect_backend(self: &Rc<Self>, backend: Backend, force: bool) {
@@ -3832,6 +4251,13 @@ impl Ui {
             return;
         }
         let reuse = !force && self.state.borrow().backend_ready.contains(&backend.id);
+        let switching = self.state.borrow().backend != backend.id;
+        if switching && self.workspace_owner().is_some() {
+            if !self.can_leave_workspace() {
+                return;
+            }
+            self.leave_workspace();
+        }
         if !reuse {
             self.supervision_backend_lost(&backend.id);
         }
@@ -3844,12 +4270,13 @@ impl Ui {
             self.annotations_disconnected(Some(&backend.id));
         }
         self.stash_current();
-        if backend.kind == "opencode" {
-            self.scope.set_selected(0);
-        }
         self.remember_draft();
         {
             let mut state = self.state.borrow_mut();
+            state.create_after_connect = None;
+            if !state.archived {
+                state.before_archives = None;
+            }
             state.restore_selection = if wanted.is_some() {
                 wanted
             } else if force {
@@ -3857,10 +4284,13 @@ impl Ui {
                     .selected
                     .clone()
                     .or_else(|| state.restore_selection.clone())
+            } else if state.archived {
+                None
             } else if let Some(thread) = state.last_selected.get(&backend.id) {
                 Some(thread.clone())
             } else if state.saved_backend == backend.id && !state.saved_session.is_empty() {
                 Some(Thread {
+                    updated_ms: 0,
                     id: state.saved_session.clone(),
                     parent: None,
                     title: "Restoring session…".into(),
@@ -3877,7 +4307,6 @@ impl Ui {
                 state.connection_sequence += 1;
                 state.socket_generation = state.connection_sequence;
                 state.backend_ready.remove(&backend.id);
-                state.releases.lost(Some(&backend.id));
                 state.shells.disconnected(Some(&backend.id));
                 state.images.disconnected(Some(&backend.id));
                 state.queues.pause_backend(
@@ -3896,6 +4325,7 @@ impl Ui {
             state
                 .backend_generations
                 .insert(backend.id.clone(), generation);
+            state.rotate_catalog(&backend.id);
             state.backend = backend.id.clone();
             state.ready = reuse;
             state.selected = None;
@@ -3909,17 +4339,17 @@ impl Ui {
             }
             if !reuse {
                 state.cache.invalidate(&backend.id);
+                state.tiers.clear_backend(&backend.id);
             }
-            state.threads.clear();
             state.session_rows_serial += 1;
             state.items.clear();
             state.sending = false;
             state.loading = false;
             state.models.clear();
             state.fast_models.clear();
+            state.tier_catalogs.clear();
             state.default_model.clear();
             state.session_model.clear();
-            state.session_tier.clear();
             state.options_loaded = false;
             state.updating_options = true;
         }
@@ -3936,7 +4366,9 @@ impl Ui {
         self.reset_search_context();
         self.chat_diagrams.reset();
         self.transcript.remove_all();
-        self.sessions.remove_all();
+        self.render_sessions();
+        crate::i18n_ui::literal(&self.title, "label", &backend.name);
+        crate::i18n_ui::literal(&self.subtitle, "label", "");
         self.status
             .set_text(&format!("Connecting to {}…", backend.name));
         let generation = self.state.borrow().socket_generation;
@@ -3947,9 +4379,11 @@ impl Ui {
             .as_ref()
             .map(|thread| thread.id.clone())
             .unwrap_or_default();
-        self.command(Command::Preferences(
-            json!({"selectedBackend":backend.id,"selectedSession":saved}),
-        ));
+        if !self.state.borrow().archived {
+            self.command(Command::Preferences(
+                json!({"selectedBackend":backend.id,"selectedSession":saved}),
+            ));
+        }
         if reuse {
             self.catalog(false);
             self.rpc(Pending::Models, "model/list", json!({"limit":100}));
@@ -3977,7 +4411,6 @@ impl Ui {
             return;
         }
         self.reader.gateway_restored();
-        self.compare.gateway_restored();
         self.tables.gateway_restored();
         self.pdf.gateway_restored();
         self.epub.gateway_restored();
@@ -4007,22 +4440,63 @@ impl Ui {
         }
     }
 
+    fn catalog_failed(&self, message: &str) {
+        let mut state = self.state.borrow_mut();
+        state.catalog_loading = false;
+        let backend = state.backend.clone();
+        if state.archived {
+            state.archive_errors.insert(backend, message.into());
+        } else if state
+            .before_archives
+            .as_ref()
+            .is_some_and(|(b, _)| b == &backend)
+        {
+            state.before_archives = None;
+        }
+        drop(state);
+        self.render_sessions();
+    }
+
     fn catalog(&self, append: bool) {
-        if !self.state.borrow().ready {
+        let (others, skip) = {
+            let s = self.state.borrow();
+            (
+                s.backends
+                    .iter()
+                    .filter(|b| b.id != s.backend)
+                    .map(|b| b.id.clone())
+                    .collect::<Vec<_>>(),
+                !s.ready
+                    || (s.archived
+                        && s.backends
+                            .iter()
+                            .any(|b| b.id == s.backend && b.kind == "opencode"))
+                    || (append && (s.pages.next.is_none() || s.catalog_loading)),
+            )
+        };
+        for id in others {
+            self.other_page(&id, append);
+        }
+        if skip {
+            self.render_sessions();
             return;
         }
+        self.catalog_current(append);
+    }
+
+    fn catalog_current(&self, append: bool) {
         let generation = {
             let mut state = self.state.borrow_mut();
             if !append {
                 state.catalog_generation += 1;
-                state.catalog_loading = true;
             }
+            state.catalog_loading = true;
             state.catalog_generation
         };
         let mut params =
             json!({"limit":100, "sortKey":"updated_at", "archived":self.state.borrow().archived});
         if append {
-            if let Some(cursor) = self.state.borrow().cursor.clone() {
+            if let Some(cursor) = self.state.borrow().pages.next.clone() {
                 params["cursor"] = cursor.into();
             }
         }
@@ -4036,16 +4510,10 @@ impl Ui {
     }
 
     fn refresh(self: &Rc<Self>) {
-        let key = self.composer_key().unwrap_or_default();
-        if self.state.borrow().releases.phase(&key) == Some(crate::session_release::Phase::Pending)
-        {
-            return;
-        }
-        let resume = self.state.borrow_mut().releases.reload(&key);
         self.catalog(false);
         let selected = self.state.borrow().selected.clone();
         if let Some(thread) = selected {
-            self.read_session(&thread.id, resume);
+            self.read_session(&thread.id, false);
         }
     }
 
@@ -4055,6 +4523,7 @@ impl Ui {
             if state.visibility_revision == reply.snapshot.revision {
                 return;
             }
+            self.local_menu.archive_count(None);
             state.visibility_revision = reply.snapshot.revision;
             state.visibility = reply.filter.ok();
         }
@@ -4066,8 +4535,7 @@ impl Ui {
         let mut state = self.state.borrow_mut();
         if state.threads.len() > crate::agents::MAX_AGENTS {
             state.threads.truncate(crate::agents::MAX_AGENTS);
-            state.catalog_truncated = true;
-            state.cursor = None;
+            state.pages.limit_rows();
         }
         state.session_rows_serial += 1;
         let serial = state.session_rows_serial;
@@ -4083,28 +4551,12 @@ impl Ui {
         };
         let request = crate::session_list::Request {
             serial,
-            backend: state.backend.clone(),
-            rows: Arc::new(
-                state
-                    .threads
-                    .iter()
-                    .map(|thread| crate::session_list::Row {
-                        thread: thread.clone(),
-                        loaded: state
-                            .loaded_sessions
-                            .contains(&format!("{}:{}", state.backend, thread.id)),
-                        status: state
-                            .activity
-                            .get(&format!("{}:{}", state.backend, thread.id))
-                            .map(|a| crate::session_list::Status {
-                                active: a.active,
-                                attention: a.attention,
-                                stale: a.stale,
-                            }),
-                    })
-                    .collect(),
-            ),
-            pins: state.pins.clone(),
+            rows: Arc::new(state.catalog_rows()),
+            pins: if state.archived {
+                Vec::new()
+            } else {
+                state.pins.clone()
+            },
             pinned_only: state.pinned_only,
             scope: self.scope.selected(),
             query: self.search.text().to_string(),
@@ -4133,28 +4585,88 @@ impl Ui {
         let rows = projection
             .rows
             .into_iter()
-            .map(glib::BoxedAnyObject::new)
+            .map(|row| {
+                let backend = state
+                    .backends
+                    .iter()
+                    .find(|b| b.id == row.backend)
+                    .expect("projected backend");
+                let router = self.router_managed(&format!("{}:{}", row.backend, row.thread.id));
+                glib::BoxedAnyObject::new(mixed_catalog::Entry {
+                    archived: state.archived,
+                    thread: row.thread,
+                    backend: row.backend,
+                    router,
+                    badge: backend.badge().into(),
+                    name: backend.name.clone(),
+                })
+            })
             .collect::<Vec<_>>();
-        let more = state.cursor.is_some();
+        let more = state.pages.next.is_some()
+            || state
+                .other_catalogs
+                .values()
+                .any(|c| c.pages.next.is_some());
+        let busy =
+            state.catalog_loading || state.other_catalogs.values().any(|c| c.pending.is_some());
+        let stopped = state
+            .pages
+            .stopped
+            .or_else(|| state.other_catalogs.values().find_map(|c| c.pages.stopped));
         let selected = state.selected.as_ref().and_then(|selected| {
-            rows.iter()
-                .position(|row| row.borrow::<Thread>().id == selected.id)
+            rows.iter().position(|row| {
+                let e = row.borrow::<mixed_catalog::Entry>();
+                e.backend == state.backend && e.thread.id == selected.id
+            })
         });
         drop(state);
-        self.scope.set_counts(&projection.counts);
-        if projection.sections.is_empty() {
-            self.session_list
-                .set_header_factory(None::<&gtk::ListItemFactory>);
-        } else {
-            self.session_list
-                .set_header_factory(Some(&self.session_headers));
+        if self.scope.selected() == 2 {
+            let s = self.state.borrow();
+            self.local_menu.archive_count(
+                (!busy && !more && stopped.is_none() && s.archive_errors.is_empty())
+                    .then_some(projection.counts.catalog),
+            );
+            self.scope.archive_result(
+                rows.is_empty(),
+                !self.search.text().is_empty(),
+                busy,
+                more,
+                stopped,
+                &s.archive_errors,
+            );
         }
-        self.sessions.replace(rows, projection.sections);
+        self.scope.set_counts(&projection.counts);
+        let headers = !projection.sections.is_empty();
+        if self.session_list.header_factory().is_some() != headers {
+            if headers {
+                self.session_list
+                    .set_header_factory(Some(&self.session_headers));
+            } else {
+                self.session_list
+                    .set_header_factory(None::<&gtk::ListItemFactory>);
+            }
+        }
+        // Repeated backend notifications with identical projection must not
+        // remount the accessible tree or discard keyboard focus/scroll.
+        let same = self.sessions.same_sections(&projection.sections)
+            && self.sessions.n_items() as usize == rows.len()
+            && rows.iter().enumerate().all(|(index, new)| {
+                self.sessions
+                    .item(index as u32)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|old| {
+                        *old.borrow::<mixed_catalog::Entry>()
+                            == *new.borrow::<mixed_catalog::Entry>()
+                    })
+            });
+        if !same {
+            self.sessions.replace(rows, projection.sections);
+        }
         if let Some(index) = selected {
             self.selection.set_selected(index as u32);
         }
         self.more.set_visible(more);
-        self.more.set_sensitive(true);
+        self.more.set_sensitive(!busy);
     }
 
     fn select(self: &Rc<Self>, thread: Thread) {
@@ -4174,10 +4686,15 @@ impl Ui {
         {
             return;
         }
-        self.stash_current();
-        self.remember_draft();
         let preserve_composer =
             self.state.borrow().reconnecting.as_deref() == Some(thread.id.as_str());
+        if !preserve_composer && self.workspace_owner().is_some() {
+            if !self.can_leave_workspace() {
+                return;
+            }
+            self.leave_workspace();
+        }
+        self.stash_current();
         let (draft, cached) = {
             let mut state = self.state.borrow_mut();
             state.reconnecting = None;
@@ -4191,6 +4708,9 @@ impl Ui {
                 .get(&format!("{}:{}", state.backend, thread.id))
                 .cloned()
                 .unwrap_or_default();
+            if !state.archived {
+                state.before_archives = None;
+            }
             state.selected = Some(thread.clone());
             state.loading = true;
             state.history_verified = false;
@@ -4202,7 +4722,6 @@ impl Ui {
             if let Some(view) = cached {
                 state.sending = view.sending && view.generation == state.socket_generation;
                 state.session_model = view.session_model;
-                state.session_tier = view.session_tier;
                 state.items = view.items;
                 state.active_turn = if view.generation == state.socket_generation {
                     view.active_turn
@@ -4217,22 +4736,22 @@ impl Ui {
             }
             (draft, restored)
         };
-        if !preserve_composer || self.composer_text() != draft {
-            self.composer.buffer().set_text(&draft);
+        if !preserve_composer || self.composer_text() != draft.text {
+            draft.restore(&self.composer);
         }
-        self.command(Command::Preferences(
-            json!({"selectedBackend":self.state.borrow().backend,"selectedSession":thread.id}),
-        ));
+        if !self.state.borrow().archived {
+            self.command(Command::Preferences(
+                json!({"selectedBackend":self.state.borrow().backend,"selectedSession":thread.id}),
+            ));
+        }
         self.reset_search_context();
         self.chat_diagrams.reset();
         self.transcript.remove_all();
-        self.title.set_title(&thread.title);
-        crate::i18n_ui::literal(&self.title, "subtitle", &thread.cwd);
-        if self.tools.is_visible()
-            && self.tools.visible_child_name().as_deref() == Some("files")
-            && !thread.cwd.is_empty()
-        {
-            self.files.open(&thread.cwd);
+        self.prepare_chat_return();
+        crate::i18n_ui::literal(&self.title, "label", &thread.title);
+        crate::i18n_ui::literal(&self.subtitle, "label", &thread.cwd);
+        if !preserve_composer {
+            self.restore_workspace();
         }
         crate::i18n_ui::bind(
             &self.status,
@@ -4252,19 +4771,6 @@ impl Ui {
     }
 
     fn read_session(&self, thread: &str, resume: bool) {
-        {
-            let mut state = self.state.borrow_mut();
-            if state
-                .releases
-                .blocked(&format!("{}:{thread}", state.backend))
-            {
-                state.loading = false;
-                state.history_verified = false;
-                drop(state);
-                self.update_composer();
-                return;
-            }
-        }
         if self.router.borrow().registry.is_none() {
             self.state.borrow_mut().loading = true;
             self.update_composer();
@@ -4290,7 +4796,9 @@ impl Ui {
             );
             return;
         }
-        self.load_queue(false);
+        if !self.state.borrow().archived {
+            self.load_queue(false);
+        }
         self.load_options();
         let generation = {
             let mut state = self.state.borrow_mut();
@@ -4321,7 +4829,7 @@ impl Ui {
     }
 
     fn update_composer(&self) {
-        self.render_release();
+        self.update_session_favorite_count(false);
         self.render_continuation();
         self.render_supervision();
         self.sync_session_info();
@@ -4333,6 +4841,7 @@ impl Ui {
         self.router_target_control();
         self.render_attachments();
         let key = self.composer_key().unwrap_or_default();
+        self.reader.comment_owner(&key);
         self.composer_tools
             .render_refs(&key, &self.state.borrow().references);
         let obsolete = self
@@ -4345,14 +4854,43 @@ impl Ui {
             self.composer_tools.close();
         }
         let state = self.state.borrow();
-        self.pin
-            .set_sensitive(state.pins_loaded && !state.pin_pending && state.selected.is_some());
-        self.pin
-            .set_active(state.selected.as_ref().is_some_and(|thread| {
-                state
-                    .pins
-                    .contains(&format!("{}:{}", state.backend, thread.id))
-            }));
+        // An unselected archive spans providers. Do not attribute it to
+        // the last open conversation or display that conversation's rows.
+        let archive_empty = state.archived && state.selected.is_none();
+        self.scope.archive_empty.set_visible(archive_empty);
+        if let Some(backend) = state.backends.iter().find(|b| b.id == state.backend) {
+            self.title_badge.set_visible(!archive_empty);
+            self.title_badge.set_text(backend.badge());
+            self.title_badge.set_tooltip_text(Some(&backend.name));
+            let prompt = if self.router_selected() {
+                "Route a message… @ files · $ skills · / commands"
+            } else {
+                "Message {backend}… @ files · $ skills · / commands · ! shell"
+            };
+            let vars = [("backend", backend.name.as_str())];
+            if self.composer_placeholder.label() != crate::language::format(prompt, &vars) {
+                crate::i18n_ui::bind_format(&self.composer_placeholder, "label", prompt, &vars);
+            }
+        } else {
+            crate::i18n_ui::bind(&self.composer_placeholder, "label", "Write a message.");
+        }
+        self.pin.set_enabled(
+            !state.archived && state.pins_loaded && !state.pin_pending && state.selected.is_some(),
+        );
+        self.scope
+            .archive_footer
+            .set_visible(state.archived && state.selected.is_some());
+        self.pin.set_state(
+            &state
+                .selected
+                .as_ref()
+                .is_some_and(|thread| {
+                    state
+                        .pins
+                        .contains(&format!("{}:{}", state.backend, thread.id))
+                })
+                .to_variant(),
+        );
         let open_code = state
             .backends
             .iter()
@@ -4367,30 +4905,25 @@ impl Ui {
             && !state.loading
             && !state.sending
             && state.active_turn.is_none();
-        self.backend
-            .set_sensitive(!state.session_mutation && !self.gateway_stopped.get());
         self.session_list
             .set_sensitive(!state.session_mutation && !self.gateway_stopped.get());
         self.scope
             .set_sensitive(!state.session_mutation && !self.gateway_stopped.get());
-        for name in ["new-session", "refresh", "reconnect"] {
+        for name in ["new-session", "refresh", "reconnect", "archived-sessions"] {
             if let Some(action) = self
                 .window
                 .lookup_action(name)
                 .and_downcast::<gio::SimpleAction>()
             {
                 action.set_enabled(
-                    !state.session_mutation
-                        && (!self.gateway_stopped.get() || name == "reconnect")
-                        && (name != "refresh"
-                            || state.releases.phase(&key)
-                                != Some(crate::session_release::Phase::Pending)),
+                    !state.session_mutation && (!self.gateway_stopped.get() || name == "reconnect"),
                 );
             }
         }
         for name in [
             "rename-session",
             "fork-session",
+            "fork-availability",
             "archive-session",
             "restore-session",
             "delete-session",
@@ -4405,8 +4938,7 @@ impl Ui {
                         && match name {
                             "archive-session" => !open_code && !state.archived,
                             "restore-session" => !open_code && state.archived,
-                            "fork-session" => !state.archived,
-                            _ => true,
+                            _ => !state.archived,
                         },
                 );
             }
@@ -4428,7 +4960,11 @@ impl Ui {
         } else {
             &state.default_model
         };
-        let enabled = state.options.effective_tier(&state.session_tier) == "fast";
+        let enabled = state.options.fast_enabled(
+            state.tiers.get(&key),
+            state.fast_models.contains(effective_model),
+            state.tier_catalogs.contains(effective_model),
+        );
         self.fast.set_visible(!open_code);
         self.fast.set_active(enabled);
         // Session changes clear verification/options before their replies arrive;
@@ -4482,6 +5018,14 @@ impl Ui {
                 && !state.session_mutation
                 && !(open_code && state.active_turn.is_some()),
         );
+        // Follow the actual Send action, independent of translated status text.
+        self.composer_shortcuts.set_visible(
+            self.send.is_sensitive()
+                && state.active_turn.is_none()
+                && !self.router_selected()
+                && !shell_mode
+                && !self.supervision_status.is_visible(),
+        );
         crate::i18n_ui::bind(
             &self.send,
             "label",
@@ -4516,11 +5060,14 @@ impl Ui {
                     || state.sending
                     || entry.is_some_and(|entry| !entry.messages.is_empty())),
         );
-        self.queue.render(&key, entry);
+        self.queue.render(&key, entry.filter(|_| !state.archived));
         if self.router.borrow().registry.is_none() {
             self.send.set_sensitive(false);
         }
         self.router_bar.widget.set_visible(self.router_selected());
+        if !self.router_selected() {
+            self.router_bar.notice.clear();
+        }
         if let Some(action) = self
             .window
             .lookup_action("router-mark-visible-read")
@@ -4592,7 +5139,7 @@ impl Ui {
     fn submit(self: &Rc<Self>) {
         // TextBuffer excludes the IME's uncommitted preedit. Reuse the state
         // that already protects completion and Continue, including when a
-        // Ctrl+Enter key reaches this controller through Wayland text-input.
+        // Return key reaches this controller through Wayland text-input.
         if self.composer_tools.preedit.get() {
             return;
         }
@@ -4602,13 +5149,6 @@ impl Ui {
         }
         if self.router.borrow().registry.is_none() {
             self.error("Wait for Thread Router settings to load before sending");
-            return;
-        }
-        if self
-            .composer_key()
-            .is_some_and(|key| self.state.borrow().releases.blocked(&key))
-        {
-            self.error("Session released. Reload before sending messages.");
             return;
         }
         let message = self.composer_text();
@@ -4734,7 +5274,10 @@ impl Ui {
             (thread.id.clone(), turn.clone())
         };
         self.rpc(
-            Pending::Stop(thread.clone()),
+            Pending::Stop {
+                thread: thread.clone(),
+                turn: turn.clone(),
+            },
             "turn/interrupt",
             json!({"threadId":thread,"turnId":turn}),
         );
@@ -4798,8 +5341,9 @@ impl Ui {
                     return;
                 }
                 self.gateway_stopped.set(false);
+                self.refresh_workspace_count();
+                self.update_session_favorite_count(true);
                 self.reader.gateway_restored();
-                self.compare.gateway_restored();
                 self.tables.gateway_restored();
                 self.pdf.gateway_restored();
                 self.epub.gateway_restored();
@@ -4945,6 +5489,13 @@ impl Ui {
                 serial,
                 result,
             } => {
+                if matches!(
+                    &result,
+                    Ok(crate::favorites::Reply::Saved { .. } | crate::favorites::Reply::Deleted)
+                ) {
+                    self.refresh_workspace_count();
+                    self.update_session_favorite_count(true);
+                }
                 let favorites = self.favorites.borrow().clone();
                 if let Some(favorites) = favorites.filter(|favorites| favorites.id == dialog) {
                     favorites.event(serial, result);
@@ -5019,6 +5570,10 @@ impl Ui {
                 serial,
                 result,
             } => {
+                if dialog == 0 {
+                    self.reader.receive_marks(serial, result);
+                    return;
+                }
                 let panel = self.annotations.borrow().clone();
                 if let Some(panel) = panel.filter(|p| p.id == dialog) {
                     panel.event(serial, result);
@@ -5031,7 +5586,6 @@ impl Ui {
                 1 => self.files.event(response),
                 2 => self.git.event(response),
                 3 => self.source.event(response),
-                4 => self.compare.event(response),
                 _ => {}
             },
             Event::FilesWatch { generation, update } => self.files.watch_event(generation, update),
@@ -5058,8 +5612,6 @@ impl Ui {
                     self.chat_diagrams.event(response);
                 } else if self.reader.accepts_key(response.key) {
                     self.reader.event(response)
-                } else {
-                    self.compare.document_event(response)
                 }
             }
             Event::Startup { generation, update } => {
@@ -5102,8 +5654,6 @@ impl Ui {
                     .into_iter()
                     .filter(|b| matches!(b.kind.as_str(), "codex" | "opencode"))
                     .collect::<Vec<_>>();
-                let names = backends.iter().map(|b| b.name.as_str()).collect::<Vec<_>>();
-                self.backend.set_model(Some(&gtk::StringList::new(&names)));
                 self.state.borrow_mut().backends = backends;
                 self.command(Command::Http {
                     tag: "gateway-info".into(),
@@ -5119,7 +5669,6 @@ impl Ui {
                     body: None,
                     document: None,
                 });
-                self.backend.set_sensitive(true);
                 let index = {
                     let state = self.state.borrow();
                     state
@@ -5128,14 +5677,15 @@ impl Ui {
                         .position(|backend| backend.id == state.saved_backend)
                         .unwrap_or(0)
                 };
-                self.backend.set_selected(index as u32);
                 let first = self.state.borrow().backends.get(index).cloned();
                 if let Some(first) = first {
                     let reconnect = {
                         let state = self.state.borrow();
                         state.backend == first.id && !state.ready
                     };
+                    self.populate_provider_menu();
                     self.connect_backend(first, reconnect);
+                    self.start_other_catalogs();
                 }
             }
             Event::Streaming(response) => self.streaming_response(response),
@@ -5148,19 +5698,25 @@ impl Ui {
                 if self.state.borrow().backend_generations.get(&backend) != Some(&generation) {
                     return;
                 }
+                if self.state.borrow_mut().stale_turn_event(&backend, &payload) {
+                    return;
+                }
                 self.record_activity(&backend, &payload);
-                let thread = payload
-                    .pointer("/params/threadId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !thread.is_empty()
-                    && payload.get("method").is_some()
-                    && self
-                        .state
-                        .borrow()
-                        .releases
-                        .blocked(&format!("{backend}:{thread}"))
-                {
+                if payload["method"] == "thread/settings/updated" {
+                    let params = &payload["params"];
+                    if let (Some(id), Some(tier)) = (
+                        params["threadId"].as_str(),
+                        params["threadSettings"].get("serviceTier"),
+                    ) {
+                        let mut state = self.state.borrow_mut();
+                        let changed = state.tiers.observe(&backend, id, tier);
+                        let selected = state.backend == backend
+                            && state.selected.as_ref().is_some_and(|t| t.id == id);
+                        drop(state);
+                        if selected && changed {
+                            self.update_composer();
+                        }
+                    }
                     return;
                 }
                 self.observe_cached_history(&backend, generation, &payload, &prepared);
@@ -5169,6 +5725,12 @@ impl Ui {
                         .borrow_mut()
                         .command_data
                         .observe(&backend, update);
+                }
+                if matches!(
+                    model::text(&payload, "method"),
+                    "thread/archived" | "thread/unarchived" | "thread/deleted"
+                ) {
+                    self.local_menu.archive_count(None);
                 }
                 self.observe_operations(&backend, generation, &payload, &prepared);
                 if model::text(&payload, "method") == "studio/appServer/status" {
@@ -5179,11 +5741,21 @@ impl Ui {
                         state.backend_ready.insert(backend.clone());
                     } else {
                         state.backend_ready.remove(&backend);
-                        state.releases.lost(Some(&backend));
                     }
                     drop(state);
+                    if ready
+                        || matches!(
+                            model::text(&payload["params"], "state"),
+                            "stopped" | "error"
+                        )
+                    {
+                        self.provider_available(&backend, ready);
+                    }
                     if ready {
                         self.backend_recovered(&backend, generation);
+                        if self.state.borrow().backend != backend {
+                            self.other_page(&backend, false);
+                        }
                     }
                     if !ready {
                         self.supervision_backend_lost(&backend);
@@ -5223,9 +5795,20 @@ impl Ui {
                         return;
                     }
                     let request = self.state.borrow_mut().pending.remove(&id).unwrap();
-                    if let Pending::Release { thread, ticket } = request.action {
-                        self.release_result(&backend, generation, &thread, ticket, &payload);
+                    if let Pending::OtherPage { append, id } = request.action {
+                        self.other_result(&backend, id, append, &payload, prepared);
                         return;
+                    }
+                    if matches!(
+                        request.action,
+                        Pending::Select(..)
+                            | Pending::Create
+                            | Pending::SessionMutation { kind: "fork", .. }
+                    ) {
+                        self.state
+                            .borrow_mut()
+                            .tiers
+                            .observe_response(&backend, &payload["result"]);
                     }
                     if let Pending::Send {
                         information: Some(ticket),
@@ -5307,6 +5890,17 @@ impl Ui {
                     settings.environment_event(&tag, result);
                 }
             }
+            Event::Http { tag, result } if tag.starts_with("session-favorites:") => {
+                self.local_menu.session_reply(&tag, result.ok().as_ref());
+            }
+            Event::Http { tag, result } if tag.starts_with("workspace-favorites:") => {
+                self.local_menu.favorite_reply(&tag, result.ok().as_ref());
+            }
+            Event::Http { tag, result } if tag.starts_with("comment-template:") => {
+                if let Some(settings) = self.settings.borrow().clone() {
+                    settings.template_event(&tag, result);
+                }
+            }
             Event::Http { tag, result } if tag.starts_with("settings:") => {
                 let settings = self.settings.borrow().clone();
                 if let Some(settings) = settings {
@@ -5325,6 +5919,9 @@ impl Ui {
                 {
                     self.supervision_options_result(serial, result);
                 }
+            }
+            Event::Http { tag, result } if tag.starts_with("delete-dependencies-") => {
+                self.show_dependencies(&tag, &result.unwrap_or_default());
             }
             Event::Http { tag, result } => match result {
                 Ok(value) if tag.starts_with("turn-options-load:") => {
@@ -5370,8 +5967,14 @@ impl Ui {
                         value["selectedBackend"].as_str().unwrap_or("").into();
                     self.state.borrow_mut().saved_session =
                         value["selectedSession"].as_str().unwrap_or("").into();
+                    let width = value["windowWidth"].as_i64().unwrap_or(1280) as i32;
+                    // At startup GTK may measure the narrow window before the
+                    // first allocation callback. Reserve the conversation first.
+                    if width < 800 && value["maximized"] != true {
+                        self.split.set_collapsed(true);
+                    }
                     self.window.set_default_size(
-                        value["windowWidth"].as_i64().unwrap_or(1280) as i32,
+                        width,
                         value["windowHeight"].as_i64().unwrap_or(850) as i32,
                     );
                     if value["maximized"] == true {
@@ -5424,12 +6027,15 @@ impl Ui {
                         .collect::<Vec<_>>();
                     for id in ids {
                         state.cache.invalidate(&id);
+                        state.tiers.clear_backend(&id);
                     }
                     self.gateway_stopped.set(true);
+                    self.local_menu.clear();
+                    state.other_catalogs.clear();
+                    state.create_after_connect = None;
                     state.backend_generations.clear();
                     state.backend_ready.clear();
                     state.pending.clear();
-                    state.releases.lost(None);
                     state.ready = false;
                     state.sending = false;
                     state.loading = false;
@@ -5444,8 +6050,10 @@ impl Ui {
                 }
                 self.queue_gateway_failed(&error);
                 self.reader.gateway_failed(&error);
-                self.compare.gateway_failed(&error);
                 self.terminal.gateway_failed(&error);
+                if let Some(settings) = self.settings.borrow().clone() {
+                    settings.templates_failed(&error);
+                }
                 self.tables.gateway_failed(&error);
                 self.pdf.gateway_failed(&error);
                 self.epub.gateway_failed(&error);
@@ -5453,7 +6061,6 @@ impl Ui {
                 self.update_composer();
             }
             Event::Error(error) => {
-                self.state.borrow_mut().releases.lost(None);
                 self.language.gateway_failed();
                 self.message_flow.gateway_failed();
                 let settings = self.settings.borrow().clone();
@@ -5478,7 +6085,6 @@ impl Ui {
                 }
                 self.state.borrow_mut().session_mutation = false;
                 self.reader.gateway_failed(&error);
-                self.compare.gateway_failed(&error);
                 self.state.borrow_mut().ready = false;
                 self.state.borrow_mut().sending = false;
                 self.error(&error);
@@ -5577,8 +6183,19 @@ impl Ui {
                 self.router_navigation_failed(id);
             }
             if let Pending::Catalog { generation, .. } = &pending {
-                if *generation == self.state.borrow().catalog_generation {
-                    self.state.borrow_mut().catalog_loading = false;
+                if *generation != self.state.borrow().catalog_generation {
+                    return;
+                }
+                self.catalog_failed(
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("Backend request failed"),
+                );
+                if self.state.borrow().archived {
+                    // The sidebar owns archive errors. A transient toast would
+                    // cover the composer even after a successful retry.
+                    self.update_composer();
+                    return;
                 }
             }
             if matches!(&pending,Pending::Select(id,_) if self.state.borrow().selected.as_ref().is_some_and(|t|t.id==*id))
@@ -5596,13 +6213,27 @@ impl Ui {
             if matches!(pending, Pending::Send { .. }) {
                 self.state.borrow_mut().sending = false;
             }
+            if let Pending::SessionMutation {
+                thread,
+                kind: "delete",
+                ..
+            } = &pending
+            {
+                self.delete_failed(
+                    thread,
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("Backend request failed"),
+                );
+                return;
+            }
             self.error(
                 error["message"]
                     .as_str()
                     .unwrap_or("Backend request failed"),
             );
             let reconcile = match &pending {
-                Pending::Send { thread, .. } | Pending::Stop(thread) => Some(thread.clone()),
+                Pending::Send { thread, .. } | Pending::Stop { thread, .. } => Some(thread.clone()),
                 _ => None,
             };
             if let Some(thread) = reconcile {
@@ -5622,9 +6253,7 @@ impl Ui {
         }
         let result = &payload["result"];
         match pending {
-            // Handoffs are dispatched with their original backend and socket
-            // generation before selected-session response routing.
-            Pending::Release { .. } => {}
+            Pending::OtherPage { .. } => unreachable!("background catalog routed by backend"),
             Pending::Agents { .. } => {}
             Pending::Mcp { .. } => {}
             Pending::Tools(_) => {}
@@ -5640,8 +6269,10 @@ impl Ui {
                 {
                     Ok(page) => page,
                     Err(error) => {
-                        self.state.borrow_mut().catalog_loading = false;
-                        self.error(&error);
+                        self.catalog_failed(&error);
+                        if !self.state.borrow().archived {
+                            self.error(&error);
+                        }
                         self.update_composer();
                         return;
                     }
@@ -5649,6 +6280,8 @@ impl Ui {
                 {
                     let mut state = self.state.borrow_mut();
                     state.catalog_loading = false;
+                    let backend = state.backend.clone();
+                    state.archive_errors.remove(&backend);
                     let retained = state
                         .selected
                         .as_ref()
@@ -5658,33 +6291,13 @@ impl Ui {
                                     == Some(format!("{}:{}", state.backend, thread.id).as_str())
                         })
                         .cloned();
-                    if !append {
-                        state.threads.clear();
-                        state.catalog_truncated = false;
-                    }
-                    for agent in page.agents {
-                        let thread = agent.thread.clone();
-                        if !state.threads.iter().any(|t| t.id == thread.id) {
-                            if state.threads.len() < crate::agents::MAX_AGENTS {
-                                state.threads.push(thread);
-                            } else {
-                                state.catalog_truncated = true;
-                            }
-                        }
-                    }
+                    let State { pages, threads, .. } = &mut *state;
+                    pages.merge(threads, page, append);
                     if let Some(retained) = retained.filter(|retained| {
                         !state.threads.iter().any(|thread| thread.id == retained.id)
                     }) {
                         state.threads.insert(0, retained);
                     }
-                    if state.threads.len() >= crate::agents::MAX_AGENTS && page.cursor.is_some() {
-                        state.catalog_truncated = true;
-                    }
-                    state.cursor = if state.catalog_truncated {
-                        None
-                    } else {
-                        page.cursor
-                    };
                 }
                 self.render_sessions();
                 self.update_composer();
@@ -5693,12 +6306,20 @@ impl Ui {
                     "label",
                     if self.state.borrow().visibility.is_none() {
                         "Session visibility is unavailable; reload it in Settings"
-                    } else if self.state.borrow().catalog_truncated {
-                        "Session list limited to 10,000 entries; additional sessions are not loaded"
+                    } else if let Some(reason) = self
+                        .state
+                        .borrow()
+                        .pages
+                        .stopped
+                        .filter(|_| !self.state.borrow().archived)
+                    {
+                        reason
                     } else {
                         "Connected"
                     },
                 );
+                let backend = self.state.borrow().backend.clone();
+                self.return_from_archives(&backend);
                 let restore = self.state.borrow_mut().restore_selection.take();
                 if let Some(thread) = restore {
                     if self.state.borrow().selected.is_none() {
@@ -5712,6 +6333,13 @@ impl Ui {
                     .iter()
                     .filter_map(|model| model["model"].as_str().map(str::to_owned))
                     .collect::<Vec<_>>();
+                let tier_catalogs = entries
+                    .iter()
+                    .filter(|m| {
+                        m["serviceTiers"].is_array() || m["additionalSpeedTiers"].is_array()
+                    })
+                    .filter_map(|m| m["model"].as_str().map(str::to_owned))
+                    .collect();
                 let fast_models = entries
                     .iter()
                     .filter(|model| crate::turn_options::supports_fast(model))
@@ -5745,6 +6373,7 @@ impl Ui {
                     state.updating_options = true;
                     state.models = models;
                     state.fast_models = fast_models;
+                    state.tier_catalogs = tier_catalogs;
                     state.default_model = default_model;
                     state.model_efforts = model_efforts;
                 }
@@ -5777,8 +6406,8 @@ impl Ui {
                         .and_then(|s| s.as_ref().ok())
                         .map(|agent| agent.thread.clone())
                     {
-                        self.title.set_title(&thread.title);
-                        crate::i18n_ui::literal(&self.title, "subtitle", &thread.cwd);
+                        crate::i18n_ui::literal(&self.title, "label", &thread.title);
+                        crate::i18n_ui::literal(&self.subtitle, "label", &thread.cwd);
                         let mut state = self.state.borrow_mut();
                         state.reference_selection =
                             Some(format!("{}:{}", state.backend, thread.id));
@@ -5805,13 +6434,17 @@ impl Ui {
                         .and_then(|summary| summary.as_ref().ok())
                         .map(|agent| agent.thread.clone())
                     {
-                        self.title.set_title(&thread.title);
-                        crate::i18n_ui::literal(&self.title, "subtitle", &thread.cwd);
-                        if !state
+                        crate::i18n_ui::literal(&self.title, "label", &thread.title);
+                        crate::i18n_ui::literal(&self.subtitle, "label", &thread.cwd);
+                        if let Some(row) = state
                             .threads
-                            .iter()
-                            .any(|candidate| candidate.id == thread.id)
+                            .iter_mut()
+                            .find(|candidate| candidate.id == thread.id)
                         {
+                            // Direct reads can carry a newer title than the list.
+                            row.title.clone_from(&thread.title);
+                            row.cwd.clone_from(&thread.cwd);
+                        } else {
                             state.threads.insert(0, thread.clone());
                         }
                         state.reference_selection =
@@ -5842,8 +6475,12 @@ impl Ui {
                         active.as_deref(),
                         lifecycle.active_shell,
                     );
+                    let archived = state.archived;
                     if let Some(entry) = state.queues.entries.get_mut(&key) {
-                        entry.connected = true;
+                        entry.connected = !archived;
+                        if archived {
+                            entry.pause("Session archived");
+                        }
                         if entry.flight.is_none() {
                             entry.active = active.is_some();
                             entry.released = active.is_none();
@@ -5855,23 +6492,19 @@ impl Ui {
                         .or(result.pointer("/thread/model").and_then(Value::as_str))
                         .unwrap_or("")
                         .into();
-                    state.session_tier = result["serviceTier"]
-                        .as_str()
-                        .or(result
-                            .pointer("/thread/serviceTier")
-                            .and_then(Value::as_str))
-                        .unwrap_or("")
-                        .into();
                     let key = format!("{}:{id}", state.backend);
-                    let active = state.active_turn.is_some();
-                    state.loaded_sessions.insert(key.clone());
-                    state.activity.entry(key).or_default().read(active);
+                    if !state.archived {
+                        state.loaded_sessions.insert(key.clone());
+                        state.activity.entry(key).or_default().read(active);
+                    }
                     state.render_dirty = true;
                 }
                 crate::i18n_ui::bind(
                     &self.status,
                     "label",
-                    if self.state.borrow().active_turn.is_some() {
+                    if self.state.borrow().archived {
+                        "Archived"
+                    } else if self.state.borrow().active_turn.is_some() {
                         "Working…"
                     } else {
                         "Connected"
@@ -5894,7 +6527,12 @@ impl Ui {
                         state.threads.insert(0, thread.clone());
                     }
                     self.render_sessions();
-                    // A newly started thread is already prepared in this App Server process.
+                    // Creation is asynchronous. An edit may have started after
+                    // the request. Keep that editor and the current selection.
+                    if !self.can_leave_workspace() {
+                        return;
+                    }
+                    self.leave_workspace();
                     self.stash_current();
                     self.state.borrow_mut().reconnecting = None;
                     self.state.borrow_mut().selected = Some(thread.clone());
@@ -5903,14 +6541,13 @@ impl Ui {
                     self.state.borrow_mut().active_turn = None;
                     self.state.borrow_mut().session_model =
                         result["model"].as_str().unwrap_or("").into();
-                    self.state.borrow_mut().session_tier =
-                        result["serviceTier"].as_str().unwrap_or("").into();
                     self.state.borrow_mut().loading = false;
                     self.state.borrow_mut().history_verified = true;
                     self.state.borrow_mut().history_changes.settled();
-                    self.title.set_title(&thread.title);
-                    crate::i18n_ui::literal(&self.title, "subtitle", &thread.cwd);
+                    crate::i18n_ui::literal(&self.title, "label", &thread.title);
+                    crate::i18n_ui::literal(&self.subtitle, "label", &thread.cwd);
                     self.composer.buffer().set_text("");
+                    self.restore_workspace();
                     self.reset_search_context();
                     self.chat_diagrams.reset();
                     self.transcript.remove_all();
@@ -5970,10 +6607,11 @@ impl Ui {
                     {
                         if let Some(turn) = result.pointer("/turn/id").and_then(Value::as_str) {
                             let mut state = self.state.borrow_mut();
-                            if !state
-                                .activity
-                                .get(&key)
-                                .is_some_and(|activity| activity.finished(turn))
+                            if state.active_turn.as_deref().is_none_or(|id| id == turn)
+                                && !state
+                                    .activity
+                                    .get(&key)
+                                    .is_some_and(|activity| activity.finished(turn))
                             {
                                 state.active_turn = Some(turn.into());
                             }
@@ -5982,18 +6620,16 @@ impl Ui {
                 }
                 self.update_composer();
             }
-            Pending::Stop(thread) => {
-                if self
-                    .state
-                    .borrow()
-                    .selected
-                    .as_ref()
-                    .is_some_and(|t| t.id == thread)
-                {
+            Pending::Stop { turn, .. } => {
+                // The terminal event may precede this RPC acknowledgment.
+                if self.state.borrow().active_turn.as_deref() == Some(turn.as_str()) {
                     crate::i18n_ui::bind(&self.status, "label", "Interrupt requested…");
                 }
             }
             Pending::SessionMutation { thread, kind, name } => {
+                if matches!(kind, "archive" | "restore" | "delete") {
+                    self.local_menu.archive_count(None);
+                }
                 if kind == "fork" {
                     let options = self.state.borrow().options.clone();
                     self.response(Pending::Create, payload, prepared);
@@ -6014,6 +6650,34 @@ impl Ui {
                     self.refresh();
                     return;
                 }
+                if kind == "restore" {
+                    // A confirmed unarchive can predate the first page of the normal catalog.
+                    let restored = {
+                        let mut s = self.state.borrow_mut();
+                        s.before_archives = None;
+                        s.selected
+                            .clone()
+                            .filter(|t| t.id == thread)
+                            .map(|t| (s.backend.clone(), t))
+                    };
+                    self.scope.set_selected(0);
+                    if let Some((backend, thread)) = restored {
+                        // Some servers return a fresh title or project on restore.
+                        let thread = prepared
+                            .thread_summary
+                            .and_then(Result::ok)
+                            .filter(|a| a.thread.id == thread.id)
+                            .map(|a| a.thread.clone())
+                            .unwrap_or(thread);
+                        let mut s = self.state.borrow_mut();
+                        s.reference_selection = Some(format!("{backend}:{}", thread.id));
+                        s.threads.push(thread.clone());
+                        drop(s);
+                        self.choose_entry(&backend, thread);
+                        self.render_sessions();
+                    }
+                    return;
+                }
                 if kind == "rename" {
                     let mut state = self.state.borrow_mut();
                     for candidate in &mut state.threads {
@@ -6027,12 +6691,19 @@ impl Ui {
                         .filter(|selected| selected.id == thread)
                     {
                         selected.title = name;
-                        self.title.set_title(&selected.title);
+                        crate::i18n_ui::literal(&self.title, "label", &selected.title);
                     }
                     drop(state);
                     self.render_sessions();
                 } else {
                     let key = format!("{}:{thread}", self.state.borrow().backend);
+                    if self.workspace_owner().as_ref() == Some(&key) {
+                        self.leave_workspace();
+                    }
+                    if kind == "delete" {
+                        self.session_workspaces.borrow_mut().forget(&key);
+                        self.terminal.forget(&key);
+                    }
                     {
                         let mut state = self.state.borrow_mut();
                         if matches!(kind, "delete" | "archive") {
@@ -6044,6 +6715,7 @@ impl Ui {
                             }
                         }
                         if kind == "delete" {
+                            state.tiers.delete(&key);
                             state.images.forget(&key);
                             state.references.forget(&key);
                             state.policies.forget(&key);
@@ -6094,8 +6766,8 @@ impl Ui {
                         });
                     }
                     self.composer.buffer().set_text("");
-                    self.title.set_title("Codex Thread Studio");
-                    self.title.set_subtitle("Choose a session");
+                    crate::i18n_ui::literal(&self.title, "label", "Codex Thread Studio");
+                    crate::i18n_ui::literal(&self.subtitle, "label", "Choose a session");
                     self.command(Command::Preferences(json!({"selectedSession":""})));
                     self.catalog(false);
                     self.render_sessions();
@@ -6162,11 +6834,18 @@ impl Ui {
             match model::text(params, "state") {
                 "ready" => {
                     self.state.borrow_mut().ready = true;
+                    let requested = self.state.borrow_mut().create_after_connect.take();
+                    if let Some((generation, cwd)) = requested {
+                        if self.state.borrow().socket_generation == generation {
+                            self.rpc(Pending::Create, "thread/start", json!({"cwd":cwd}));
+                        }
+                    }
                     crate::i18n_ui::bind(&self.status, "label", "Connected");
                     self.catalog(false);
                     self.rpc(Pending::Models, "model/list", json!({"limit":100}));
                 }
                 "error" | "stopped" => {
+                    self.state.borrow_mut().create_after_connect = None;
                     self.state.borrow_mut().ready = false;
                     self.error(
                         params["message"]
@@ -6219,7 +6898,14 @@ impl Ui {
         match method {
             "turn/started" => crate::i18n_ui::bind(&self.status, "label", "Working…"),
             "turn/completed" => {
-                crate::i18n_ui::bind(&self.status, "label", "Connected · Turn complete")
+                let status = match params.pointer("/turn/status").and_then(Value::as_str) {
+                    Some("interrupted" | "cancelled" | "canceled") => {
+                        "Connected · Turn interrupted"
+                    }
+                    Some("failed") => "Connected · Turn failed",
+                    _ => "Connected · Turn complete",
+                };
+                crate::i18n_ui::bind(&self.status, "label", status)
             }
             "error" => self.error(
                 params
@@ -6236,9 +6922,9 @@ impl Ui {
         self.sync_resources();
         self.session_map.sync();
         let history_scroll = self.history_pages.take_scroll();
+        let first = self.transcript.n_items() == 0;
         let (items, follow, context) = {
-            let adjustment = self.transcript_scroll.vadjustment();
-            let follow = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 80.0;
+            let follow = self.transcript_navigation.should_follow_tail(first);
             let mut state = self.state.borrow_mut();
             state.render_dirty = false;
             // Live events update the authoritative tail but never reconcile or
@@ -6261,7 +6947,8 @@ impl Ui {
                     }),
             )
         };
-        crate::chat_ui::reconcile(&self.transcript, &items);
+        let active = self.state.borrow().active_turn.clone();
+        crate::chat_ui::reconcile_turns(&self.transcript, &items, active.as_deref());
         self.turn_navigation.refresh(context, &items);
         self.sync_turn_unread();
         let router_scroll = history_scroll.or_else(|| self.router.borrow_mut().scroll.take());
@@ -6277,7 +6964,7 @@ impl Ui {
                 &self.transcript_scroll,
                 true,
             );
-        } else if follow {
+        } else if !self.restore_chat_position(first) && follow {
             self.transcript_navigation
                 .follow_tail(&self.transcript_view, &self.transcript_scroll);
         }
@@ -6346,7 +7033,10 @@ impl Ui {
     }
 
     fn new_session(self: &Rc<Self>) {
-        if !self.state.borrow().ready || self.state.borrow().session_mutation {
+        if !self.can_leave_workspace() {
+            return;
+        }
+        if self.state.borrow().backends.is_empty() || self.state.borrow().session_mutation {
             self.error("Connect a backend before creating a session.");
             return;
         }
@@ -6392,7 +7082,24 @@ impl Ui {
         });
         row.append(&path);
         row.append(&browse);
-        dialog.set_extra_child(Some(&row));
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let backends = self.state.borrow().backends.clone();
+        let names = backends
+            .iter()
+            .map(|b| format!("{} · {}", b.badge(), b.name))
+            .collect::<Vec<_>>();
+        let selector =
+            gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        crate::i18n_ui::accessible_label(&selector, "Backend");
+        selector.set_selected(
+            backends
+                .iter()
+                .position(|b| b.id == self.state.borrow().backend)
+                .unwrap_or(0) as u32,
+        );
+        fields.append(&selector);
+        fields.append(&row);
+        dialog.set_extra_child(Some(&fields));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("create", "Create");
         crate::i18n_ui::response(&dialog, "cancel", "Cancel");
@@ -6420,6 +7127,25 @@ impl Ui {
             if !std::path::Path::new(&cwd).is_absolute() {
                 ui.error("Choose an absolute project directory.");
                 return;
+            }
+            let Some(target) = backends.get(selector.selected() as usize) else {
+                return;
+            };
+            let ready = ui.state.borrow().backend_ready.contains(&target.id);
+            ui.state.borrow_mut().before_archives = None;
+            ui.scope.set_selected(0);
+            ui.search.set_text("");
+            if target.id != backend || !ready {
+                ui.connect_backend(target.clone(), !ready);
+                let mut state = ui.state.borrow_mut();
+                if state.backend != target.id || ui.gateway_stopped.get() {
+                    return;
+                }
+                state.restore_selection = None;
+                if !ready {
+                    state.create_after_connect = Some((state.socket_generation, cwd));
+                    return;
+                }
             }
             ui.rpc(Pending::Create, "thread/start", json!({"cwd":cwd}));
         });
@@ -6486,13 +7212,25 @@ mod smoke {
             return Err("Delayed native send was not started".into());
         }
         ui.select(sibling);
-        until(|| !ui.state.borrow().loading && ui.send.is_sensitive()).await?;
+        // A cached sibling may be ready before the offscreen send is
+        // acknowledged. Wait for that request, then inspect its draft.
+        until(|| {
+            let state = ui.state.borrow();
+            !state.loading
+                && ui.send.is_sensitive()
+                && !state.pending.values().any(|pending| {
+                    pending.backend == "codex"
+                        && matches!(&pending.action, Pending::Send {thread,text,..}
+                if thread=="native-smoke-thread" && text=="native-smoke-delayed-send")
+                })
+        })
+        .await?;
         if ui
             .state
             .borrow()
             .drafts
             .get("codex:native-smoke-thread")
-            .is_some_and(|draft| draft == "native-smoke-delayed-send")
+            .is_some_and(|draft| draft.text == "native-smoke-delayed-send")
         {
             return Err("A late send acknowledgement left submitted text in the old draft".into());
         }
@@ -6602,32 +7340,18 @@ mod smoke {
         }
         ui.restore_session();
         until(|| {
-            !ui.state.borrow().session_mutation
-                && !ui.state.borrow().catalog_loading
-                && ui.state.borrow().selected.is_none()
+            let s = ui.state.borrow();
+            !s.session_mutation
+                && !s.catalog_loading
+                && !s.archived
+                && !s.loading
+                && s.options_loaded
+                && s.selected
+                    .as_ref()
+                    .is_some_and(|t| t.id == "native-fork-thread")
+                && s.threads.iter().any(|t| t.id == "native-fork-thread")
         })
         .await?;
-        ui.scope.set_selected(0);
-        until(|| {
-            !ui.state.borrow().catalog_loading
-                && ui
-                    .state
-                    .borrow()
-                    .threads
-                    .iter()
-                    .any(|thread| thread.id == "native-fork-thread")
-        })
-        .await?;
-        let fork = ui
-            .state
-            .borrow()
-            .threads
-            .iter()
-            .find(|thread| thread.id == "native-fork-thread")
-            .cloned()
-            .unwrap();
-        ui.select(fork);
-        until(|| !ui.state.borrow().loading && ui.state.borrow().options_loaded).await?;
         ui.delete_session();
         dialog("Delete session permanently?")
             .ok_or("Native delete confirmation missing")?
@@ -6725,7 +7449,7 @@ mod smoke {
         ui.composer.buffer().set_text("native-smoke-background");
         ui.submit();
         until(|| !ui.state.borrow().sending && ui.state.borrow().active_turn.is_some()).await?;
-        ui.backend.set_selected(index as u32);
+        ui.switch_registered(index);
         until(|| {
             ui.state.borrow().ready
                 && ui
@@ -6771,8 +7495,8 @@ mod smoke {
         if ui.state.borrow().backend != "opencode" {
             return Err("Background approval changed the selected backend".into());
         }
-        until(|| ui.state.borrow().pins_loaded && ui.pin.is_sensitive()).await?;
-        ui.pin.emit_clicked();
+        until(|| ui.state.borrow().pins_loaded && ui.pin.is_enabled()).await?;
+        ui.pin.activate(None);
         until(|| {
             !ui.state.borrow().pin_pending
                 && ui
@@ -6782,7 +7506,7 @@ mod smoke {
                     .contains(&"opencode:native-oc-thread".into())
         })
         .await?;
-        ui.pin.emit_clicked();
+        ui.pin.activate(None);
         until(|| {
             !ui.state.borrow().pin_pending
                 && !ui
@@ -6792,8 +7516,12 @@ mod smoke {
                     .contains(&"opencode:native-oc-thread".into())
         })
         .await?;
-        ui.pin.emit_clicked();
-        until(|| !ui.state.borrow().pin_pending && ui.pin.is_active()).await?;
+        ui.pin.activate(None);
+        until(|| {
+            !ui.state.borrow().pin_pending
+                && ui.pin.state().and_then(|v| v.get::<bool>()) == Some(true)
+        })
+        .await?;
         ui.composer.buffer().set_text("native-oc-fast");
         ui.submit();
         until(|| {
@@ -6966,7 +7694,7 @@ mod smoke {
             .iter()
             .position(|backend| backend.id == "codex")
             .unwrap();
-        ui.backend.set_selected(codex_index as u32);
+        ui.switch_registered(codex_index);
         until(|| ui.state.borrow().ready && ui.state.borrow().backend == "codex").await?;
         std::fs::write(
             directory.join("release-native-oc-background.flag"),
@@ -6980,27 +7708,40 @@ mod smoke {
                 .get("opencode:native-oc-thread")
                 .is_some_and(|activity| activity.attention && !activity.active)
         })
-        .await?;
-        let expected_attention = {
-            let state = ui.state.borrow();
-            state
-                .threads
-                .iter()
-                .filter(|thread| {
-                    state
-                        .loaded_sessions
-                        .contains(&format!("codex:{}", thread.id))
-                })
-                .count()
-        };
+        .await
+        .map_err(|_| "Background OpenCode session did not become idle with unread activity")?;
+        // Attention covers the loaded workset across all visible providers.
+        // Counts alone cannot catch a missing row replaced by a cold session.
         ui.scope.set_selected(4);
         until(|| {
-            !ui.state.borrow().catalog_loading
-                && ui.sessions.n_items() as usize == expected_attention
+            let state = ui.state.borrow();
+            if state.catalog_loading || state.other_catalogs.values().any(|c| c.pending.is_some()) {
+                return false;
+            }
+            let Some(filter) = state.visibility.as_ref() else {
+                return false;
+            };
+            let expected = state
+                .catalog_rows()
+                .into_iter()
+                .filter(|row| row.loaded && !filter.hidden(&row.thread.cwd))
+                .map(|row| (row.backend, row.thread.id))
+                .collect::<std::collections::HashSet<_>>();
+            let visible = (0..ui.sessions.n_items())
+                .filter_map(|i| {
+                    let item = ui.sessions.item(i).and_downcast::<glib::BoxedAnyObject>()?;
+                    let entry = item.borrow::<mixed_catalog::Entry>();
+                    Some((entry.backend.clone(), entry.thread.id.clone()))
+                })
+                .collect::<std::collections::HashSet<_>>();
+            visible.len() == ui.sessions.n_items() as usize
+                && visible.contains(&("opencode".into(), "native-oc-thread".into()))
+                && visible == expected
         })
-        .await?;
+        .await
+        .map_err(|_| "Mixed Attention differs from the visible loaded workset")?;
         ui.scope.set_selected(0);
-        ui.backend.set_selected(index as u32);
+        ui.switch_registered(index);
         until(|| {
             ui.state.borrow().ready
                 && !ui.state.borrow().catalog_loading
@@ -7790,7 +8531,7 @@ mod smoke {
                                 &directory,
                                 || ui.window.close(),
                                 |dialog| {
-                                    capture_dialog(
+                                    capture_panel(
                                         dialog,
                                         &directory.join("favorites-save-viewer.png"),
                                     )
@@ -8187,7 +8928,7 @@ mod smoke {
                                 ui.sessions
                                     .item(i)
                                     .and_downcast::<glib::BoxedAnyObject>()
-                                    .map(|o| o.borrow::<Thread>().id.clone())
+                                    .map(|o| o.borrow::<mixed_catalog::Entry>().thread.id.clone())
                             })
                             .collect::<HashSet<_>>()
                     };
@@ -8208,14 +8949,14 @@ mod smoke {
                         let timer=glib::timeout_add_local(Duration::from_millis(10),move||{t.set(t.get()+1);m.set(m.get().max(p.replace(std::time::Instant::now()).elapsed().as_millis()));glib::ControlFlow::Continue});
                         let started=std::time::Instant::now();
                         let tested:Result<(),String>=async{
-                            while ui.state.borrow().cursor.is_some(){
+                            while ui.state.borrow().pages.next.is_some(){
                                 until(||ui.more.is_sensitive()).await?;
                                 let before=ui.state.borrow().threads.len();ui.more.emit_clicked();
                                 until(||ui.state.borrow().threads.len()>before).await?;
                             }
                             let expected=if phase=="restore" {9998}else{9999};
                             until(||ui.sessions.n_items()==expected&&!ui.more.is_visible()).await?;
-                            if !ui.state.borrow().catalog_truncated||!ui.status.text().contains("10,000"){return Err("Catalog budget was not disclosed".into());}
+                            if ui.state.borrow().pages.stopped.is_none()||!ui.status.text().contains("10,000"){return Err("Catalog budget was not disclosed".into());}
                             Ok(())
                         }.await;
                         timer.remove();tested?;
@@ -8278,7 +9019,7 @@ mod smoke {
                     ui.event(Event::SessionRows {
                         serial: stale,
                         result: Ok(crate::session_list::Projection {
-                            rows: vec![Thread::from_value(&json!({"id":"foreign-stale","cwd":"/foreign"})).unwrap()],
+                            rows: vec![crate::session_list::Row{thread:Thread::from_value(&json!({"id":"foreign-stale","cwd":"/foreign"})).unwrap(),backend:"codex".into(),loaded:false,status:None}],
                             ..Default::default()
                         }),
                     });
@@ -8455,8 +9196,10 @@ mod smoke {
                     let settings = ui.settings.borrow().clone().unwrap();
                     let panel = settings.smoke_appearance();
                     let mut value = panel.smoke_test(&directory, phase == "restore").await?;
-                    panel.dialog.force_close();
                     if phase != "restore" {
+                        until(|| ui.settings.borrow().is_none()).await?;
+                        ui.open_settings();
+                        let settings = ui.settings.borrow().clone().unwrap();
                         let project = directory.join("project");
                         ui.activate_reference_from(
                             "diagram-settings.md",
@@ -8466,7 +9209,7 @@ mod smoke {
                         value["diagramPreferences"] = diagrams
                             .smoke_diagram_styles(&ui.chat_diagrams, &ui.reader, &directory)
                             .await?;
-                        diagrams.dialog.force_close();
+                        settings.dialog.force_close();
                     } else {
                         let snapshot = ui.appearance.snapshot.borrow().clone().unwrap();
                         if snapshot.values["mermaidFontSize"] != 20
@@ -8480,7 +9223,6 @@ mod smoke {
                         value["diagramPreferencesRestored"] = json!(true);
                     }
                     // Capture flushes the actual style/layout frame before reading Pango.
-                    panel.dialog.force_close();
                     settings.dialog.force_close();
                     capture(&ui.window, &directory.join("appearance-applied.png"));
                     let font = ui
@@ -8575,7 +9317,7 @@ mod smoke {
                             }else{ui.open_annotations();}
                             until(||ui.annotations.borrow().is_some()).await?;
                             let panel=ui.annotations.borrow().clone().unwrap();
-                            let (source,quote)=panel.smoke_provider("table",restore,|dialog|capture_dialog(dialog,&directory.join("annotations.png"))).await?;
+                            let (source,quote)=panel.smoke_provider("table",restore,|dialog|capture_panel(dialog,&directory.join("annotations.png"))).await?;
                             if !restore {
                                 let prompt=ui.composer_text();
                                 if !prompt.contains(&quote) || !prompt.contains("Explain this passage 中文😀") || !prompt.contains("header") || kind=="sql" && (!prompt.contains("SQL result cell") || !prompt.contains("SELECT note AS quoted") || prompt.contains("not the selected result")) {return Err("Table prompt lost its quote or query provenance".into());}
@@ -8657,12 +9399,12 @@ mod smoke {
                         let panel = ui.annotations.borrow().clone().unwrap();
                         let (source, quote) = panel
                             .smoke_provider(&provider, restore, |dialog| {
-                                capture_dialog(dialog, &directory.join("annotations.png"))
+                                capture_panel(dialog, &directory.join("annotations.png"))
                             })
                             .await?;
                         if !restore {
                             let message = ui.composer_text();
-                            if message.matches("Please address every comment").count() != 1
+                            if message.matches(crate::annotations::default_template(crate::language::current_locale()).lines().next().unwrap()).count() != 1
                                 || !message.contains("Explain this passage 中文😀")
                                 || !message.contains(&quote)
                                 || provider == "epub" && !message.contains("epubcfi(")
@@ -8715,7 +9457,7 @@ mod smoke {
                                         .set_text("Keep my newer composer draft 中文😀")
                                 },
                                 |dialog| {
-                                    capture_dialog(
+                                    capture_panel(
                                         dialog,
                                         &directory.join("annotations-submit.png"),
                                     )
@@ -8733,12 +9475,12 @@ mod smoke {
                     }
                     let value = panel
                         .smoke_test(restore, &directory, |dialog| {
-                            capture_dialog(dialog, &directory.join("annotations.png"))
+                            capture_panel(dialog, &directory.join("annotations.png"))
                         })
                         .await?;
                     if !restore {
                         let message = ui.composer_text();
-                        if message.matches("Please address every comment").count() != 1
+                        if message.matches(crate::annotations::default_template(crate::language::current_locale()).lines().next().unwrap()).count() != 1
                             || !message.contains("/ line 3")
                             || !message.contains("Please clarify 中文😀")
                             || !message.contains("Keep all rows.")
@@ -8761,7 +9503,7 @@ mod smoke {
                 );
                 let panel = ui.annotations.borrow().clone();
                 if let Some(panel) = panel {
-                    panel.dialog.force_close();
+                    panel.panel.force_close();
                 }
                 ui.window.close();
             });
@@ -8811,8 +9553,8 @@ mod smoke {
                 ui.activate_reference_from("sample.epub", &project.to_string_lossy());
                 let result = ui
                     .epub
-                    .smoke_book_search(&project, |dialog, name| {
-                        capture_mapped_dialog(dialog, &directory.join(name))
+                    .smoke_book_search(&project, async |dialog, name| {
+                        capture_painted_dialog(dialog, &directory.join(name)).await
                     })
                     .await;
                 let value = result.unwrap_or_else(|error| json!({"ok":false,"error":error}));
@@ -8982,11 +9724,20 @@ mod smoke {
             glib::spawn_future_local(async move {
                 let result = async {
                     let project = directory.join("project");
+                    let shell_start = std::time::Instant::now();
+                    let shell_ms = if std::env::var_os("STUDIO_GNOME_SMOKE_AFTER_FRAME").is_some() {
+                        crate::window_capture::next_frame(&ui.window).await?;
+                        Some(shell_start.elapsed().as_millis())
+                    } else {
+                        None
+                    };
+                    let pulse = crate::acceptance_wait::Pulse::start();
                     ui.activate_reference_from("sample.png", &project.to_string_lossy());
                     let viewer = ui
                         .image_viewer
-                        .smoke_test(&project, |name| capture(&ui.window, &directory.join(name)))
+                        .smoke_test(&project, pulse, |name| capture(&ui.window, &directory.join(name)))
                         .await?;
+                    let renderer = ui.window.renderer().map(|r| r.type_().name().to_string());
                     let animation=ui.image_viewer.smoke_animation(&project,&directory).await?;
                     ui.reader.open_project_path(&project,&project.join("animation-gif.md"),None,None);
                     let snapshot_animation=ui.images.smoke_snapshot_animation(&ui.reader,&ui.image_viewer,&project,&directory).await?;
@@ -9005,7 +9756,7 @@ mod smoke {
                         .await?;
                     let animated_chat=ui.images.smoke_chat_animation(&ui.window,&project,ui.document_sender.clone(),&directory).await?;
                     capture(&ui.window, &directory.join("image-inline.png"));
-                    Ok::<_, String>(json!({"ok":true,"viewer":viewer,"animation":animation,"snapshotAnimation":snapshot_animation,"animatedChat":animated_chat,"inline":inline,"chat":chat}))
+                    Ok::<_, String>(json!({"ok":true,"shellFirstFrameMs":shell_ms,"renderer":renderer,"viewer":viewer,"animation":animation,"snapshotAnimation":snapshot_animation,"animatedChat":animated_chat,"inline":inline,"chat":chat}))
                 }
                 .await;
                 let value = match result {
@@ -9294,7 +10045,7 @@ mod smoke {
                                 glib::timeout_future(Duration::from_millis(25)).await;
                             }
                             let view = ui.history_context.borrow().clone().unwrap();
-                            capture_dialog(&view.dialog,&directory.join("historical-context.png"));
+                            capture_painted_dialog(&view.dialog,&directory.join("historical-context.png")).await?;
                             let unchanged = { let state=ui.state.borrow(); state.selected==before.0 && state.active_turn==before.1 && state.items.iter().map(|item|item.id.clone()).collect::<Vec<_>>()==before.2 && ui.composer_text()==before.3 };
                             if !unchanged { return Err("Historical navigation modified the live conversation".to_owned()); }
                             view.dialog.close(); ui.finder.close(); ui.finder.clear();
@@ -9336,8 +10087,8 @@ mod smoke {
                             };
                             button.emit_clicked();
                             let library=ui.favorites.borrow().clone().ok_or("Native favorites did not open")?;
-                            let saved=library.smoke_save(&ui.window,|dialog,name|capture_dialog(dialog,&directory.join(name))).await?;
-                            library.dialog.close();
+                            let saved=library.smoke_save(&ui.window,|dialog,name|capture_panel(dialog,&directory.join(name))).await?;
+                            library.panel.close();
                             let start=Instant::now();while ui.favorites.borrow().is_some(){if start.elapsed()>Duration::from_secs(5){return Err("Favorites did not close after saving".to_owned());}glib::timeout_future(Duration::from_millis(25)).await;}
                             let label=find_widget::<gtk::Label>(ui.toast.upcast_ref(),&|label|label.text().starts_with("This response uses GTK4")).ok_or("Selectable native response text was not mounted")?;
                             let text=label.text();let offset=text.find("GTK4").ok_or("Missing selection text")?;let offset=text[..offset].chars().count() as i32;
@@ -9347,22 +10098,20 @@ mod smoke {
                             library.smoke_export(&saved,&directory.join("favorites-export.md")).await?;
                             let start=Instant::now();while !ui.history_context.borrow().as_ref().is_some_and(|view|view.contains("history-message")){if start.elapsed()>Duration::from_secs(5){return Err("Favorite source did not open in historical context".to_owned());}glib::timeout_future(Duration::from_millis(25)).await;}
                             let view=ui.history_context.borrow().clone().unwrap();
-                            crate::window_capture::ready(&view.dialog.child().ok_or("History context has no content")?).await?;
-                            capture_dialog(&view.dialog,&directory.join("favorite-context.png"));view.dialog.close();
+                            capture_painted_dialog(&view.dialog,&directory.join("favorite-context.png")).await?;view.dialog.close();
                             let unchanged={let state=ui.state.borrow();state.selected==before.0&&state.active_turn==before.1&&state.items.iter().map(|item|item.id.clone()).collect::<Vec<_>>()==before.2&&ui.composer_text()==before.3};
                             if !unchanged{return Err("Favorites changed the live conversation or draft".to_owned());}
                             Ok::<_,String>(json!({"ok":true,"messageAction":true,"selectionAction":true,"metadataRoundTrip":true,"sharedStorage":true,"copy":true,"previewSource":true,"cancelClose":true,"discardEdit":true,"failedSaveRetention":true,"confirmedDelete":true,"export":true,"sourceContext":true,"liveConversationUnchanged":true}))
                         }.await;
                         let favorites_result=match favorites_result{Ok(value)=>value,Err(error)=>json!({"ok":false,"error":error})};
                         let _=std::fs::write(directory.join("favorites.json"),serde_json::to_vec_pretty(&favorites_result).unwrap());
-                        let library=ui.favorites.borrow_mut().take();if let Some(library)=library{library.dialog.force_close();}
+                        let library=ui.favorites.borrow_mut().take();if let Some(library)=library{library.panel.force_close();}
                         let opencode_source=async {
                             let favorite:crate::favorites::Favorite=serde_json::from_value(json!({"id":"native-readonly-other-source","scope":"message","backend":"opencode","threadId":"native-oc-other-thread","threadTitle":"Other OpenCode source","projectPath":directory.join("project").to_string_lossy(),"turnId":"oc-old-user","itemId":"oc-old-answer-part","title":"Earlier OpenCode answer","question":"An earlier question","content":"native-oc-old-marker 中文😀 ","note":"","tags":[],"createdAt":"2026-10-24T00:00:00Z"})).map_err(|error|error.to_string())?;
                             ui.open_favorite_source(favorite);
                             let start=Instant::now();while !ui.history_context.borrow().as_ref().is_some_and(|view|view.contains("oc-old-answer-part")){if start.elapsed()>Duration::from_secs(6){return Err("Other-session OpenCode favorite source did not load older pages".to_owned());}glib::timeout_future(Duration::from_millis(25)).await;}
                             let context=ui.history_context.borrow().clone().unwrap();
-                            crate::window_capture::ready(&context.dialog.child().ok_or("History context has no content")?).await?;
-                            capture_dialog(&context.dialog,&directory.join("opencode-favorite-context.png"));context.dialog.close();
+                            capture_painted_dialog(&context.dialog,&directory.join("opencode-favorite-context.png")).await?;context.dialog.close();
                             let unchanged={let state=ui.state.borrow();state.backend=="codex"&&state.selected==before.0&&state.active_turn==before.1&&state.items.iter().map(|item|item.id.clone()).collect::<Vec<_>>()==before.2&&ui.composer_text()==before.3};
                             if !unchanged{return Err("Cross-backend source navigation modified the live Codex session".to_owned());}
                             Ok::<_,String>(json!({"ok":true,"otherBackend":true,"otherSession":true,"olderPages":true,"readOnly":true,"liveConversationUnchanged":true}))
@@ -9388,13 +10137,9 @@ mod smoke {
                         }.await;
                         let checkpoint=match &result {Ok(value)=>value.clone(),Err(error)=>json!({"ok":false,"error":error})};
                         let _=std::fs::write(directory.join("reader-checkpoint.json"),serde_json::to_vec_pretty(&checkpoint).unwrap());
-                        ui.show_tool("compare");
-                        let compared=ui.compare.smoke_test(&directory,|path|capture(&ui.window,path)).await;
-                        let comparison=match compared{Ok(value)=>value,Err(error)=>json!({"ok":false,"error":error})};
-                        let _=std::fs::write(directory.join("compare.json"),serde_json::to_vec_pretty(&comparison).unwrap());
                         ui.show_tool("terminal");
                         let terminal_result = ui
-                            .terminal
+                            .terminal.activate(&ui.workspace_owner().unwrap_or_default()).unwrap()
                             .smoke_test(&directory, || {
                                 capture(&ui.window, &directory.join("terminal.png"))
                             })
@@ -9494,7 +10239,7 @@ mod smoke {
                     breakpoint.add_setter(&ui.split, "collapsed", Some(&true.to_value()));
                     compact.add_breakpoint(breakpoint);
                     ui.window.set_content(None::<&gtk::Widget>);
-                    compact.set_content(Some(&ui.toast));
+                    compact.set_content(Some(&ui.split));
                     compact.present();
                     compact_window = Some(compact);
                     step = 7;
@@ -9527,6 +10272,25 @@ mod smoke {
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    // Mapping can precede the first nonblank Wayland frame. Keep the pixel
+    // check and give the real renderer time to finish without forcing layout.
+    pub(super) async fn capture_painted_dialog(
+        dialog: &adw::Dialog,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let content = dialog.child().ok_or("Dialog has no content")?;
+        crate::window_capture::ready(&content).await?;
+        for _ in 0..30 {
+            match capture_mapped_dialog(dialog, path) {
+                Err(message) if message == "Mapped dialog capture is blank" => {
+                    crate::window_capture::next_frame(&content).await?;
+                }
+                result => return result,
+            }
+        }
+        capture_mapped_dialog(dialog, path)
     }
 
     // Named theme colors need this compatibility accessor on our GTK 4.14 floor.
@@ -9570,6 +10334,13 @@ mod smoke {
     }
 
     // Named theme colors need this compatibility accessor on our GTK 4.14 floor.
+    pub(super) fn capture_panel(panel: &adw::BreakpointBin, path: &std::path::Path) {
+        let window = panel
+            .root()
+            .and_downcast::<gtk::Window>()
+            .expect("panel window");
+        capture(&window, path);
+    }
     pub(super) fn capture_dialog(dialog: &impl IsA<adw::Dialog>, path: &std::path::Path) {
         let dialog = dialog.as_ref();
         if let Err(error) = capture_mapped_dialog(dialog, path) {

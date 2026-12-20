@@ -52,6 +52,10 @@ def api_checks(executable,root):
         status,result=request('query',id=identity,sheet=0,sql='SELECT name, CAST(score AS INTEGER) AS score FROM data WHERE CAST(score AS INTEGER)>127 ORDER BY score DESC')
         assert status==200 and result['rows'][0][0]['text']=='row-129',result
         query=result['queryId']
+        status,chart=request('chart',id=identity,sheet=0,query=query,selection=dict(value=1,label=None))
+        assert status==200 and chart['fields']==['name','score'] and chart['points'][0]==dict(label='1',value=129),chart
+        assert request('chart',id=identity,sheet=0,query=query,selection=dict(value=1,label=0))[1]['points'][0]['label']=='row-129'
+        assert request('chart',id=identity,sheet=0,query=query,selection=dict(value=2,label=None))[0]==400
         comment=request('comment',id=identity,sheet=0,row=0,column=0,query=query)[1]
         assert comment['text']=='row-129' and comment['anchor']['range']=='A1' and comment['anchor']['header']=='name' and comment['anchor']['sql'].endswith('ORDER BY score DESC'),comment
         for sql in ['DELETE FROM data','PRAGMA table_info(data)',"ATTACH DATABASE '/tmp/unwanted.db' AS other",'SELECT * FROM data; SELECT * FROM data','SELECT char(0) FROM data']:
@@ -60,6 +64,7 @@ def api_checks(executable,root):
         assert request('page',id=identity,sheet=1,offset=0,query=query)[0]==400
         changed=request('query',id=identity,sheet=0,sql='SELECT COUNT(*) AS count FROM data')[1]
         assert changed['rows'][0][0]['text']=='130'
+        assert request('chart',id=identity,sheet=0,query=query)[0]==409
         assert request('page',id=identity,sheet=0,offset=0,query=query)[0]==409
         assert request('comment',id=identity,sheet=0,row=0,column=0,query=query)[0]==409
         assert request('format',sql='SELECT\n "name",\n "score"\nFROM data ORDER BY score',compact=True)[1]['sql']=='SELECT "name", "score"\nFROM data ORDER BY score'
@@ -100,7 +105,7 @@ def main():
     args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     native,gateway=map(lambda value:str(Path(value).resolve()),[args.native,args.gateway])
-    artifacts=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';artifacts.mkdir(parents=True,exist_ok=True)
+    artifacts=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke');artifacts.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix='tables-ui-',dir=artifacts));runtime.create_profile(root)
     project=root/'project'
     text=io.StringIO(newline='');writer=csv.writer(text,delimiter=';');writer.writerow(['name','score','note'])
@@ -117,7 +122,7 @@ def main():
         print(json.dumps({'ok':True,'artifacts':str(root),'tableApi':True,'nativeControls':'not requested'}))
         return
     backend=runtime.CODEX.replace("assert params['excludeTurns'] is True","pass").replace("    elif method=='turn/start':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:
+    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name;path.write_text(source);path.chmod(0o700)
     environment=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_TABLES='1')
     environment.pop('DISPLAY',None);environment.pop('XAUTHORITY',None)

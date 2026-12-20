@@ -145,6 +145,12 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             # Explicit interface avoids Accessible.get_text's GI name collision.
             return Atspi.Text.get_text(interface, 0, Atspi.Text.get_character_count(interface))
 
+    def conversation_text(expected):
+        # Read the rendered message in either a label or the continuous GTK
+        # text view. Session names and hidden controls cannot satisfy this.
+        return find(lambda a: showing(a) and a.get_role_name() in ('text', 'label')
+                    and (text(a) or '').rstrip('\n') == expected)
+
     def reader_preview(passage):
         # Whole-document Preview has one named native text surface; the legacy
         # diagnostic renderer exposes separate labels. Read actual text content.
@@ -410,9 +416,10 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         assert Atspi.EditableText.set_text_contents(search.get_editable_text_iface(), 'no release file matches')
         until('hidden Git selection', lambda: file_row() is None and diff() is None)
         stage_button = find(lambda a: a.get_name() == 'Stage file' and 'button' in a.get_role_name())
-        assert stage_button
-        stage_button.clear_cache()
-        assert not stage_button.get_state_set().contains(Atspi.StateType.SENSITIVE)
+        if stage_button:
+            stage_button.clear_cache()
+            assert not stage_button.get_state_set().contains(Atspi.StateType.SHOWING) or not stage_button.get_state_set().contains(Atspi.StateType.SENSITIVE)
+        until('empty review prompt',lambda:find(lambda a:a.get_name()=='No changes match this filter' and showing(a)))
         assert Atspi.EditableText.set_text_contents(search.get_editable_text_iface(), 'RELEASE.MD')
         until('case-insensitive Git file filter', file_row)
         select_file()
@@ -429,7 +436,13 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             return result.stdout == b'release.md\n'
 
         until('explicit native Git staging', staged)
-        until('staged file left unstaged view', lambda: file_row() is None)
+        until('staged file retained in All', lambda: file_row() and diff() is None and
+              find(lambda a:a.get_name()=='Staged' and a.get_role_name()=='label'
+                   and within(a,file_row()) and a.get_state_set().contains(Atspi.StateType.SHOWING)))
+        select_file()
+        until('staged file diff via All',lambda:diff() and '+'+SAVED in text(diff()) and
+              find(lambda a:a.get_name()=='Unstage file' and 'button' in a.get_role_name()
+                   and a.get_state_set().contains(Atspi.StateType.SENSITIVE)))
         assert document.read_text() == ORIGINAL + '\n' + SAVED + '\n'
         assert text(composer) == DRAFT
 
@@ -540,7 +553,8 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             ready='3000 × 1000 像素 · 预览 2048 × 683' if chinese else '3000 × 1000 pixels · Preview 2048 × 683'
             until('live image dimension status',lambda:find(lambda a:showing(a) and a.get_name()==ready))
             assert find(lambda a:showing(a) and a.get_name()==image_name),'Image filename was translated or formatted'
-            assert find(lambda a:showing(a) and a.get_name()==str(image_path)),'Image path was changed'
+            assert find(lambda a:showing(a) and a.get_name()==image_name and a.get_description()==str(image_path)), 'Full image path missing from file label'
+            assert find(lambda a:showing(a) and a.get_name()==image_path.parent.name and a.get_description()==str(image_path)), 'Image directory or full path changed'
             assert find(lambda a:showing(a) and a.get_name()=='125%' and 'button' in a.get_role_name()),'Language change reset image zoom'
             for name in (['打开图片','保存原始图片…'] if chinese else ['Open image','Save original image…']):
                 count=len(portal.calls);click(name)
@@ -604,7 +618,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         until('shared Chinese preference',lambda:json.loads(path.read_text()).get('language')=='zh-CN')
         until('live Chinese Send',lambda:find(lambda a:a.get_name()=='发送' and 'button' in a.get_role_name()))
         composer.clear_cache()
-        assert composer.get_name()=='输入消息。Ctrl+Enter 发送；Enter 换行。', 'Composer accessible instruction stayed English'
+        assert composer.get_name()=='输入消息。Enter 发送；Shift+Enter 换行。', 'Composer accessible instruction stayed English'
         assert text(composer)==DRAFT and document.read_text()==ORIGINAL
         question_controls('zh', False)
         settings=until('Chinese settings dialog',lambda:find(
@@ -620,7 +634,6 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         new_session_language(True)
         command_language(True)
         named_menu('zh')
-        comparison_language('zh')
         if git_review:
             main_menu_action('Git 审查', chinese=True)
             until('Chinese Git accessible search name',lambda:find(
@@ -641,7 +654,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         until('shared English preference',lambda:json.loads(path.read_text()).get('language')=='en-US')
         until('live English Send',lambda:find(lambda a:a.get_name()=='Send' and 'button' in a.get_role_name()))
         composer.clear_cache()
-        assert composer.get_name()=='Write a message. Ctrl+Enter sends; Enter starts a new line.'
+        assert composer.get_name()=='Write a message. Enter sends; Shift+Enter starts a new line.'
         assert text(composer)==DRAFT and document.read_text()==ORIGINAL
         question_controls('en', True)
         after=json.loads(path.read_text())
@@ -666,7 +679,6 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         until('closed installed history pager',lambda:not find(lambda a:showing(a) and a.get_name()=='Live' and 'button' in a.get_role_name()))
         assert text(composer)==DRAFT and document.read_text()==ORIGINAL
         named_menu('en')
-        comparison_language('en')
         # The image-only workspace intentionally removes hidden conversation
         # widgets from AT-SPI. Exercise its live bindings independently, keeping
         # the preceding modal input/history/composer coverage unchanged.
@@ -683,28 +695,6 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             action(close,'click')
             until('image locale Settings closed',lambda:not find(lambda a:showing(a) and a.get_role_name()=='dialog' and a.get_name()==title))
             image_language(chinese)
-
-    def comparison_language(locale):
-        chinese = locale == 'zh'
-        main_menu_action('比较 Markdown 文件' if chinese else 'Compare Markdown files', chinese=chinese)
-        for name in (['上一处更改', '下一处更改', '阅读器', '打开两个 Markdown 文件进行比较']
-                     if chinese else ['Previous change', 'Next change', 'Reader', 'Open two Markdown files to compare']):
-            until('comparison interface: '+name, lambda name=name: find(
-                lambda a:a.get_name()==name and a.get_state_set().contains(Atspi.StateType.SHOWING)))
-        until('retained comparison left content', lambda: reader_preview(PLAIN))
-        # The indexed source includes the final empty line after a trailing LF.
-        lines=ORIGINAL.count('\n')+1
-        footer=(f'{lines} 行 · 0.0 MB · 第 1 行' if chinese
-                else f'{lines} lines · 0.0 MB · Line 1')
-        until('translated comparison document status',lambda:find(
-            lambda a:a.get_name()==footer and a.get_state_set().contains(Atspi.StateType.SHOWING)))
-        assert text(composer)==DRAFT and document.read_text()==ORIGINAL
-        click('阅读器' if chinese else 'Reader')
-        until('returned from translated comparison',lambda:find(
-            lambda a:a.get_name()==('阅读器' if chinese else 'Reader')
-            and 'button' in a.get_role_name() and a.get_state_set().contains(Atspi.StateType.SHOWING)) is None)
-        until('retained reader after comparison',lambda:reader_preview(PLAIN))
-        assert text(composer)==DRAFT and document.read_text()==ORIGINAL
 
     def pdf_language_controls():
         click('Next page')
@@ -724,15 +714,31 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                 return actual==before
             except GLib.Error:
                 return False  # GTK accessibility dispatch and Wayland ownership are asynchronous.
-        click('Copy selected or page text')
-        until('PDF page copied through Wayland',copied_pdf)
+        def copy_pdf(chinese=False):
+            # Replace the previous copy first. Otherwise an old clipboard
+            # value could satisfy the check while the menu is still open.
+            draft = composer.get_text_iface()
+            if Atspi.Text.get_n_selections(draft):
+                assert Atspi.Text.set_selection(draft, 0, 0, 6)
+            else:
+                assert Atspi.Text.add_selection(draft, 0, 6)
+            action(composer, 'clipboard.copy')
+            def copied_draft():
+                try:
+                    return controlled.clipboard_text() == DRAFT[:6]
+                except GLib.Error:
+                    return False
+            until('fresh clipboard before PDF copy', copied_draft)
+            assert Atspi.Text.remove_selection(draft, 0)
+            name = '复制选中文本或页面文本' if chinese else 'Copy selected or page text'
+            accessibility.workspace_action(name, '关闭 PDF' if chinese else 'Close PDF',
+                                           '更多操作' if chinese else 'More actions')
+            until('PDF page copied through Wayland', copied_pdf)
+        copy_pdf()
         for locale in ['zh-CN','en-US']:
             chinese=locale=='zh-CN'
             current_chinese=not chinese
             keys([0xffe3,ord(',')])
-            title='外观' if current_chinese else 'Appearance'
-            tab=until('PDF language appearance page',lambda:find(lambda a:showing(a) and a.get_name()==title and a.get_role_name()=='page tab'))
-            activate(tab)
             choose_language('语言' if current_chinese else 'Language',1 if chinese else 2)
             click('应用语言' if current_chinese else 'Apply language')
             until('saved PDF locale: '+locale,lambda:json.loads((root/'config/codex-thread-studio/settings.json').read_text()).get('language')==locale)
@@ -751,8 +757,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             until('localized PDF status',lambda:find(lambda a:showing(a) and a.get_name()==('搜索完成' if chinese else 'Search complete')))
             assert find(lambda a:showing(a) and a.get_name()=='viewer.pdf')
             assert text(composer)==DRAFT
-            click('复制选中文本或页面文本' if chinese else 'Copy selected or page text')
-            until('retained PDF page copied through Wayland',copied_pdf)
+            copy_pdf(chinese)
 
     def question_controls(locale, use_other):
         identity='release-choice-'+locale
@@ -817,12 +822,22 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         app = until('owned accessibility registration', application)
         assert app.get_toolkit_name().lower() == 'gtk'
         until('initial reader Preview', lambda: reader_preview(PLAIN))
-        until('loaded native conversation', lambda: find(
-            lambda a: a.get_name() == 'Native release conversation 中文😀.'))
+        until('loaded native conversation', lambda: conversation_text('Native release conversation 中文😀.'))
         controlled.focus_only_window()
         composer = until('native composer', lambda: find(
             lambda a: a.get_role_name() == 'text' and a.get_name().startswith('Write a message.')))
         assert Atspi.EditableText.set_text_contents(composer.get_editable_text_iface(), DRAFT)
+
+        # Observe an interior Unicode caret as well as the draft text.
+        # Appending to a restored buffer would otherwise go unnoticed.
+        caret = DRAFT.index('中文')
+        def check_caret():
+            actual = Atspi.Text.get_caret_offset(composer.get_text_iface())
+            assert actual == caret, ('Composer caret after recovery', actual, caret)
+
+        if recovery or event_gap:
+            assert Atspi.Text.set_caret_offset(composer.get_text_iface(), caret)
+            check_caret()
 
         if recovery:
             old_pid=int((root/'backend.pid').read_text())
@@ -838,9 +853,9 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                   and 'button' in a.get_role_name()
                   and a.get_state_set().contains(Atspi.StateType.SENSITIVE)
                   and a.get_state_set().contains(Atspi.StateType.SHOWING)))
-            until('recovered authoritative conversation',lambda:find(
-                lambda a:a.get_name()=='Native release conversation 中文😀.'))
+            until('recovered authoritative conversation',lambda: conversation_text('Native release conversation 中文😀.'))
             assert text(composer)==DRAFT and document.read_text()==ORIGINAL
+            check_caret()
             assert not Path('/proc',str(old_pid)).exists(),'Crashed owned Codex process was not reaped'
 
         missed_events=None
@@ -870,11 +885,11 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             missed_events=int(re.fullmatch(r'The UI missed (\d+) App Server events',notice.get_name()).group(1))
             assert missed_events>0
             until('authoritative history read after real lag',lambda:reads()>before)
-            until('recovered unseen history item',lambda:find(lambda a:showing(a)
-                and a.get_name()=='Recovered missed events 1 中文😀'))
+            until('recovered unseen history item',lambda: conversation_text('Recovered missed events 1 中文😀'))
             until('verified Send after real event gap',lambda:find(lambda a:a.get_name()=='Send'
                 and 'button' in a.get_role_name() and showing(a)
                 and a.get_state_set().contains(Atspi.StateType.SENSITIVE)))
+            check_caret()
             assert int((root/'backend.pid').read_text())==provider_pid,'Event gap restarted the provider'
             assert text(composer)==DRAFT and document.read_text()==ORIGINAL
 
@@ -912,11 +927,11 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
 
         diagram_results = {'math': inspect_diagram('math')}
 
-        click('Source')
+        accessibility.reading_mode('Source')
         view = until('Source text', lambda: source(False))
         assert text(view) == ORIGINAL
         assert Atspi.Text.get_caret_offset(view.get_text_iface()) == 0, 'New Source page starts at EOF'
-        click('Edit')
+        accessibility.reading_mode('Edit')
         editor = until('Edit text', lambda: source(True))
         assert text(editor) == ORIGINAL
         assert Atspi.Text.get_caret_offset(editor.get_text_iface()) == 0, 'New Edit page starts at EOF'
@@ -929,10 +944,10 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         until('native Undo', lambda: text(editor) == ORIGINAL)
         action(editor, 'text.redo')
         until('native Redo', lambda: text(editor) == updated)
-        click('Preview')
+        accessibility.reading_mode('Preview')
         until('unchanged reading view', lambda: reader_preview(PLAIN))
         assert document.read_text() == ORIGINAL, 'View switch implicitly saved'
-        click('Edit')
+        accessibility.reading_mode('Edit')
         editor = until('retained unsaved Edit buffer', lambda: source(True))
         assert text(editor) == updated
         if viewers:
@@ -946,9 +961,9 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             editor = until('unsaved editor after viewer return', lambda: source(True))
             assert text(editor) == updated and document.read_text() == ORIGINAL
             assert text(composer) == DRAFT
-        click('Save current page (Ctrl+S)')
+        accessibility.workspace_action('Save current page (Ctrl+S)', 'Close document')
         until('explicit file save', lambda: document.read_text() == updated)
-        click('Preview')
+        accessibility.reading_mode('Preview')
         until('saved Preview', lambda: reader_preview(SAVED))
         assert text(composer) == DRAFT
         if git_review:
@@ -984,7 +999,9 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                 ('animation.webp', 'Close image', lambda a: a.get_name() == 'Replay animation'),
                 ('viewer.patch', 'Close source', lambda a: a.get_role_name() == 'text' and (text(a) or '').startswith('--- a/example')),
                 ('viewer.csv', 'Close table', lambda a: a.get_name() == '1–3 of 3 rows'),
-                ('viewer.pdf', 'Close PDF', lambda a: a.get_name() == 'Copy selected or page text' and a.get_state_set().contains(Atspi.StateType.SENSITIVE)),
+                ('viewer.pdf', 'Close PDF', lambda a: a.get_name() == 'Next page'
+                 and a.get_state_set().contains(Atspi.StateType.SENSITIVE)
+                 and find(lambda n: showing(n) and n.get_name() == 'PDF page number')),
                 ('viewer.epub', 'Close EPUB', lambda a: a.get_name() == 'Next page or chapter' and a.get_state_set().contains(Atspi.StateType.SENSITIVE)),
             ]:
                 assert entry.launch([Gio.File.new_for_path(str(root / 'project' / filename))], None)
@@ -1008,7 +1025,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                 if filename == 'viewer.pdf' and language:
                     pdf_language_controls()
                 if filename == 'viewer.patch':
-                    click('Find in source')
+                    accessibility.workspace_action('Find in source', 'Close source')
                     search = until('source find entry', lambda: find(lambda a: showing(a)
                         and a.get_name() == 'Find in source' and a.get_editable_text_iface()))
                     keys([0xffe3, ord('f')])
@@ -1098,7 +1115,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         assert chosen_source.read_bytes() == chosen_bytes, 'Opening code changed its bytes'
         reloaded_bytes=chosen_bytes+b'// Changed outside the installed app\n'
         chosen_source.write_bytes(reloaded_bytes)
-        click('Reload saved document')
+        accessibility.workspace_action('Reload saved document', 'Close source')
         until('installed ordinary-file Reload',lambda:find(lambda a:showing(a) and a.get_role_name()=='text' and text(a)==reloaded_bytes.decode()))
         assert chosen_source.read_bytes()==reloaded_bytes,'Reload wrote the source file'
         assert len(portal.calls) == 2 + int(viewers) + int(remote_images) + 6*int(language) and not portal.plan and not portal.objects
@@ -1118,7 +1135,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             click('Preview')
             assert structured_file.read_bytes()==STRUCTURED_SOURCE.encode(),'View switch saved structured edits'
             until('installed dirty structured Preview retained snapshot',lambda:find(lambda a:showing(a) and a.get_role_name()=='text' and text(a)==STRUCTURED_PREVIEW))
-            click('Save current page (Ctrl+S)')
+            accessibility.workspace_action('Save current page (Ctrl+S)', 'Close source')
             until('installed structured original save',lambda:structured_file.read_bytes()=='// edited installed 中文😀\r\n'.encode()+STRUCTURED_SOURCE.encode())
             until('installed structured Preview refreshed',lambda:find(lambda a:showing(a) and a.get_role_name()=='text' and (text(a) or '').startswith('// edited installed 中文😀\n// Installed JSON5')))
             click('Close source')
@@ -1135,7 +1152,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             click('Preview')
             assert html_file.read_bytes()==HTML_SOURCE.encode(),'HTML view switch wrote edits'
             until('installed dirty HTML retained snapshot',lambda:find(lambda a:showing(a) and a.get_role_name()=='heading' and a.get_name()=='Installed HTML original'))
-            click('Save current page (Ctrl+S)')
+            accessibility.workspace_action('Save current page (Ctrl+S)', 'Close source')
             until('installed HTML original save',lambda:html_file.read_bytes()=='<h1>Installed saved addition</h1>\r\n'.encode()+HTML_SOURCE.encode())
             until('installed HTML Preview refreshed',lambda:find(lambda a:showing(a) and a.get_role_name()=='heading' and a.get_name()=='Installed saved addition'))
             click('Close source')
@@ -1144,18 +1161,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
         keys([0xffe9, 0xffc1])  # Alt+F4: normal owned-window close, not a signal.
         child.wait(timeout=15)
         assert child.returncode == 0
-        cleanup_started = time.monotonic()
-        for name in ['backend.pid', 'opencode.pid']:
-            if (root / name).exists():
-                # The native process closes its parent pipe on exit. The sibling
-                # gateway then reaps its providers asynchronously; observe that
-                # bounded lifecycle rather than asserting an immediate PID race.
-                pid = (root / name).read_text().strip()
-                deadline = time.monotonic() + 10
-                while Path('/proc', pid).exists() and time.monotonic() < deadline:
-                    time.sleep(.05)
-                assert not Path('/proc', pid).exists(), ('Owned provider survived cleanup', name, pid)
-        provider_cleanup_seconds = time.monotonic() - cleanup_started
+        provider_cleanup_seconds = outputs.runtime.wait_for_provider_exit(root)
         assert not outputs.runtime.starts(root), 'Acceptance unexpectedly sent a model prompt'
         if recovery:
             started=[json.loads(line) for line in (root/'codex-process-starts.jsonl').read_text().splitlines()]
@@ -1186,7 +1192,6 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                       nativeHistoryLanguage=language,
                       nativeTranscriptActionLanguage=language,
                       nativeComposerAccessibleLanguage=language,
-                      nativeComparisonLanguage=language,
                       nativeImageLanguage=language, nativeNewSessionLanguage=language,
                       nativeCommandStatusPermissionLanguage=language,
                       nativeDiagramInspectorLanguage=language,
@@ -1212,6 +1217,7 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
                       nativeSourceReload=True,
                       nativeEditorFind=viewers,
                       liveGitAccessibleLanguage=git_review and language,
+                      verifiedDraftCaret=caret if recovery or event_gap else None,
                       nativeProcessRecovery=recovery,
                       nativeEventGapRecovery=event_gap,
                       missedEvents=missed_events,

@@ -11,10 +11,71 @@ pub enum Pane {
     Files,
     Git,
     Terminal,
-    Compare,
     Map,
     Resources,
+    Favorites,
+    Comments,
 }
+/// The file tree labels and the Files/Git open actions must agree. This
+/// selects a view only. Each viewer still authorizes and validates the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileView {
+    Markdown,
+    Epub,
+    Pdf,
+    Image,
+    Table,
+    Source,
+}
+impl FileView {
+    pub fn for_path(path: &std::path::Path) -> Self {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ["md", "markdown", "mdown"]
+                    .iter()
+                    .any(|t| ext.eq_ignore_ascii_case(t))
+            })
+        {
+            Self::Markdown
+        } else if crate::epub::supports(path) {
+            Self::Epub
+        } else if crate::pdf::supports(path) {
+            Self::Pdf
+        } else if crate::images::supports(path) {
+            Self::Image
+        } else if crate::tables::supports(path) {
+            Self::Table
+        } else {
+            Self::Source
+        }
+    }
+}
+
+#[test]
+fn file_metadata_matches_the_workspace_viewer() {
+    use FileView::*;
+    for (file, expected) in [
+        ("report.MD", Markdown),
+        ("目录/试验.mdown", Markdown),
+        ("docs.md/data.csv", Table),
+        ("log.TSV", Table),
+        ("table.xlsx", Table),
+        ("diagram.svg", Image),
+        ("book.epub", Epub),
+        ("form.PDF", Pdf),
+        ("no-extension", Source),
+        ("data.csv.bak", Source),
+    ] {
+        assert_eq!(
+            FileView::for_path(std::path::Path::new(file)),
+            expected,
+            "{file}"
+        );
+    }
+}
+
 impl Pane {
     pub fn name(self) -> &'static str {
         match self {
@@ -28,9 +89,10 @@ impl Pane {
             Self::Files => "files",
             Self::Git => "git",
             Self::Terminal => "terminal",
-            Self::Compare => "compare",
             Self::Map => "map",
             Self::Resources => "resources",
+            Self::Favorites => "favorites",
+            Self::Comments => "comments",
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -45,9 +107,10 @@ impl Pane {
             "files" => Self::Files,
             "git" => Self::Git,
             "terminal" => Self::Terminal,
-            "compare" => Self::Compare,
             "map" => Self::Map,
             "resources" => Self::Resources,
+            "favorites" => Self::Favorites,
+            "comments" => Self::Comments,
             _ => return None,
         })
     }
@@ -63,6 +126,9 @@ pub struct Navigation {
     path: Vec<Pane>,
 }
 impl Navigation {
+    pub fn path(&self) -> &[Pane] {
+        &self.path
+    }
     pub fn active(&self) -> Option<Pane> {
         self.path.last().copied()
     }
@@ -92,6 +158,11 @@ impl Navigation {
         } else {
             self.path.push(pane);
         }
+    }
+    /// A transient panel may be destroyed after it opens a viewer. Leaving
+    /// that panel in the path would make its next instance look like Back.
+    pub fn forget(&mut self, pane: Pane) {
+        self.path.retain(|p| *p != pane);
     }
     pub fn close(
         &mut self,
@@ -143,6 +214,19 @@ mod tests {
         assert_eq!(nav.close(Terminal, Some(Terminal), |_| true), Hide);
     }
     #[test]
+    fn destroyed_panels_do_not_steal_their_child_viewer_on_reopen() {
+        for panel in [Comments, Favorites] {
+            let mut nav = Navigation::default();
+            nav.select(Files);
+            nav.open(panel, Some(Files));
+            nav.open(Document, Some(panel));
+            nav.forget(panel);
+            nav.open(panel, Some(Document));
+            assert_eq!(nav.close(panel, Some(panel), |_| true), Show(Document));
+            assert_eq!(nav.close(Document, Some(Document), |_| true), Show(Files));
+        }
+    }
+    #[test]
     fn reopening_an_ancestor_or_the_same_viewer_never_forms_a_cycle() {
         let mut nav = Navigation::default();
         nav.select(Git);
@@ -173,9 +257,48 @@ mod tests {
     fn external_selection_is_synchronized_and_names_are_only_known_panes() {
         let mut nav = Navigation::default();
         nav.select(Git);
-        nav.open(Pdf, Some(Compare));
-        assert_eq!(nav.close(Pdf, Some(Pdf), |_| true), Show(Compare));
+        nav.open(Pdf, Some(Browser));
+        assert_eq!(nav.close(Pdf, Some(Pdf), |_| true), Show(Browser));
         assert_eq!(Pane::from_name("pdf").unwrap().name(), "pdf");
+        assert!(Pane::from_name("compare").is_none());
         assert!(Pane::from_name("file:///private").is_none());
     }
+}
+
+/// Remember the requested right-hand width independently of any one tool's
+/// measured minimum. An allocation change must not be mistaken for a drag.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Divider {
+    preferred: Option<i32>,
+    allocation: Option<(i32, i32, i32)>,
+    last: i32,
+}
+impl Divider {
+    pub fn invalidate(mut self) -> Self {
+        self.allocation = None;
+        self
+    }
+    pub fn resolve(&mut self, width: i32, minimum: i32, maximum: i32, observed: i32) -> i32 {
+        let limits = (width, minimum, maximum);
+        let min = minimum.max((width * 35 + 50) / 100).min(maximum);
+        let max = maximum.min(width - 310).max(min);
+        if self.allocation == Some(limits) && self.last != observed {
+            self.preferred = Some(width - observed.clamp(min, max));
+        }
+        self.allocation = Some(limits);
+        self.last = (width - self.preferred.unwrap_or((width * 44 + 50) / 100)).clamp(min, max);
+        self.last
+    }
+}
+#[test]
+fn shared_divider_respects_measurement_without_losing_drag_intent() {
+    let mut d = Divider::default();
+    assert_eq!(d.resolve(1200, 320, 890, 600), 672);
+    assert_eq!(d.resolve(1200, 320, 890, 100), 420);
+    assert_eq!(d.resolve(1200, 320, 890, 550), 550);
+    d = d.invalidate();
+    assert_eq!(d.resolve(1200, 320, 890, 600), 550);
+    assert_eq!(d.resolve(900, 400, 590, 500), 400);
+    assert_eq!(d.resolve(1200, 320, 890, 600), 550);
+    assert_eq!(d.resolve(1200, 320, 890, 980), 890);
 }

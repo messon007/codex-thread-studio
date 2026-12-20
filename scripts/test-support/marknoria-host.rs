@@ -1,0 +1,269 @@
+//! Private compatibility fixture. Grant only a private read-only fixture.
+use codex_thread_studio_gnome::content_widgets::rich;
+use marknoria_gtk::{
+    Lifecycle, ReaderOptions, ReaderWidget, adw,
+    adw::prelude::AdwWindowExt,
+    gtk,
+    gtk::{glib, prelude::*},
+    reader::{FileGrant, View},
+};
+use std::{path::PathBuf, rc::Rc, time::Duration};
+
+fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
+    pane.set_position(pane.width() - width);
+    let until = std::time::Instant::now() + Duration::from_millis(540);
+    while std::time::Instant::now() < until {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(pane)).snapshot(
+        &snapshot,
+        pane.width() as f64,
+        pane.height() as f64,
+    );
+    let node = snapshot.to_node().expect("empty reader");
+    let renderer = pane.native().and_then(|n| n.renderer()).unwrap();
+    renderer
+        .render_texture(&node, None)
+        .save_to_png(format!("review-{width}.png"))
+        .unwrap();
+    assert!((pane.end_child().unwrap().width() - width).abs() <= 8);
+}
+
+fn main() {
+    adw::init().unwrap();
+    assert!(
+        gtk::gdk::Display::default()
+            .unwrap()
+            .type_()
+            .name()
+            .contains("Wayland")
+    );
+    let worker = PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let root = std::env::current_dir().unwrap();
+    let file = root.join("review.md");
+    let target = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
+    let checks: Vec<usize> = std::env::args()
+        .skip(3)
+        .map(|arg| arg.parse().unwrap())
+        .collect();
+    // Opt-in fixtures are simple pipe-delimited rows with optional <br>.
+    // Keep the expected value independent of the SDK parser and renderer.
+    let mut expected = vec![];
+    let started = std::time::Instant::now();
+    let mut options = ReaderOptions::new(worker);
+    options.cache_root = Some(root.join("indexes"));
+    let reader = ReaderWidget::new(options);
+    let revealed = Rc::new(std::cell::RefCell::new(None));
+    let signal = revealed.clone();
+    let _subscription = reader.subscribe(move |event| {
+        if let marknoria_gtk::ReaderEvent::CellRevealed {
+            location, visible, ..
+        } = event
+        {
+            signal.replace(Some((location, visible)));
+        }
+    });
+    let window = adw::Window::builder()
+        .default_width(1200)
+        .default_height(800)
+        .build();
+    let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
+    let message = rich("Review the <b>GTK</b> migration", Rc::new(|_| {}));
+    pane.set_start_child(Some(&message));
+    pane.set_end_child(Some(reader.widget()));
+    pane.set_position(500);
+    window.set_content(Some(&pane));
+    window.present();
+    reader.open(FileGrant::read_only(&file).unwrap()).unwrap();
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let wait = |lifecycle, view: Option<View>| loop {
+        context.iteration(false);
+        let state = reader.state();
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeout in {:?} {:?}",
+            state.lifecycle,
+            state.view
+        );
+        if !state.busy && state.lifecycle == lifecycle && view.is_none_or(|v: View| state.view == v)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    wait(Lifecycle::Ready, Some(View::Preview));
+    assert!(reader.widget().is_mapped() && message.is_mapped());
+    assert!(reader.state().preview_window.is_some());
+    assert!(!reader.state().capabilities.edit);
+    let ready_ms = started.elapsed().as_millis();
+    reader.load_outline(0).unwrap();
+    wait(Lifecycle::Ready, Some(View::Preview));
+    let headings = reader.state().outline_total;
+    assert!(headings > 0);
+    reader.set_view(View::Source).unwrap();
+    wait(Lifecycle::Ready, Some(View::Source));
+    reader.go_to_source_line(target).unwrap();
+    wait(Lifecycle::Ready, Some(View::Source));
+    assert_eq!(reader.state().source_line, target);
+    let source = reader.state().source_window.unwrap();
+    assert!(source.first_line <= target && target <= source.last_line);
+    assert!(source.end_byte - source.start_byte <= marknoria_gtk::GTK_SOURCE_WINDOW_BYTES);
+    let source_ms = started.elapsed().as_millis();
+    if !checks.is_empty() {
+        use marknoria_gtk::reader::{Options, ProjectionProfile, Reader, StructuredBlock};
+        let data = std::fs::read_to_string(&file).unwrap();
+        let model = Reader::open(
+            FileGrant::read_only(&file).unwrap(),
+            Options::default()
+                .projection(ProjectionProfile::Native)
+                .cache_root(root.join("contracts")),
+        )
+        .unwrap();
+        let revision = model.descriptor().revision;
+        let op = model.operations().begin().unwrap();
+        for line in checks {
+            let anchor = model.locate_source_line(&revision, line).unwrap();
+            let page = model.structured_page(&revision, anchor.page, &op).unwrap();
+            let (table, columns) = page
+                .blocks
+                .iter()
+                .find_map(|block| match block {
+                    StructuredBlock::Table {
+                        id: Some(table),
+                        columns,
+                        row_lines,
+                        ..
+                    } if row_lines.contains(&line) => Some((*table, columns.clone())),
+                    _ => None,
+                })
+                .expect("row missing from structured page");
+            let row = model
+                .table_row_for_source_line(&revision, table, line)
+                .unwrap();
+            let raw = data.lines().nth(line - 1).unwrap();
+            let cells = raw
+                .trim()
+                .strip_prefix('|')
+                .unwrap()
+                .strip_suffix('|')
+                .unwrap()
+                .split('|')
+                .map(|cell| cell.trim().replace("<br>", "\n"))
+                .collect::<Vec<_>>();
+            assert_eq!(cells.len(), columns.len());
+            let max = cells
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, v)| v.len())
+                .unwrap()
+                .0;
+            let projected = model
+                .structured_table(&revision, table, row, &[max], &op)
+                .unwrap();
+            let pos = row - projected.row_start;
+            assert_eq!(projected.row_lines[pos], line);
+            assert_eq!(projected.columns, [max]);
+            let cell = projected.rows[pos][0]
+                .iter()
+                .map(|v| v.text.as_str())
+                .collect::<String>();
+            assert!(
+                cell == cells[max],
+                "line {line}: projected {} expected {} bytes",
+                cell.len(),
+                cells[max].len()
+            );
+            expected.push((table, row, columns, line, cells));
+        }
+    }
+    revealed.take();
+    let preview_start = std::time::Instant::now();
+    reader.set_view(View::Preview).unwrap();
+    wait(Lifecycle::Ready, Some(View::Preview));
+    if let Some((table, row, columns, _, _)) = expected.iter().find(|item| item.3 == target) {
+        while revealed.borrow().is_none() {
+            assert!(std::time::Instant::now() < deadline, "Missing cell reveal");
+            context.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (location, visible) = revealed.take().unwrap();
+        assert!(
+            matches!(location, marknoria_gtk::reader::Location::Cell { table: t, row: r, column: c } if t == *table && r == *row && c == columns[0])
+        );
+        assert!(visible, "Source target {target} did not become visible");
+        eprintln!(
+            "Visible line {target} after {}ms",
+            preview_start.elapsed().as_millis()
+        );
+    }
+    for (table, row, columns, line, cells) in expected {
+        let result = Rc::new(std::cell::RefCell::new(None));
+        let callback = result.clone();
+        reader
+            .table_window(table, row, columns.clone(), move |reply| {
+                callback.replace(Some(reply.result));
+            })
+            .unwrap();
+        while result.borrow().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            context.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let projected = result.take().unwrap().unwrap();
+        let pos = row - projected.row_start;
+        assert_eq!(projected.row_lines[pos], line);
+        assert_eq!(projected.columns, columns);
+        let actual = &projected.rows[pos];
+        assert_eq!(actual.len(), cells.len());
+        for (spans, cell) in actual.iter().zip(&cells) {
+            assert!(spans.iter().all(|v| v.text.len() <= 65536));
+            let text = spans.iter().map(|v| v.text.as_str()).collect::<String>();
+            assert!(
+                text == *cell,
+                "line {line}: projected {} expected {} bytes",
+                text.len(),
+                cell.len()
+            );
+        }
+        eprintln!(
+            "Verified line {line} table {table} row {row} max cell {} bytes",
+            cells.iter().map(String::len).max().unwrap()
+        );
+    }
+    if std::env::var_os("STUDIO_SDK_CAPTURE").is_some() {
+        for width in [700, 500, 420, 920] {
+            capture(&pane, width, &context);
+        }
+    }
+    if std::env::var_os("STUDIO_SDK_CELL_DIALOG").is_some() {
+        // Measure GTK responsiveness separately from AT-SPI round trips.
+        let mut last = std::time::Instant::now();
+        let mut gap = Duration::ZERO;
+        std::fs::write(root.join("dialog-ready"), "").unwrap();
+        while !root.join("dialog-done").is_file() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Full cell action timed out"
+            );
+            context.iteration(false);
+            gap = gap.max(last.elapsed());
+            last = std::time::Instant::now();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        eprintln!("Full cell main-loop max gap {}ms", gap.as_millis());
+    }
+    reader.close().unwrap();
+    wait(Lifecycle::Closed, None);
+    reader.dispose();
+    window.close();
+    eprintln!(
+        "Ready {ready_ms}ms, {headings} headings, line {target} at {source_ms}ms, round trip {}ms",
+        started.elapsed().as_millis()
+    );
+    std::fs::write(root.join("probe-completed"), target.to_string()).unwrap();
+    println!("Studio and MarkNoria GTK Wayland probe passed");
+}

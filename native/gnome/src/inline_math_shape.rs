@@ -318,6 +318,7 @@ mod tests {
                 height: 1.0,
                 baseline: 0.8,
                 em: 24.0,
+                inherit_ink: false,
             },
             width: 1,
             height: 1,

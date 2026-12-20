@@ -16,6 +16,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).with_name('test-support')))
 from memory_sampler import ProcessMemory
+from graphics_cache import seed_graphics_cache
 from private_wayland import isolated_environment, OwnedMutterInput
 
 spec = importlib.util.spec_from_file_location(
@@ -60,13 +61,13 @@ def child(native, gateway, root):
     result = json.loads((root/'flow-pipeline.json').read_text())
     assert code == 0 and result['ok'], (root, result)
     assert not any(s in (root/'app.log').read_text()
-                   for s in ['CRITICAL', 'panicked', 'Gtk-WARNING']), root
+                   for s in ['CRITICAL', 'panicked', 'Gtk-WARNING', 'Traceback (most recent call last)']), root
     assert runtime.starts(root) == [], 'Reader test sent a provider prompt'
     assert before == {p.name: digest(p) for p in (root/'project').glob('*.md')}
     repeated=result['repeatedMath']
     assert repeated['ok'] and repeated['formulas']==64 and repeated['mountedRasters']==64
     assert repeated['renderedObjects']==1 and repeated['reusedObjects']==63
-    assert all(repeated[k] for k in ['overBudgetNoticePersisted','overBudgetSourceReadable','noticeClearsAfterNewFile'])
+    assert all(repeated[k] for k in ['overBudgetNoticePersisted','overBudgetSourceReadable','noticeClearsAfterNewFile','noDuplicateToast'])
     assert repeated['exactIndependentCopy'] and repeated['sourcePreviewRoundTrip'] and repeated['retiredObjectsUnmapped']
     surfaces = result['codeSurfaces']
     assert surfaces['normalDocumentActor'] and surfaces['styledAndPlain']
@@ -129,41 +130,17 @@ def main():
         return child(native, gateway, args.private_root)
     if not args.reference or not args.reference.is_file():
         parser.error('--reference must name an existing large Markdown file (copied, never edited)')
+    worker = Path(native).with_name('codex-thread-studio-mermaid')
+    if not worker.is_file() or not os.access(worker, os.X_OK):
+        parser.error('Dense preview requires the bundled Mermaid renderer beside DEBUG_NATIVE')
     base = Path(__file__).resolve().parents[1]/'target/gnome-native-smoke'
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='flow-pipeline-', dir=base))
     if args.graphics_cache_from:
-        source = args.graphics_cache_from.absolute()
-        if source.parent != base.absolute() or not source.name.startswith('flow-pipeline-'):
-            parser.error('--graphics-cache-from must name an owned flow-pipeline fixture')
-        previous = json.loads((source/'measurement.json').read_text())
-        if not all(previous.get(k) for k in ['ok', 'sourcesUnchanged', 'ownedCleanup']):
-            parser.error('--graphics-cache-from requires a completed successful fixture')
-        seeds = []
-        for name in ['nvidia/GLCache', 'mesa_shader_cache', 'mesa_shader_cache_db', 'mesa_shader_cache_sf']:
-            directory = source/'cache'/name
-            if not directory.exists():
-                continue
-            if directory.is_symlink() or not directory.is_dir() or not directory.resolve().is_relative_to(source.resolve()):
-                parser.error('GPU cache must be an owned directory')
-            for item in directory.rglob('*'):
-                if item.is_symlink() or not (item.is_dir() or item.is_file()):
-                    parser.error('GPU cache contains a link or special file')
-                if item.is_file():
-                    seeds.append(item)
-        if not seeds or len(seeds) > 8192 or sum(p.stat().st_size for p in seeds) > 128*1024*1024:
-            parser.error('GPU cache seed must contain at most 8192 files / 128 MiB')
-        manifest = {}
-        for item in seeds:
-            relative = item.relative_to(source/'cache')
-            target = root/'cache'/relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            expected = digest(item)
-            shutil.copyfile(item, target)
-            assert digest(target) == expected, 'GPU cache changed while being copied'
-            manifest[str(relative)] = expected
-        (root/'graphics-cache-seed.json').write_text(json.dumps(dict(
-            source=source.name, files=manifest), indent=2)+'\n')
+        try:
+            seed_graphics_cache(args.graphics_cache_from, root, 'flow-pipeline-')
+        except (OSError, ValueError) as error:
+            parser.error(f'--graphics-cache-from: {error}')
     runtime.create_profile(root)
     settings = root/'config/codex-thread-studio/settings.json'
     raw = json.loads(settings.read_text())
@@ -176,7 +153,7 @@ def main():
         "    elif method=='model/list':answer(identity,{'data':[]})\n"
         "    elif method=='thread/items/list':answer(identity,error='Method not found')\n"
         "    elif method=='thread/read':")
-    for name, body in [('fake-codex.py', code), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, body in [('fake-codex.py', code), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         path = root/name
         path.write_text(body)
         path.chmod(0o700)

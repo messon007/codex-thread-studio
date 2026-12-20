@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn row(id: &str, cwd: &str, loaded: bool, status: Option<Status>) -> Row {
     Row {
+        backend: "codex".into(),
         thread: Thread::from_value(&json!({
             "id": id,
             "name": format!("Session {id}"),
@@ -25,7 +26,7 @@ fn status(active: bool, attention: bool, stale: bool) -> Option<Status> {
 fn request(rows: Vec<Row>, scope: u32) -> Request {
     Request {
         serial: 1,
-        backend: "codex".into(),
+
         rows: Arc::new(rows),
         pins: vec![],
         pinned_only: false,
@@ -162,4 +163,23 @@ fn exact_hidden_directories_still_restrict_pinned_matching_attention() {
     base.pinned_only = true;
     base.query = "Session".into();
     assert_eq!(ids(base), ["visible"]);
+}
+
+#[test]
+fn archive_count_is_independent_of_search_but_respects_hidden_directories() {
+    let mut req = request(
+        vec![
+            row("one", "/visible", false, None),
+            row("two", "/visible", false, None),
+            row("three", "/private", false, None),
+        ],
+        2,
+    );
+    req.filter = Arc::new(Filter::new(&["/private".into()], &[]).unwrap());
+    req.query = "one".into();
+    let counts = project(req.clone()).unwrap().counts;
+    assert_eq!((counts.catalog, counts.all), (2, 1));
+    req.query = "missing".into();
+    let counts = project(req).unwrap().counts;
+    assert_eq!((counts.catalog, counts.all), (2, 0));
 }

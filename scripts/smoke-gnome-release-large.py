@@ -81,6 +81,7 @@ def run(bundle, root):
     desktop = Client(child)
     step = 'startup'
     measurements = []
+    reference_cell = None
 
     def wait(name, test, seconds=40):
         nonlocal step
@@ -93,11 +94,11 @@ def run(bundle, root):
                             and desktop.sensitive(node) and 'button' in node.get_role_name())
 
     def ready():
-        return button('Preview') and button('Source') and button('Edit')
+        return button('Reading mode') or (button('Preview') and button('Source') and button('Edit'))
 
     def status():
         return desktop.find(lambda node: node.get_role_name() == 'label' and desktop.showing(node)
-                            and re.fullmatch(r'\d+ lines · [\d.]+ MB · Line \d+(?: · Unsaved)?', node.get_name()))
+                            and re.fullmatch(r'\d+ lines · \d+(?:[.,]\d+)?\s(?:B|kB|MB) · Line \d+(?: · Unsaved)?', node.get_name()))
 
     def editor(editable, marker):
         return desktop.find(lambda node: node.get_role_name() == 'text' and desktop.showing(node)
@@ -107,7 +108,8 @@ def run(bundle, root):
     def outline(title, line):
         # Each call opens and closes the pane. Virtualized outline rows outside
         # the viewport are deliberately absent from the accessibility tree.
-        desktop.click('Contents and search')
+        before = wait('outline initial line', status).get_name()
+        desktop.click('Table of contents')
         def item():
             node = desktop.find(lambda node: node.get_name() == title and node.get_role_name() == 'label' and desktop.showing(node)
                                 and node.get_parent() and node.get_parent().get_role_name() == 'list item')
@@ -131,11 +133,24 @@ def run(bundle, root):
             keys([0xff54])
         else:
             raise RuntimeError(('Native outline heading was not selected', title))
+        # Browsing the list must not move the document until activation.
+        footer = status()
+        assert footer.get_name() == before
+        # Time just Return to the updated native footer. Reuse the existing
+        # accessible, avoiding a traversal of every table cell for each poll.
+        activation_start = time.monotonic()
+        keys([0xff0d])  # Return activates the focused list item.
+        def arrived():
+            footer.clear_cache()
+            return desktop.showing(footer) and footer.get_name().endswith(f'Line {line}')
+        desktop.wait('activated outline footer', arrived, seconds=15)
+        activation_ms = round((time.monotonic() - activation_start) * 1000)
         with (root/'outline-actions.jsonl').open('a') as log:
-            log.write(json.dumps(dict(title=title,line=line,nativeKeyboard=True),ensure_ascii=False)+'\n')
+            log.write(json.dumps(dict(title=title,line=line,nativeKeyboard=True,activated=True),ensure_ascii=False)+'\n')
         wait('outline destination source line', lambda: ready() and status()
              and status().get_name().endswith(f'Line {line}'))
-        desktop.click('Contents and search')
+        desktop.click('Table of contents')
+        return activation_ms
 
     def keys(values):
         for value in values:
@@ -159,6 +174,106 @@ def run(bundle, root):
         return desktop.find(lambda node: desktop.showing(node) and node.get_role_name() == 'text'
                             and node.get_name() == 'Preview' and value in (desktop.contents(node) or '')) or desktop.text(value)
 
+    def search_line(needle, line):
+        desktop.click('Search document')
+        field = wait('outline search input', lambda: desktop.find(lambda node:
+            desktop.showing(node) and node.get_name() == 'Search exact source text'
+            and node.get_editable_text_iface()))
+        for _ in range(80):
+            field.clear_cache()
+            if field.get_state_set().contains(desktop.api.StateType.FOCUSED):
+                break
+            keys([0xff09])
+        else:
+            raise RuntimeError('Outline search not reachable by keyboard')
+        desktop.edit(field, needle)
+        keys([0xff0d])
+        result = wait('exact table search result', lambda: desktop.find(lambda node:
+            desktop.showing(node) and node.get_role_name() == 'button'
+            and node.get_name().startswith(f'{line} · ')))
+        desktop.activate(result)
+        wait('table search line', lambda: status() and status().get_name().endswith(f'Line {line}'))
+
+    def check_reference_cell(path, line, column):
+        # Opt-in fixture contract: plain pipe-delimited cells with literal <br>
+        # breaks and a unique suffix on this line. Never log private text.
+        with path.open(encoding='utf-8') as stream:
+            row = next(text for i, text in enumerate(stream, 1) if i == line)
+        cells = row.rstrip().split('|')
+        assert not cells[0] and not cells[-1] and 0 < column < len(cells) - 1
+        cell = cells[column].strip()
+        expected = cell.replace('<br>', '\n')
+        needle = cell[-78:]
+        assert len(expected.encode()) > 16384 and needle in expected and len(needle.encode()) <= 256
+        assert row.count(needle) == 1
+        search_line(needle, line)
+        action = wait('open matched full cell', lambda: button('Read full cell'))
+        started = time.monotonic()
+        desktop.activate(action)
+        title = wait('matched cell source identity', lambda: desktop.text(f'Source line {line}'))
+        dialog = title
+        while dialog and dialog.get_role_name() not in ('dialog', 'frame', 'window'):
+            dialog = dialog.get_parent()
+        assert dialog
+
+        from long_cell import visible_selection
+        page_bytes = wait('exact selected suffix on final text page',
+                          lambda: visible_selection(desktop, dialog, expected, needle), seconds=8)
+        elapsed = round((time.monotonic() - started) * 1000)
+        desktop.click('Copy complete cell text', dialog)
+        wait('full private clipboard', lambda: controlled.clipboard_text() == expected, seconds=8)
+        desktop.click('Close', dialog)
+        wait('return to matching table', lambda: not desktop.showing(dialog) and
+             status() and status().get_name().endswith(f'Line {line}'))
+        return dict(line=line, column=column, selectedBytes=len(needle.encode()),
+                    selectionVisible=True, pageBytes=page_bytes, clipboardBytes=len(expected.encode()), observedMs=elapsed)
+
+    def search_table(column, *, check_paging=False):
+        # The first eight source lines precede the body. Search body row 119.
+        needle = f'row-000119-col-{column:02} context 中文 '
+        search_line(needle, 128)
+        expected_columns = 12 if column == 1 else 11
+        size = min(50, 512 // expected_columns)
+        first = 119 // size * size + 1
+        wait('numbered page containing search hit', lambda: table_range() == [first, first + size - 1])
+        wait('only the matching column is revealed', lambda: desktop.text(f'Columns {expected_columns}/12'))
+        geometry = {}
+        def visible_match():
+            cell = desktop.find(lambda node: desktop.showing(node) and node.get_role_name() == 'label'
+                                and needle in node.get_name())
+            if not cell:
+                return False
+            box = cell.get_component_iface().get_extents(desktop.api.CoordType.WINDOW)
+            parent = cell.get_parent()
+            clips = 0
+            while parent:
+                if parent.get_role_name() == 'scroll pane':
+                    bounds = parent.get_component_iface().get_extents(desktop.api.CoordType.WINDOW)
+                    geometry[clips] = [(r.x, r.y, r.width, r.height) for r in (box, bounds)]
+                    if not (bounds.y <= box.y < bounds.y + bounds.height
+                            and 0 < box.width and bounds.x <= box.x < box.x + box.width <= bounds.x + bounds.width):
+                        return False
+                    clips += 1
+                parent = parent.get_parent()
+            return clips >= 1
+        try:
+            wait(f'matched column {column} visible in viewport', visible_match, seconds=10)
+        finally:
+            with (root / 'search-bounds.jsonl').open('a') as log:
+                print(json.dumps(dict(column=column, bounds=geometry)), file=log)
+        if check_paging:
+            desktop.click('Next table page')
+            wait('adjacent search page', lambda: table_range() == [first + size, first + size * 2 - 1])
+            desktop.click('Previous table page')
+            wait('return to numbered page', lambda: table_range() == [first, first + size - 1])
+            # Paging clears the search target. Reopen it before testing the exact Source anchor.
+            return
+        desktop.reading_mode('Source')
+        source = wait('table search Source', lambda: ready() and editor(False, needle))
+        assert desktop.contents(source).startswith('| row-000119-col-00')
+        desktop.reading_mode('Preview')
+        wait('return from search Source', lambda: ready() and status())
+
     def uncheck_column(name):
         check = wait('column checkbox: ' + name, lambda: desktop.find(lambda node:
             node.get_name() == name and node.get_role_name() == 'check box' and desktop.showing(node)))
@@ -179,7 +294,7 @@ def run(bundle, root):
         wait('selected fake conversation', lambda: desktop.text('Native target'))
         controlled.focus_only_window()
         composer = wait('composer', lambda: desktop.find(lambda node:
-            node.get_name() == 'Write a message. Ctrl+Enter sends; Enter starts a new line.'
+            node.get_name() == 'Write a message. Enter sends; Shift+Enter starts a new line.'
             and desktop.showing(node) and node.get_editable_text_iface()))
         desktop.edit(composer, DRAFT)
         entry = GioUnix.DesktopAppInfo.new_from_filename(str(
@@ -195,22 +310,62 @@ def run(bundle, root):
             wait('initial bounded Preview: ' + filename, lambda: ready() and status()
                  and preview_text(title) and desktop.find(lambda node: desktop.showing(node)
                  and node.get_role_name() == 'label' and node.get_name() == filename), seconds=60)
+            assert f' · {controlled.GLib.format_size(path.stat().st_size)} · ' in status().get_name()
             continuous = preview_text(title).get_role_name() == 'text'
             opened = round((time.monotonic() - started) * 1000)
-            desktop.click('Source')
+            desktop.reading_mode('Source')
             source = wait('bounded initial Source', lambda: ready() and editor(False, '# ' + title))
             text = desktop.contents(source)
             if filename == 'large-crlf.md':
                 assert '\r\n' in text, 'Source normalized the saved CRLF bytes'
             assert 0 < len(text.encode()) < 1024 * 1024, 'Source loaded the whole large document'
             assert path.stat().st_size > 4 * 1024 * 1024 and digest(path) == metadata[filename]['sha256']
-            desktop.click('Preview')
+            if writable:
+                # Exercise a real page motion after the first wrapped layout.
+                # A moving caret alone cannot prove that the viewport moved.
+                for _ in range(50):
+                    if source.get_state_set().contains(desktop.api.StateType.FOCUSED):
+                        break
+                    keys([0xff09])
+                else:
+                    raise RuntimeError('Source was not keyboard reachable')
+                def first_y():
+                    return desktop.api.Text.get_character_extents(
+                        source.get_text_iface(), 2, desktop.api.CoordType.WINDOW).y
+                # The initial page includes GtkTextView's 12px top margin.
+                # Ctrl+Home reveals the first glyph at the viewport edge when
+                # offscreen, but does not move it if it is already visible.
+                # Compare two actual round trips, checking visibility each time.
+                viewport = source.get_component_iface().get_extents(desktop.api.CoordType.WINDOW)
+                initial = first_y()
+                assert viewport.y <= initial < viewport.y + 30, (viewport.y, initial)
+                def round_trip():
+                    start = first_y()
+                    keys([0xff56])  # Page Down
+                    wait('Source viewport moved', lambda: first_y() < start - 100, seconds=6)
+                    time.sleep(.4)
+                    down = first_y()
+                    keys([0xffe3, 0xff50])  # Ctrl+Home
+                    wait('Source caret at start', lambda:
+                         desktop.api.Text.get_caret_offset(source.get_text_iface()) == 0, seconds=6)
+                    time.sleep(.4)
+                    end = first_y()
+                    assert down < start - 100 and viewport.y <= end <= initial + 2, (start, down, end)
+                    return down, end
+
+                _, top = round_trip()
+                down, returned = round_trip()
+                with (root / 'source-scroll.jsonl').open('a') as trace:
+                    print(json.dumps(dict(file=filename, initial=initial, start=top, down=down,
+                                          end=returned, viewport=viewport.y)), file=trace)
+                assert abs(returned - top) <= 2, (top, down, returned)
+            desktop.reading_mode('Preview')
             wait('Preview restored', lambda: ready() and status())
             heading, line = metadata[filename]['lastHeading']
             jump_start = time.monotonic()
-            outline(heading, line)
+            activation_ms = outline(heading, line)
             jump_ms = round((time.monotonic() - jump_start) * 1000)
-            desktop.click('Source')
+            desktop.reading_mode('Source')
             tail = wait('distant Source section', lambda: ready() and editor(False, '## ' + heading))
             tail_text = desktop.contents(tail)
             if filename == 'large-crlf.md':
@@ -227,7 +382,7 @@ def run(bundle, root):
                 text_action(tail, 'clipboard.copy')
                 wait('independent Source clipboard', lambda: controlled.clipboard_text() == FINAL)
                 expected = digest(path, (FINAL.encode(), SAVED.encode()))
-                desktop.click('Edit')
+                desktop.reading_mode('Edit')
                 edit = wait('bounded distant Edit', lambda: ready() and editor(True, FINAL))
                 edit_text = desktop.contents(edit)
                 assert len(edit_text.encode()) < 1024 * 1024
@@ -238,26 +393,26 @@ def run(bundle, root):
                 wait('normal native insertion', lambda: desktop.contents(edit) == updated)
                 assert desktop.api.Text.set_caret_offset(edit.get_text_iface(), len(updated))
                 assert desktop.api.Text.get_caret_offset(edit.get_text_iface()) == len(updated)
-                desktop.click('Source')
+                desktop.reading_mode('Source')
                 original_source = wait('dirty Source switch', lambda: ready() and editor(False, FINAL))
                 assert SAVED not in desktop.contents(original_source), 'Source displayed unsaved edits'
                 assert digest(path) == metadata[filename]['sha256'], 'View switch implicitly saved'
-                desktop.click('Edit')
+                desktop.reading_mode('Edit')
                 wait('retained page edits', lambda: ready() and editor(True, SAVED))
-                desktop.click('Save current page (Ctrl+S)')
+                desktop.workspace_action('Save current page (Ctrl+S)', 'Close document')
                 wait('explicit paged save', lambda: ready() and digest(path) == expected)
-                desktop.click('Source')
+                desktop.reading_mode('Source')
                 saved_source = wait('saved EOF Source context', lambda: ready() and editor(False, SAVED))
                 if filename == 'large-crlf.md':
                     assert '\r\n' in desktop.contents(saved_source), 'Edit snapshot normalized raw Source'
-                desktop.click('Edit')
+                desktop.reading_mode('Edit')
                 retained = wait('saved EOF Edit context', lambda: ready() and editor(True, SAVED))
                 text_action(retained, 'text.undo')
                 wait('EOF undo after save', lambda: desktop.contents(retained) == edit_text)
                 assert digest(path) == expected, 'Undo wrote the saved document'
                 text_action(retained, 'text.redo')
                 wait('EOF redo after save', lambda: desktop.contents(retained) == updated)
-                desktop.click('Preview')
+                desktop.reading_mode('Preview')
                 wait('saved reading view', lambda: ready() and preview_text(SAVED))
                 outline('Wide table', metadata[filename]['tableLine'])
                 first_rows = wait('bounded first table page', table_range)
@@ -267,18 +422,28 @@ def run(bundle, root):
                                  if table_range() and table_range()[0] == first_rows[1] + 1 else None)
                 desktop.click('Columns 12/12')
                 uncheck_column('Field 01')
-                keys([0xff1b])
+                desktop.click('Apply')
                 wait('selected columns applied', lambda: desktop.text('Columns 11/12')
                      and button('Next table page'))
                 assert table_range()[0] == next_rows[0], 'Column filtering reset the table position'
+                search_table(1)
+                search_table(11, check_paging=True)
+                search_table(11)
             else:
+                if metadata.get('referenceCell'):
+                    desktop.reading_mode('Preview')
+                    wait('reference Preview restored', lambda: ready() and status())
+                    reference_cell = check_reference_cell(path, *metadata['referenceCell'])
                 assert digest(path) == metadata[filename]['sha256']
             assert desktop.contents(composer) == DRAFT
             measurements.append(dict(file=filename, nativeContinuousPreview=continuous, bytes=path.stat().st_size,
                                      openObservedMs=opened, outlineObservedMs=jump_ms,
+                                     outlineReturnToFooterMs=activation_ms,
                                      sourceWindowBytes=len(text.encode()), distantSourceBytes=len(tail_text.encode()),
                                      exactDestinationLine=line, explicitPagedEdit=writable))
-        controlled.focus_only_window()
+        wait('application ready to exit', lambda: ready() and status())
+        # The test already owns the only active window. Alt+Tab can start a
+        # compositor grab that consumes the immediately following Alt+F4.
         keys([0xffe9, 0xffc1])
         child.wait(timeout=20)
         assert child.returncode == 0
@@ -303,14 +468,13 @@ def run(bundle, root):
     assert not runtime.starts(root), 'Reading started a model turn'
     assert measured['webContentProcessesObserved'] == 0, 'Native Markdown started a web content engine'
     assert not any(token in (root / 'app.log').read_text() for token in ['CRITICAL', 'panicked', 'Gtk-WARNING'])
-    for name in ['backend.pid', 'opencode.pid']:
-        if (root / name).exists():
-            assert not Path('/proc', (root / name).read_text().strip()).exists(), 'Owned provider survived close'
+    runtime.wait_for_provider_exit(root)
     result = dict(ok=True, installedPair=True, applicationHooks=False, gatewayOverride=False,
-                  desktopEntryHandoff=True, boundedSourceEdit=True, exactOutlineLines=True,
+                  desktopEntryHandoff=True, boundedSourceEdit=True, exactOutlineLines=True, sourceKeyboardScroll=True,
                   independentClipboard=True, explicitSaveOnly=True, tablePaging=True,
-                  columnFilteringKeepsPage=True, draftRetained=True, modelTurns=0,
-                  memory=measured, measurements=measurements, artifacts=str(root))
+                  columnFilteringKeepsPage=True, tableSearchToSource=True, farColumnVisible=True,
+                  columnFilterRestored=True, numberedPageAfterSearch=True, draftRetained=True, modelTurns=0,
+                  memory=measured, referenceCell=reference_cell, measurements=measurements, artifacts=str(root))
     (root / 'large-reader.json').write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 
@@ -319,6 +483,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--reference', type=Path)
+    parser.add_argument('--reference-cell', type=int, nargs=2, metavar=('LINE', 'COLUMN'),
+                        help='Check a long plain table value ending in a searchable suffix (both 1-based)')
     parser.add_argument('--private-root', type=Path)
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -339,7 +505,7 @@ def main():
     with (root / 'project/large.md').open('rb') as source, (root / 'project/large-crlf.md').open('wb') as target:
         for line in source:
             target.write(line.replace(b'\n', b'\r\n'))
-    metadata = dict(rows=rows)
+    metadata = dict(rows=rows, referenceCell=args.reference_cell)
     for filename in ['reference.md', 'large.md', 'large-crlf.md']:
         path = root / 'project' / filename
         hs = headings(path)

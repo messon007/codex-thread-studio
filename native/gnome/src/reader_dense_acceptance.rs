@@ -527,8 +527,10 @@ impl Reader {
             return Err("Repeated formula projection is incomplete".into());
         }
         if objects.iter().any(|w| {
-            w.downcast_ref::<gtk::Picture>()
-                .is_none_or(|p| p.paintable().is_none())
+            !w.is::<crate::math_picture::MathPicture>()
+                || w.first_child()
+                    .and_downcast::<gtk::Picture>()
+                    .is_none_or(|p| p.paintable().is_none())
         }) {
             return Err("Repeated formula did not mount a real native raster".into());
         }
@@ -657,6 +659,17 @@ impl Reader {
         }
         crate::window_capture::capture(&self.window, &root.join("distinct-math-rejected.png"))
             .await?;
+        let message = self.notice.text();
+        let duplicate = || {
+            crate::acceptance_wait::visible_text(
+                self.toast.upcast_ref(),
+                message.as_str(),
+                self.notice.upcast_ref(),
+            )
+        };
+        if duplicate() {
+            return Err("Preview rejection also appeared as a global toast".into());
+        }
         self.set_mode(Mode::Source);
         crate::acceptance_wait::until("distinct formulas remain readable in Source", || {
             self.is_ready() && self.state.borrow().mode == Mode::Source
@@ -686,11 +699,12 @@ impl Reader {
                 && self.flow_preview.borrow().is_some()
         })
         .await?;
-        if self.notice.is_visible() {
+        crate::window_capture::next_frame(&self.window).await?;
+        if self.notice.is_visible() || duplicate() {
             return Err("A previous document's rendering error survived a new Preview".into());
         }
         Ok(
-            serde_json::json!({"ok":true,"normalDocumentActor":true,"shellFirstFrameMs":shell_ms,"shellMaximumGapMs":shell_gap,"formulas":64,"mountedRasters":64,"renderUs":preparation.0,"renderedObjects":preparation.1,"reusedObjects":preparation.2,"readyMs":ready_ms,"beforeFrameMs":before_frame_ms,"openCallUs":open_call_us,"constructionUs":construction,"mountUs":mount_us,"layoutUs":layout_us,"openingMaximumGapMs":gap,"warmPreviewMs":warm_ms,"warmMaximumGapMs":warm_gap,"warmConstructionUs":warm_construction,"warmMountUs":warm_mount_us,"warmLayoutUs":warm_layout_us,"nativeEnd":true,"exactIndependentCopy":true,"sourcePreviewRoundTrip":true,"retiredObjectsUnmapped":true,"overBudgetNoticePersisted":true,"overBudgetSourceReadable":true,"noticeClearsAfterNewFile":true}),
+            serde_json::json!({"ok":true,"normalDocumentActor":true,"shellFirstFrameMs":shell_ms,"shellMaximumGapMs":shell_gap,"formulas":64,"mountedRasters":64,"renderUs":preparation.0,"renderedObjects":preparation.1,"reusedObjects":preparation.2,"readyMs":ready_ms,"beforeFrameMs":before_frame_ms,"openCallUs":open_call_us,"constructionUs":construction,"mountUs":mount_us,"layoutUs":layout_us,"openingMaximumGapMs":gap,"warmPreviewMs":warm_ms,"warmMaximumGapMs":warm_gap,"warmConstructionUs":warm_construction,"warmMountUs":warm_mount_us,"warmLayoutUs":warm_layout_us,"nativeEnd":true,"exactIndependentCopy":true,"sourcePreviewRoundTrip":true,"retiredObjectsUnmapped":true,"overBudgetNoticePersisted":true,"overBudgetSourceReadable":true,"noticeClearsAfterNewFile":true,"noDuplicateToast":true}),
         )
     }
 }

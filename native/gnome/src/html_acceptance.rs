@@ -267,6 +267,11 @@ impl Source {
         }
         self.smoke_find_query("Keyword");
         until("native HTML Find", || self.smoke_find_count().contains('2')).await?;
+        self.smoke_find_query("Keyword one");
+        until("single HTML result", || {
+            self.smoke_find_count() == "1 match"
+        })
+        .await?;
         self.smoke_find_query("missing query");
         until("native HTML Find empty", || {
             self.smoke_find_count().contains('0')
@@ -288,6 +293,11 @@ impl Source {
             list.emit_by_name::<()>("activate", &[&index]);
             Ok(())
         }
+        self.smoke_find_query("Keyword");
+        until("HTML Find before visit", || {
+            self.smoke_find_count().contains('2')
+        })
+        .await?;
         activate_outline(self, 1)?;
         let original_target = self
             .editor
@@ -298,7 +308,40 @@ impl Source {
             self.editor.html.original() == Some(original_target)
         })
         .await?;
+        let (target, context) = self.session_visit().ok_or("No HTML visit")?;
+        self.clear();
+        self.resume_visit(target, context);
+        until("HTML chapter and count after visit", || {
+            self.editor.html.ready.get()
+                && self.editor.html.original() == Some(original_target)
+                && self.smoke_find_count().contains('2')
+        })
+        .await?;
+        let top = data(
+            self,
+            "JSON.stringify(document.querySelector('h2').getBoundingClientRect().top)",
+            None,
+        )
+        .await?;
+        if top.as_f64().is_none_or(|y| y.abs() > 48.0) {
+            return Err(format!(
+                "Counting matches scrolled away from restored HTML chapter: {top}"
+            ));
+        }
+        self.smoke_html_previous();
+        until("Reverse HTML Find after visit", || {
+            self.smoke_html_find_started()
+        })
+        .await?;
+        self.smoke_find_close();
         self.editor.source.set_active(true);
+        if self.preview_active()
+            || self.window.borrow().as_ref().map(|w| w.start) != Some(original_target)
+            || !self.visible_text().starts_with("<h2>Second chapter</h2>")
+        {
+            return Err("HTML return did not retain the exact source heading".into());
+        }
+        self.page(false);
         if self.preview_active() || !self.visible_text().contains("<html") {
             return Err("HTML Source did not retain original tags".into());
         }
@@ -519,7 +562,7 @@ impl Source {
         }
         self.close.emit_clicked();
         Ok(
-            serde_json::json!({"ok":true,"openingMs":opening_ms,"passiveMarkup":true,"isolatedWorld":true,"independentCspProbe":true,"nativeKeyboardCopy":true,"nativeFind":true,"nativeOutlineActivation":true,"guardedOutlineSave":true,"outlineSourceBytes":true,"rendererRecovery":true,"readOnly":true,"largeHeadingBounded":true,"sourceEditPreview":true,"dirtySnapshot":true,"exactOriginalSave":true,"liveLanguageTheme":true,"oversizeSource":true,"staleDocument":true,"commentQuoteWithoutInventedLines":true}),
+            serde_json::json!({"ok":true,"openingMs":opening_ms,"passiveMarkup":true,"isolatedWorld":true,"independentCspProbe":true,"nativeKeyboardCopy":true,"nativeFind":true,"htmlVisit":true,"nativeOutlineActivation":true,"guardedOutlineSave":true,"outlineSourceBytes":true,"rendererRecovery":true,"readOnly":true,"largeHeadingBounded":true,"sourceEditPreview":true,"dirtySnapshot":true,"exactOriginalSave":true,"liveLanguageTheme":true,"oversizeSource":true,"staleDocument":true,"commentQuoteWithoutInventedLines":true}),
         )
     }
 }

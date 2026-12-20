@@ -324,6 +324,11 @@ impl Reader {
         }
         crate::smoke_input::request(root, serde_json::json!({"action":"key","key":"space"}))
             .await?;
+        until(self, "draft unchecked", || {
+            choice(popup.upcast_ref()).is_some_and(|c| !c.is_active())
+        })
+        .await?;
+        crate::table_columns_ui::activate_picker_button(&popup, "studio-column-apply")?;
         until(self, "original-index column filter", || {
             table.rows.n_items() > 0
                 && table.view.columns().n_items() == 255
@@ -345,8 +350,6 @@ impl Reader {
                     })
         })
         .await?;
-        crate::smoke_input::request(root, serde_json::json!({"action":"key","key":"escape"}))
-            .await?;
         crate::window_capture::capture(&self.window, &root.join("pipeline-wide.png")).await?;
         let report = root.join("project/large.md");
         let ticks = Rc::new(Cell::new(0u64));

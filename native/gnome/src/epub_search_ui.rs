@@ -506,7 +506,7 @@ impl Panel {
     }
     pub async fn smoke_test(
         &self,
-        capture: impl Fn(&str) -> Result<(), String>,
+        capture: impl AsyncFn(&str) -> Result<(), String>,
     ) -> Result<(usize, u128), String> {
         self.smoke_wait().await?;
         self.query.set_text("needle");
@@ -526,7 +526,7 @@ impl Panel {
                 self.status.text()
             ));
         }
-        capture("epub-book-search.png")?;
+        capture("epub-book-search.png").await?;
         self.dialog.set_content_width(340);
         glib::timeout_future(std::time::Duration::from_millis(350)).await;
         let row = self.query.parent().ok_or("Search toolbar has no parent")?;
@@ -554,7 +554,7 @@ impl Panel {
         if row.width() > 360 {
             return Err("Book search did not adapt to a narrow dialog".into());
         }
-        capture("epub-book-search-narrow.png")?;
+        capture("epub-book-search-narrow.png").await?;
         self.dialog.set_content_width(720);
         glib::timeout_future(std::time::Duration::from_millis(200)).await;
         self.next.emit_clicked();

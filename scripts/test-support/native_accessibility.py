@@ -84,6 +84,55 @@ class Client:
             if name in names:
                 assert self.api.Action.do_action(interface,names.index(name));return
         raise RuntimeError(('Owned native control has no activation action',node.get_name(),names))
+    def select_list_row(self, row):
+        # In the sectioned sidebar, headers are accessible siblings. GTK
+        # Selection.select_child expects a model position excluding headers.
+        assert row.get_application().get_process_id() == self.process.pid
+        assert row.get_role_name() == 'list item'
+        parent = row.get_parent()
+        position = row.get_index_in_parent()
+        assert position >= 0
+        index = sum(parent.get_child_at_index(i).get_role_name() == 'list item'
+                    for i in range(position))
+        assert self.api.Selection.select_child(parent.get_selection_iface(), index)
+
+    def reading_mode(self, name, menu='Reading mode'):
+        def control(label):
+            return self.find(lambda n: self.showing(n) and n.get_name() == label
+                             and n.get_role_name() == 'toggle button' and self.sensitive(n))
+
+        compact = control(menu)
+        if compact:
+            self.click(menu)
+        self.activate(self.wait('reader mode ' + name, lambda: control(name)))
+        if compact:
+            self.wait('reader menu dismissed', lambda: not control(name) or not control(menu))
+            # Wait out the popover close transition before sending more keys
+            # to the document or window. A closing popup can still own the seat.
+            time.sleep(.3)
+
+    def workspace_action(self, name, close, menu='More actions'):
+        # Start at the pane's unique Close control. The composer can expose
+        # an identically named overflow button outside this header.
+        def control(label, parent=None):
+            return self.find(lambda n: n.get_name() == label and self.showing(n)
+                             and 'button' in n.get_role_name()
+                             and (parent is None or self.within(n, parent)))
+        header = self.wait(close, lambda: control(close)).get_parent()
+        while header and header.get_role_name() not in ('frame', 'application'):
+            if control(name, header):
+                return self.click(name, header)
+            if control(menu, header):
+                self.click(menu, header)
+                return self.click(name)
+            header = header.get_parent()
+        raise RuntimeError(('Workspace action missing', name, close))
+
+    def workspace_panel(self, title):
+        # BreakpointBin exposes a filler on GTK 4.22. Scope panel actions by
+        # ancestry so a window decoration or a similarly named label cannot win.
+        return self.find(lambda n: n.get_role_name() in ('landmark','section','panel','region','filler')
+                         and n.get_name()==title and self.showing(n))
     def click(self,name,parent=None):
         def actionable(node):
             if node.get_name()!=name or not self.showing(node) or not self.sensitive(node):return False

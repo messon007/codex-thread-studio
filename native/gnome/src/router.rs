@@ -134,6 +134,8 @@ pub struct Job {
     #[serde(default)]
     pub dispatch_notice: String,
     #[serde(default)]
+    pub preview_error: String,
+    #[serde(default)]
     pub reference_labels: Vec<String>,
     #[serde(default)]
     pub image_count: usize,
@@ -171,6 +173,70 @@ impl Job {
 pub struct Display {
     pub job: Job,
     pub items: Vec<Arc<Item>>,
+}
+/// Composer attention is scoped to the newest routed turn only. Older
+/// terminal jobs remain discoverable through the page's turn navigator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attention {
+    pub job: String,
+    pub receipt: String,
+    pub title: String,
+    pub prompt: String,
+    pub failed: bool,
+    pub destination: String,
+    pub end: String,
+}
+impl Display {
+    pub fn attention(&self, controller: &str, latest: &str) -> Option<Attention> {
+        let job = &self.job;
+        if job.controller != controller
+            || job.id != latest
+            || job.browser_history
+            || !job.unread
+            || job.receipt.len() != 32
+            || !matches!(job.status.as_str(), "completed" | "failed")
+        {
+            return None;
+        }
+        let target = job.target.as_ref()?;
+        let failed = job.status == "failed";
+        let destination = self.items.iter().find(|item| {
+            if failed {
+                item.role == "Router"
+            } else {
+                item.origin.is_some()
+            }
+        })?;
+        let question = job
+            .decision
+            .as_ref()
+            .map(|d| d.forwarded_prompt.as_str())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(&job.prompt);
+        let title = if target.title.trim().is_empty() {
+            &target.session_key
+        } else {
+            &target.title
+        };
+        let line = |text: &str| {
+            text.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(100)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+        };
+        Some(Attention {
+            job: job.id.clone(),
+            receipt: job.receipt.clone(),
+            title: line(title),
+            prompt: line(question),
+            failed,
+            destination: destination.id.clone(),
+            end: self.items.last()?.id.clone(),
+        })
+    }
 }
 #[derive(Clone, Debug)]
 pub struct History {
@@ -235,6 +301,7 @@ pub enum Request {
         tracking: Vec<(String, String)>,
     },
     Page(PageSpec),
+    Preview(String),
     Target {
         kind: String,
         origin: Arc<Origin>,
@@ -274,6 +341,7 @@ pub enum Reply {
         thread: crate::model::Thread,
         origin: Arc<Origin>,
     },
+    Preview(Display),
     Started(Display),
     Stopped,
     Seen {
@@ -433,6 +501,16 @@ pub async fn execute(api: &Api, request: Request) -> Result<Reply, String> {
             )
             .await?;
             Ok(Reply::Stopped)
+        }
+        Request::Preview(id) => {
+            if !id.starts_with("browser-") || id.len() > 64 {
+                return Err("Invalid browser history record".into());
+            }
+            let mut changed = load_changes(api, vec![id]).await?;
+            changed
+                .pop()
+                .map(Reply::Preview)
+                .ok_or_else(|| "Preview unavailable".into())
         }
         Request::Page(spec) => {
             let (history, stamps) = load_history(api, &spec).await?;
@@ -678,6 +756,17 @@ fn rich(mut item: Item) -> Arc<Item> {
     item.rich = crate::chat_content::Content::parse(&item.body).ok();
     Arc::new(item)
 }
+const PREVIEW_UNAVAILABLE: &str = "Preview unavailable";
+
+pub(crate) fn can_retry_preview(item: &Item) -> bool {
+    item.role == "Router"
+        && item.turn_id.starts_with("browser-")
+        && item
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text == PREVIEW_UNAVAILABLE)
+}
+
 fn project(job: Job) -> Result<Display, String> {
     if job.id.len() > 64
         || job.image_count > 4
@@ -686,6 +775,7 @@ fn project(job: Job) -> Result<Display, String> {
         || job.prompt.len() > 64 * 1024
         || job.response.len() > 40 * 1024
         || job.response_items.len() > 128
+        || job.preview_error.len() > 1024
         || job.dispatch_notice.len() > 1024
         || job.map_notice.len() > 4096
     {
@@ -716,7 +806,25 @@ fn project(job: Job) -> Result<Display, String> {
         .as_ref()
         .map(|target| format!("{} · {}", target.title, target.backend))
         .unwrap_or_else(|| "Thread Router".into());
-    status.push_str(&format!(" · {}", job.status));
+    // Keep the phase in the translated message header. A missing archive
+    // preview uses that slot for the retry action, so retain its saved phase.
+    let phase = if job.browser_history && !job.preview_error.is_empty() {
+        None
+    } else {
+        match job.status.as_str() {
+            "routing" => Some("Routing…"),
+            "dispatching" => Some("Dispatching"),
+            "running" => Some("Running"),
+            "completed" => Some("Completed"),
+            "clarify" => Some("Target clarification needed"),
+            "failed" => Some("Failed"),
+            "stopped" => Some("Stopped"),
+            _ => None,
+        }
+    };
+    if phase.is_none() {
+        status.push_str(&format!(" · {}", job.status));
+    }
     if !job.map_notice.is_empty() {
         status.push('\n');
         status.push_str(&job.map_notice);
@@ -736,12 +844,29 @@ fn project(job: Job) -> Result<Display, String> {
     if job.status == "clarify" {
         status.push_str(&format!("\n{}", job.response));
     }
-    items.push(rich(item(
+    let mut summary = item(
         format!("router:{}:status", job.id),
         &job.id,
         "Router",
         status,
-    )));
+    );
+    if job.browser_history && !job.preview_error.is_empty() {
+        summary.body.push('\n');
+        summary.body.push_str(&job.preview_error);
+        summary.status = Some(crate::activity_details::Status {
+            text: PREVIEW_UNAVAILABLE.into(),
+            translated: true,
+            failed: false,
+        });
+    }
+    if let Some(text) = phase {
+        summary.status = Some(crate::activity_details::Status {
+            text: text.into(),
+            translated: true,
+            failed: job.status == "failed",
+        });
+    }
+    items.push(rich(summary));
     if let Some(target) = &job.target {
         if target.session_key != format!("{}:{}", target.backend, target.id) {
             return Err("Router response source identity disagrees".into());
@@ -860,6 +985,35 @@ mod tests {
         serde_json::from_value(json!({"id":"request-1","controller":"codex:router","prompt":"Original query","status":"completed","target":{"sessionKey":"opencode:target","backend":"opencode","id":"target","title":"Target","cwd":"/target"},"targetTurnId":"user-message","decision":{"forwardedPrompt":"Actual target question"},"response":"answer","responseItems":[{"id":"answer-part","text":"# Answer 中文😀","excerpt":false}],"error":"","unread":true})).unwrap()
     }
     #[test]
+    fn attention_is_for_the_current_owned_delivery_and_skips_unrouted_history() {
+        let mut job = job();
+        job.receipt = "a".repeat(32);
+        let get = |job: Job| project(job).unwrap().attention("codex:router", "request-1");
+        let attention = get(job.clone()).unwrap();
+        assert_eq!(attention.prompt, "Actual target question");
+        assert_eq!(attention.destination, "router:request-1:reply:0");
+        let display = project(job.clone()).unwrap();
+        assert!(display.attention("codex:other", "request-1").is_none());
+        assert!(display.attention("codex:router", "newer").is_none());
+        for state in ["running", "stopped", "clarify"] {
+            job.status = state.into();
+            assert!(get(job.clone()).is_none());
+        }
+        job.status = "failed".into();
+        assert_eq!(
+            get(job.clone()).unwrap().destination,
+            "router:request-1:status"
+        );
+        job.unread = false;
+        assert!(get(job.clone()).is_none());
+        job.unread = true;
+        job.browser_history = true;
+        assert!(get(job.clone()).is_none());
+        job.browser_history = false;
+        job.target = None;
+        assert!(get(job).is_none());
+    }
+    #[test]
     fn routed_projection_keeps_display_group_and_actual_source_distinct() {
         let display = project(job()).unwrap();
         let item = display.items.last().unwrap();
@@ -884,6 +1038,23 @@ mod tests {
         assert_ne!(**item, other);
     }
     #[test]
+    fn a_missing_preview_does_not_rewrite_saved_delivery_state() {
+        let mut saved = job();
+        saved.browser_history = true;
+        saved.id = "browser-1-00000000000000000000000000000000".into();
+        saved.preview_error = "Unavailable source".into();
+        let display = project(saved).unwrap();
+        assert_eq!(display.job.status, "completed");
+        assert!(display.job.error.is_empty());
+        let row = &display.items[1];
+        assert_eq!(row.status.as_ref().unwrap().text, "Preview unavailable");
+        assert!(can_retry_preview(row));
+        let mut invalid = (**row).clone();
+        invalid.turn_id = "request-1".into();
+        assert!(!can_retry_preview(&invalid));
+        assert!(row.body.contains("Unavailable source"));
+    }
+    #[test]
     fn browser_projection_is_passive_and_keeps_verified_source_anchors() {
         let mut saved = job();
         saved.id = "browser-1-00000000000000000000000000000000".into();
@@ -896,6 +1067,7 @@ mod tests {
             .items
             .iter()
             .any(|i| i.body.contains("Read-only browser history")));
+        assert!(!can_retry_preview(&projected.items[1]));
         let origin = projected.items.last().unwrap().origin.as_ref().unwrap();
         assert_eq!(origin.thread, "target");
         assert_eq!(origin.turn, "user-message");
@@ -950,6 +1122,29 @@ mod tests {
         let mut oversized = job();
         oversized.response_items[0].text = "x".repeat(41 * 1024);
         assert!(project(oversized).is_err());
+    }
+    #[test]
+    fn router_phase_is_ui_metadata_and_does_not_translate_target_text() {
+        let mut value = job();
+        value.target.as_mut().unwrap().title = "Failed {count} 中文".into();
+        let display = project(value.clone()).unwrap();
+        let summary = &display.items[1];
+        assert!(summary.body.starts_with("Failed {count} 中文 · opencode"));
+        assert!(!summary.body.contains(" · completed"));
+        let label = summary.status.as_ref().unwrap();
+        assert!(label.translated && !label.failed && label.text == "Completed");
+        value.status = "failed".into();
+        assert!(
+            project(value.clone()).unwrap().items[1]
+                .status
+                .as_ref()
+                .unwrap()
+                .failed
+        );
+        value.status = "future".into();
+        let future = project(value).unwrap();
+        assert!(future.items[1].body.contains(" · future"));
+        assert!(future.items[1].status.is_none());
     }
     #[test]
     fn clarification_has_no_target_source_or_assistant_favorite() {

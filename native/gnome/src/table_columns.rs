@@ -42,9 +42,74 @@ impl Selection {
         Some(next)
     }
 }
+
+/// Editing is independent of the active projection. Empty and over-budget
+/// drafts are allowed while replacing columns, never sent to the reader.
+pub struct Draft {
+    indices: std::collections::BTreeSet<usize>,
+    total: usize,
+    pub limit: usize,
+}
+impl Draft {
+    pub fn new(selection: &Selection) -> Self {
+        Self {
+            indices: selection.selected.iter().copied().collect(),
+            total: selection.total,
+            limit: selection.limit,
+        }
+    }
+    pub fn contains(&self, index: usize) -> bool {
+        self.indices.contains(&index)
+    }
+    pub fn set(&mut self, index: usize, active: bool) {
+        if !active {
+            self.indices.remove(&index);
+        } else if index < self.total {
+            self.indices.insert(index);
+        }
+    }
+    pub fn set_all(&mut self, active: bool) {
+        self.indices.clear();
+        if active {
+            self.indices.extend(0..self.total);
+        }
+    }
+    pub fn count(&self) -> usize {
+        self.indices.len()
+    }
+    pub fn valid(&self) -> bool {
+        (1..=self.limit).contains(&self.count())
+    }
+    pub fn proposal(&self) -> Option<Selection> {
+        self.valid().then(|| Selection {
+            total: self.total,
+            limit: self.limit,
+            selected: self.indices.iter().copied().collect(),
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_replaces_a_subset_without_changing_the_live_projection() {
+        let live = Selection::new(4, vec![0, 1], 2);
+        let mut draft = Draft::new(&live);
+        draft.set_all(false);
+        assert!(draft.proposal().is_none());
+        draft.set(2, true);
+        draft.set(0, true);
+        draft.set(2, true);
+        draft.set(4, true);
+        assert_eq!(draft.proposal().unwrap().selected(), [0, 2]);
+        assert_eq!(live.selected(), [0, 1]);
+        draft.set_all(true);
+        assert!(draft.proposal().is_none());
+        draft.set(0, false);
+        draft.set(1, false);
+        assert_eq!(draft.proposal().unwrap().selected(), [2, 3]);
+    }
     #[test]
     fn invalid_saved_indices_are_normalized_without_reordering_columns() {
         assert_eq!(

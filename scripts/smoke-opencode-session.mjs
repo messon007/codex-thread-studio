@@ -2,7 +2,7 @@
 // STUDIO_OPENCODE_BIN=/path/to/opencode node scripts/smoke-opencode-session.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { access, appendFile, mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +34,15 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if (nativeFixture) await delay(350)
   response.write(`data: ${JSON.stringify(chunks[0])}\n\n`)
-  if (nativeFixture) await delay(600)
+  if (nativeFixture) {
+    await delay(600)
+    const gate = join(nativeFixture, 'hold-reply-' + sequence)
+    const deadline = Date.now() + 40000
+    while (!response.destroyed && Date.now() < deadline && await access(gate).then(() => true, () => false)) {
+      await delay(50)
+    }
+    if (response.destroyed) return
+  }
   response.end(chunks.slice(1).map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n')
 })
 provider.requests = 0

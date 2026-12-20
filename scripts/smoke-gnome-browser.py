@@ -16,6 +16,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).with_name('test-support')))
 from memory_sampler import ProcessMemory
+from private_wayland import isolated_environment
 spec = importlib.util.spec_from_file_location('browser_fixture', Path(__file__).with_name('smoke-gnome-router-runtime.py'))
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
@@ -25,10 +26,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('native')
     parser.add_argument('gateway')
+    parser.add_argument('--inner', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     native, gateway = str(Path(args.native).resolve()), str(Path(args.gateway).resolve())
+    if args.inner:
+        if (not os.environ.get('WAYLAND_DISPLAY') == 'studio-test'
+                or os.environ.get('STUDIO_GNOME_SMOKE_DIR') != str(args.inner)
+                or Path(os.environ.get('XDG_RUNTIME_DIR', '')).parent != Path('/tmp')
+                or Path.cwd() != args.inner):
+            raise RuntimeError('Private browser fixture requires its owned Wayland environment')
+        return exercise(args.inner, native, gateway)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    base = Path(__file__).resolve().parents[1] / 'target/gnome-native-smoke'
+    base = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1] / 'target/gnome-native-smoke').resolve()
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='browser-ui-', dir=base))
     requests = []
@@ -53,7 +62,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     runtime.create_profile(root)
     backend = runtime.CODEX.replace("assert params['excludeTurns'] is True", 'pass').replace("    elif method=='turn/start':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         file = root / name
         file.write_text(source)
         file.chmod(0o700)
@@ -61,39 +70,50 @@ def main():
     environment.pop('DISPLAY', None)
     environment.pop('XAUTHORITY', None)
     try:
-        with (root/'app.log').open('w') as log:
-            child = subprocess.Popen([native], cwd=root, env=environment, stdout=log, stderr=log)
-            observer = ProcessMemory(child.pid, gateway, include_web_content=True)
-            try:
-                child.wait(timeout=100)
-            except subprocess.TimeoutExpired:
-                child.terminate()
-                child.wait(timeout=10)
-                raise AssertionError(f'Browser acceptance timed out: {root}')
-            finally:
-                memory = observer.close()
-        assert child.returncode == 0, (root, child.returncode)
-        for _ in range(100):
-            if not observer.web_content_alive():
-                break
-            time.sleep(.05)
-        assert not observer.web_content_alive(), ('Browser content survived application exit', root)
-        for name in ('backend.pid', 'opencode.pid'):
-            file = root/name
-            if file.exists():
-                identity = file.read_text().strip()
-                for _ in range(100):
-                    if not Path('/proc', identity).exists():
-                        break
-                    time.sleep(.05)
-                assert not Path('/proc', identity).exists(), ('Owned backend survived application exit', identity)
+        with isolated_environment(environment, headless=True) as private:
+            subprocess.run(['dbus-run-session', '--', 'mutter', '--headless', '--wayland',
+                            '--no-x11', '--wayland-display', 'studio-test',
+                            '--virtual-monitor', '1600x1000', '--', sys.executable,
+                            str(Path(__file__).resolve()), native, gateway, '--inner', str(root)],
+                           cwd=root, env=private, check=True, timeout=135)
         result = json.loads((root/'browser-ui.json').read_text())
         assert not runtime.starts(root), 'Browser controls started a model turn'
+        memory = json.loads((root/'browser-memory.json').read_text())
         print(json.dumps(dict(result, artifacts=str(root), observedMemory=memory, requests=requests)))
         assert result['ok'], (root, result)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def exercise(root, native, gateway):
+    with (root/'app.log').open('w') as log:
+        child = subprocess.Popen([native], cwd=root, stdout=log, stderr=log)
+        observer = ProcessMemory(child.pid, gateway, include_web_content=True)
+        try:
+            child.wait(timeout=100)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            child.wait(timeout=10)
+            raise AssertionError(f'Browser acceptance timed out: {root}')
+        finally:
+            memory = observer.close()
+    assert child.returncode == 0, (root, child.returncode)
+    for _ in range(100):
+        if not observer.web_content_alive():
+            break
+        time.sleep(.05)
+    assert not observer.web_content_alive(), ('Browser content survived application exit', root)
+    for name in ('backend.pid', 'opencode.pid'):
+        file = root/name
+        if file.exists():
+            identity = file.read_text().strip()
+            for _ in range(100):
+                if not Path('/proc', identity).exists():
+                    break
+                time.sleep(.05)
+            assert not Path('/proc', identity).exists(), ('Owned backend survived application exit', identity)
+    (root/'browser-memory.json').write_text(json.dumps(memory))
 
 
 if __name__ == '__main__':

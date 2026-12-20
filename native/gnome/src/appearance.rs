@@ -314,6 +314,23 @@ impl Snapshot {
                 let names = font_stack(families)?;
                 plan.css.push_str(&format!("{selector} {{ font-family: {names}; font-size: {size}px; font-weight: {weight}; }}\n"));
             }
+            // Session names use the interface profile, with one weight step
+            // of emphasis on the selection. Scope counts share compact sizing.
+            plan.css.push_str(&format!(
+                ".studio-shell .studio-session-scopes button {{ font-size: {}px; }}\n\
+                 .studio-shell .studio-session-title {{ font-weight: {}; }}\n\
+                 .studio-shell row:selected .studio-session-title {{ font-weight: {}; }}\n",
+                (t.ui_font_size - 2.0).max(12.0),
+                t.ui_font_weight,
+                (t.ui_font_weight + 100).min(700),
+            ));
+            plan.css.push_str(&format!(
+                ".studio-shell .studio-menu-count {{ font-size: {}px; font-weight: {}; }}\n\
+                 .studio-shell .studio-browser-engine {{ font-size: {}px; }}\n",
+                (t.ui_font_size - 4.).max(10.),
+                (t.ui_font_weight + 100).min(700),
+                (t.ui_font_size - 2.).max(12.),
+            ));
             // Role typography sets the base size; retain Markdown heading hierarchy.
             for (class, scale) in [("title-1", 2.0), ("title-2", 1.5), ("title-3", 1.25)] {
                 plan.css.push_str(&format!(
@@ -475,6 +492,26 @@ mod tests {
         assert!(plan.css.contains("font-family: sans-serif;"));
         assert!(plan.css.contains("odd\\\";color:red;/*\";"));
         assert!(plan.contrast);
+        for (size, weight, compact, selected) in
+            [(11, 400, 12, 500), (14, 500, 12, 600), (20, 600, 18, 700)]
+        {
+            snapshot.values["typography"]["uiFontSize"] = size.into();
+            snapshot.values["typography"]["uiFontWeight"] = weight.into();
+            let css = snapshot.plan().unwrap().css;
+            let count = (size - 4).max(10);
+            assert!(css.contains(&format!(
+                ".studio-menu-count {{ font-size: {count}px; font-weight: {selected};"
+            )));
+            assert!(css.contains(&format!(
+                ".studio-browser-engine {{ font-size: {compact}px;"
+            )));
+            assert!(css.contains(&format!(
+                ".studio-session-scopes button {{ font-size: {compact}px;"
+            )));
+            assert!(css.contains(&format!(
+                "row:selected .studio-session-title {{ font-weight: {selected};"
+            )));
+        }
         snapshot.fonts.content = vec!["bad\nfont".into()];
         assert!(snapshot.plan().is_err());
     }

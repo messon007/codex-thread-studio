@@ -106,6 +106,7 @@ fn backend() -> Backend {
         id: "codex".into(),
         name: "Private fake".into(),
         kind: "codex".into(),
+        tag: "CX".into(),
         socket_path: "/ws/codex".into(),
     }
 }

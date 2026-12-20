@@ -1,6 +1,58 @@
 //! Verify a retained reader after actual workspace dispatch/return.
 use super::*;
 impl Reader {
+    pub async fn smoke_visits(self: &Rc<Self>, root: &Path) -> Result<(), String> {
+        let ready = || crate::acceptance_wait::until("linked Markdown", || self.is_ready());
+        for file in ["b.md", "c.md", "d.md", "b.md", "c.md", "d.md", "start.md"] {
+            self.activate_link(file);
+            ready().await?;
+            if self.location().is_none_or(|(_, p)| p != root.join(file)) {
+                return Err(format!("Linked reader did not reach {file}"));
+            }
+            if file == "d.md" {
+                self.show_source();
+                ready().await?;
+                self.navigate(Navigation::Line(3));
+                ready().await?;
+            }
+        }
+        self.activate_link("#start");
+        ready().await?;
+        self.reload();
+        ready().await?;
+        if self.visits.borrow().len() != 4 {
+            return Err("Unexpected visit depth".into());
+        }
+        for file in ["d.md", "c.md", "b.md", "d.md"] {
+            if self.back.tooltip_text().as_deref() != Some(&format!("Back to {file}")) {
+                return Err(format!("Wrong return destination before {file}"));
+            }
+            self.back.emit_clicked();
+            ready().await?;
+            if self.location().is_none_or(|(_, p)| p != root.join(file))
+                || (file == "d.md" && (!self.source_mode() || self.current_line() != 3))
+            {
+                return Err(format!(
+                    "Back lost position or mode for {file}, line {}",
+                    self.current_line()
+                ));
+            }
+        }
+        if !self.visits.borrow().is_empty()
+            || self.back.tooltip_text().as_deref() != Some("Close document")
+        {
+            return Err("Back did not restore the host close action".into());
+        }
+        self.activate_link("b.md");
+        ready().await?;
+        self.open_project_path(root, &root.join("start.md"), None, None);
+        ready().await?;
+        if !self.visits.borrow().is_empty() {
+            return Err("A fresh host open inherited link history".into());
+        }
+        Ok(())
+    }
+
     pub fn smoke_workspace_offer(
         view: &gtk::TextView,
     ) -> Result<gtk::gdk::ContentProvider, String> {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::Backend;
+use crate::{model::Backend, turn_supervision as core};
 use serde_json::json;
 use std::sync::Mutex;
 use tokio::sync::Semaphore;
@@ -85,6 +85,7 @@ fn start() -> Start {
                 id: "codex".into(),
                 name: "Test".into(),
                 kind: "codex".into(),
+                tag: "CX".into(),
                 socket_path: "/ws/codex".into(),
             },
             socket: 7,

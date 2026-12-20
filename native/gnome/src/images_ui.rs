@@ -76,6 +76,7 @@ impl Renderer {
             .map_err(|_| "Conversation image test worker stopped")??;
         let item = std::sync::Arc::new(crate::model::Item {
             output: None,
+            activity_kind: Default::default(),
             details: None,
             status: None,
             truncated: false,
@@ -134,12 +135,34 @@ impl Renderer {
         }
         crate::window_capture::next_frame(&toolbar).await?;
         capture(&dialog);
+        let picture = self
+            .previews
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|p| p.picture.is_mapped() && p.picture.is_ancestor(&list))
+            .ok_or("Image is missing from the conversation row")?;
+        let measure = |width| picture.picture.measure(gtk::Orientation::Vertical, width);
+        let (minimum, natural, _, _) = measure(-1);
+        for width in [320, 640, 920] {
+            let (height, preferred, _, _) = measure(width);
+            if minimum > height
+                || preferred != height
+                || preferred > natural
+                || (3 * height - width).abs() > 4
+            {
+                return Err(format!("Invalid image height for width {width}: {minimum}, {height}, {preferred}, {natural}"));
+            }
+        }
+        drop(picture);
         dialog.force_close();
         crate::window_capture::next_frame(parent).await?;
         if loaded_count(list.upcast_ref(), false) != 0 {
             return Err("Closing a conversation image retained its texture".into());
         }
-        Ok(serde_json::json!({"ok":true,"nativeFactory":true,"unmapReleasesTexture":true}))
+        Ok(
+            serde_json::json!({"ok":true,"nativeFactory":true,"unmapReleasesTexture":true,"responsiveHeight":true}),
+        )
     }
     pub fn append_images(
         self: &Rc<Self>,
@@ -834,11 +857,27 @@ struct Location {
     title_key: Option<&'static str>,
     subtitle_key: Option<&'static str>,
 }
+
+pub(crate) struct Visit {
+    location: Location,
+    state: Option<ImageState>,
+}
+
+#[derive(Clone)]
+struct ImageState {
+    identity: crate::images::Identity,
+    fit: bool,
+    zoom: f64,
+    x: f64,
+    y: f64,
+    playback: Option<bool>,
+}
+
 pub struct Viewer {
     pub widget: adw::ToolbarView,
     renderer: Rc<Renderer>,
     parent: glib::WeakRef<adw::ApplicationWindow>,
-    title: adw::WindowTitle,
+    title: crate::workspace_header::FileHeading,
     picture: gtk::Picture,
     scroll: gtk::ScrolledWindow,
     status: gtk::Label,
@@ -860,6 +899,9 @@ pub struct Viewer {
     exports: RefCell<HashMap<u64, ImageExport>>,
     id: Cell<u64>,
     location: RefCell<Option<Location>>,
+    pending: RefCell<Option<ImageState>>,
+    x: crate::viewport::ListPosition,
+    y: crate::viewport::ListPosition,
     zoom: Cell<f64>,
     size: Cell<(u32, u32)>,
     pub on_close: RefCell<Option<Box<dyn Fn()>>>,
@@ -911,6 +953,7 @@ impl Viewer {
     pub async fn smoke_test(
         self: &Rc<Self>,
         root: &std::path::Path,
+        pulse: crate::acceptance_wait::Pulse,
         capture: impl Fn(&str),
     ) -> Result<serde_json::Value, String> {
         async fn until(check: impl Fn() -> bool) -> Result<(), String> {
@@ -923,29 +966,9 @@ impl Viewer {
             }
             Ok(())
         }
-        let ticks = Rc::new(Cell::new(0usize));
-        let gap = Rc::new(Cell::new(0u128));
-        let last = Rc::new(Cell::new(std::time::Instant::now()));
-        let (count, maximum, previous) = (ticks.clone(), gap.clone(), last.clone());
-        let timer = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-            let now = std::time::Instant::now();
-            maximum.set(
-                maximum
-                    .get()
-                    .max(now.duration_since(previous.replace(now)).as_millis()),
-            );
-            count.set(count.get() + 1);
-            glib::ControlFlow::Continue
-        });
-        let started = std::time::Instant::now();
-        let loaded = until(|| self.picture.paintable().is_some()).await;
-        let elapsed = started.elapsed().as_millis();
-        if loaded.is_ok() {
-            glib::timeout_future(std::time::Duration::from_millis(60)).await;
-        }
-        timer.remove();
-        loaded?;
-        if elapsed > 100 && ticks.get() == 0 {
+        until(|| self.picture.paintable().is_some()).await?;
+        let (elapsed, painted, ticks, gap) = pulse.painted(&self.picture).await?;
+        if elapsed > 100 && ticks == 0 {
             return Err("Image decoding blocked the GTK timer".into());
         }
         if self.size.get() != (2048, 683)
@@ -955,37 +978,14 @@ impl Viewer {
             return Err("Image preview lost intrinsic dimensions or fit mode".into());
         }
         capture("image-fit.png");
-        let steady_ticks = Rc::new(Cell::new(0usize));
-        let steady_gap = Rc::new(Cell::new(0u128));
-        let steady_last = Rc::new(Cell::new(std::time::Instant::now()));
-        let (count, maximum, previous) = (
-            steady_ticks.clone(),
-            steady_gap.clone(),
-            steady_last.clone(),
-        );
-        let steady_timer =
-            glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-                let now = std::time::Instant::now();
-                maximum.set(
-                    maximum
-                        .get()
-                        .max(now.duration_since(previous.replace(now)).as_millis()),
-                );
-                count.set(count.get() + 1);
-                glib::ControlFlow::Continue
-            });
-        let steady_started = std::time::Instant::now();
+        let steady = crate::acceptance_wait::Pulse::start();
         self.open(
             &root.to_string_lossy(),
             &root.join("fresh.png").to_string_lossy(),
         );
-        let steady_loaded = until(|| self.picture.paintable().is_some()).await;
-        let steady_elapsed = steady_started.elapsed().as_millis();
-        if steady_loaded.is_ok() {
-            glib::timeout_future(std::time::Duration::from_millis(60)).await;
-        }
-        steady_timer.remove();
-        steady_loaded?;
+        until(|| self.picture.paintable().is_some()).await?;
+        let (steady_elapsed, steady_painted, steady_ticks, steady_gap) =
+            steady.painted(&self.picture).await?;
         self.actual.emit_clicked();
         until(|| self.scroll.hadjustment().upper() > self.scroll.hadjustment().page_size()).await?;
         if self.fit.is_active() || self.picture.width_request() != 2048 {
@@ -1011,34 +1011,45 @@ impl Viewer {
         if copied.width() != 2048 || copied.height() != 683 {
             return Err("Image clipboard did not contain the displayed pixels".into());
         }
+        self.plus.emit_clicked();
+        self.plus.emit_clicked();
+        self.plus.emit_clicked();
+        until(|| {
+            self.scroll.hadjustment().upper() >= 4000.
+                && self.scroll.vadjustment().upper() > self.scroll.vadjustment().page_size() + 90.
+        })
+        .await?;
+        self.scroll.hadjustment().set_value(421.);
+        self.scroll.vadjustment().set_value(89.);
+        let zoom = self.zoom.get();
+        for _ in 0..2 {
+            let visit = self.session_visit().ok_or("Missing file image visit")?;
+            self.close();
+            self.resume_visit(visit);
+        }
+        until(|| {
+            self.picture.paintable().is_some()
+                && (self.scroll.hadjustment().value() - 421.).abs() < 1.
+                && (self.scroll.vadjustment().value() - 89.).abs() < 1.
+        })
+        .await?;
+        if self.fit.is_active() || self.zoom.get() != zoom {
+            return Err("Rapid image reopen lost zoom".into());
+        }
         self.fit.set_active(true);
         self.open(
             &root.to_string_lossy(),
             &root.join("sample.png").to_string_lossy(),
         );
-        let svg_ticks = Rc::new(Cell::new(0usize));
-        let svg_gap = Rc::new(Cell::new(0u128));
-        let svg_last = Rc::new(Cell::new(std::time::Instant::now()));
-        let (count, maximum, previous) = (svg_ticks.clone(), svg_gap.clone(), svg_last);
-        let svg_timer = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-            let now = std::time::Instant::now();
-            maximum.set(
-                maximum
-                    .get()
-                    .max(now.duration_since(previous.replace(now)).as_millis()),
-            );
-            count.set(count.get() + 1);
-            glib::ControlFlow::Continue
-        });
-        let svg_started = std::time::Instant::now();
+        let svg = crate::acceptance_wait::Pulse::start();
         self.open(
             &root.to_string_lossy(),
             &root.join("vector.svg").to_string_lossy(),
         );
-        until(|| self.picture.paintable().is_some() && self.title.title() == "vector.svg").await?;
-        let svg_elapsed = svg_started.elapsed().as_millis();
-        svg_timer.remove();
-        if svg_elapsed > 100 && svg_ticks.get() == 0 {
+        until(|| self.picture.paintable().is_some() && self.title.name.text() == "vector.svg")
+            .await?;
+        let (svg_elapsed, svg_painted, svg_ticks, svg_gap) = svg.painted(&self.picture).await?;
+        if svg_elapsed > 100 && svg_ticks == 0 {
             return Err("SVG bitmap preparation blocked the GTK timer".into());
         }
         if self.size.get() != (2048, 1229) {
@@ -1071,7 +1082,7 @@ impl Viewer {
         );
         until(|| self.picture.paintable().is_some()).await?;
         Ok(
-            serde_json::json!({"ok":true,"fit":true,"zoom":true,"copy":true,"svg":true,"svgBitmapPixels":true,"svgReadyMs":svg_elapsed,"svgMainLoopTicks":svg_ticks.get(),"svgMaxMainLoopGapMs":svg_gap.get(),"lateScope":true,"invalidRecovery":true,"openMs":elapsed,"mainLoopTicks":ticks.get(),"maxMainLoopGapMs":gap.get(),"steadyOpenMs":steady_elapsed,"steadyMainLoopTicks":steady_ticks.get(),"steadyMaxMainLoopGapMs":steady_gap.get()}),
+            serde_json::json!({"ok":true,"fit":true,"zoom":true,"rapidReopenPan":true,"copy":true,"svg":true,"svgBitmapPixels":true,"paintedMs":painted,"steadyPaintedMs":steady_painted,"svgPaintedMs":svg_painted,"svgReadyMs":svg_elapsed,"svgMainLoopTicks":svg_ticks,"svgMaxMainLoopGapMs":svg_gap,"lateScope":true,"invalidRecovery":true,"openMs":elapsed,"mainLoopTicks":ticks,"maxMainLoopGapMs":gap,"steadyOpenMs":steady_elapsed,"steadyMainLoopTicks":steady_ticks,"steadyMaxMainLoopGapMs":steady_gap}),
         )
     }
     pub fn new(
@@ -1080,35 +1091,23 @@ impl Viewer {
         feedback: Rc<crate::write_feedback::Queue>,
     ) -> Rc<Self> {
         let widget = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        let title = adw::WindowTitle::new("Image", "");
-        i18n_ui::bind(&title, "title", "Image");
-        header.set_title_widget(Some(&title));
+        let header = crate::workspace_header::row();
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let title = crate::workspace_header::FileHeading::new("Image");
+        i18n_ui::bind(&title.name, "label", "Image");
         let open = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .tooltip_text("Open image")
             .build()
             .ui_text("tooltip-text", "Open image");
-        header.pack_start(&open);
+        header.append(&open);
+        header.append(&title.widget);
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Reload image")
             .build()
             .ui_text("tooltip-text", "Reload image");
-        let close = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Close image")
-            .build()
-            .ui_text("tooltip-text", "Close image");
-        header.pack_end(&close);
-        header.pack_end(&reload);
-        widget.add_top_bar(&header);
-        let controls = crate::adaptive::toolbar(6);
-        controls.set_margin_start(12);
-        controls.set_margin_end(12);
-        controls.set_margin_bottom(8);
+        let close = crate::workspace_header::close_button().ui_text("tooltip-text", "Close image");
         let minus = gtk::Button::builder()
             .icon_name("zoom-out-symbolic")
             .tooltip_text("Zoom out")
@@ -1137,16 +1136,21 @@ impl Viewer {
             .tooltip_text("Save original image…")
             .build()
             .ui_text("tooltip-text", "Save original image…");
-        for button in [&minus, &actual, &plus, &copy, &save] {
-            controls.append(button);
+        for button in [&minus, &actual, &plus] {
+            actions.append(button);
         }
-        controls.append(&fit);
+        actions.append(&fit);
+        actions.append(&copy);
+        actions.append(&save);
         let motion = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
             .visible(false)
             .build();
-        controls.append(&motion);
-        widget.add_top_bar(&controls);
+        actions.append(&motion);
+        header.append(&crate::workspace_header::actions(&actions));
+        header.append(&reload);
+        header.append(&close);
+        widget.add_top_bar(&crate::workspace_header::finish(&header));
         let picture = gtk::Picture::builder()
             .can_shrink(true)
             .content_fit(gtk::ContentFit::Contain)
@@ -1180,6 +1184,9 @@ impl Viewer {
             parent: parent.downgrade(),
             title,
             picture,
+            pending: RefCell::default(),
+            x: crate::viewport::ListPosition::horizontal(&scroll),
+            y: crate::viewport::ListPosition::new(&scroll),
             scroll,
             status,
             fit,
@@ -1225,7 +1232,7 @@ impl Viewer {
             if let Some(view) = weak.upgrade() {
                 let location = view.location.borrow().clone();
                 if let Some(location) = location {
-                    view.open_location(location);
+                    view.load(location, view.capture_state());
                 }
             }
         });
@@ -1378,18 +1385,62 @@ impl Viewer {
             subtitle_key: Some("Markdown image"),
         });
     }
+    fn capture_state(&self) -> Option<ImageState> {
+        // A second switch can arrive before decoding or the next allocation.
+        if let Some(state) = self.pending.borrow().as_ref() {
+            return Some(state.clone());
+        }
+        Some(ImageState {
+            identity: self.identity.borrow().clone()?,
+            fit: self.fit.is_active(),
+            zoom: self.zoom.get(),
+            x: self.x.value(),
+            y: self.y.value(),
+            playback: self
+                .player
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.manual_choice()),
+        })
+    }
+
+    pub(crate) fn session_visit(&self) -> Option<Visit> {
+        // Neither leases nor inline attachment tokens can be reopened.
+        let location = self.location.borrow();
+        let location = location
+            .as_ref()
+            .filter(|l| matches!(l.source, crate::images::Source::File { .. }))?;
+        Some(Visit {
+            location: location.clone(),
+            state: self.capture_state(),
+        })
+    }
+
+    pub(crate) fn resume_visit(self: &Rc<Self>, visit: Visit) {
+        self.load(visit.location, visit.state);
+    }
+
     fn open_location(self: &Rc<Self>, location: Location) {
+        self.load(location, None);
+    }
+
+    fn load(self: &Rc<Self>, location: Location, state: Option<ImageState>) {
         self.cancel_pending_choices();
-        self.scope.set(self.scope.get().wrapping_add(1));
+        let scope = self.scope.get().wrapping_add(1);
+        self.scope.set(scope);
         self.identity.borrow_mut().take();
         self.renderer.cancel(self.id.get());
-        let new_source = self
-            .location
-            .borrow()
-            .as_ref()
-            .is_none_or(|old| old.source != location.source);
+        let keep_inline_choice = !matches!(location.source, crate::images::Source::File { .. })
+            && self
+                .location
+                .borrow()
+                .as_ref()
+                .is_some_and(|old| old.source == location.source);
+        self.pending.replace(state);
+        self.x.reset();
+        self.y.reset();
         if let Some(player) = self.player.borrow().as_ref() {
-            player.clear(new_source);
+            player.clear(!keep_inline_choice);
         }
         self.location.replace(Some(location.clone()));
         self.picture.set_paintable(None::<&gdk::Paintable>);
@@ -1398,15 +1449,17 @@ impl Viewer {
         self.zoom.set(1.0);
         self.fit.set_active(true);
         self.layout();
-        for (property, literal, key) in [
-            ("title", &location.title, location.title_key),
-            ("subtitle", &location.subtitle, location.subtitle_key),
-        ] {
-            if let Some(key) = key {
-                i18n_ui::bind(&self.title, property, key);
-            } else {
-                i18n_ui::literal(&self.title, property, literal);
-            }
+        if let (crate::images::Source::File { root, path }, None) =
+            (&location.source, location.subtitle_key)
+        {
+            self.title.file(Some(root), path, None);
+        } else {
+            self.title.metadata(
+                &location.title,
+                &location.subtitle,
+                location.title_key,
+                location.subtitle_key,
+            );
         }
         self.status_message("Opening image…", &[]);
         let weak = Rc::downgrade(self);
@@ -1415,7 +1468,7 @@ impl Viewer {
             location.source,
             Box::new(move |result| {
                 let Some(view) = weak.upgrade() else { return };
-                if view.location.borrow().as_ref() != Some(&expected) {
+                if view.scope.get() != scope || view.location.borrow().as_ref() != Some(&expected) {
                     return;
                 }
                 match result {
@@ -1425,6 +1478,11 @@ impl Viewer {
                                 location.source = crate::images::Source::Embedded(source);
                             }
                         }
+                        // Same name and dimensions do not imply the same image.
+                        let state = view
+                            .pending
+                            .take()
+                            .filter(|s| frame.identity.as_ref() == Some(&s.identity));
                         view.identity.replace(frame.identity.clone());
                         let original = frame.original;
                         let preview = (frame.width, frame.height);
@@ -1464,9 +1522,20 @@ impl Viewer {
                                     crate::image_playback::Player::new(&view.picture, &view.motion)
                                 })
                                 .clone();
+                            if let Some(state) = &state {
+                                player.restore_choice(state.playback);
+                            }
                             player.set(timeline, limited);
                         }
                         view.enabled(true);
+                        if let Some(state) = state {
+                            view.zoom.set(state.zoom);
+                            view.fit.set_active(state.fit);
+                            if !state.fit {
+                                view.x.restore(state.x);
+                                view.y.restore(state.y);
+                            }
+                        }
                         view.layout();
                     }
                     Err(error) => {
@@ -1502,6 +1571,9 @@ impl Viewer {
         self.scope.set(self.scope.get().wrapping_add(1));
         self.identity.borrow_mut().take();
         self.renderer.cancel(self.id.get());
+        self.pending.take();
+        self.x.reset();
+        self.y.reset();
         self.location.borrow_mut().take();
         self.picture.set_paintable(None::<&gdk::Paintable>);
         self.enabled(false);

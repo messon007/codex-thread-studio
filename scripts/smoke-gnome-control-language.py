@@ -79,6 +79,7 @@ def run(native,root):
                 present('1–1 / 共 1 行' if chinese else '1–1 of 1 row');present('Search book {count}.csv');present('章节 {index} 中文😀')
                 assert client.contents(editor)==SQL,'Language changed the SQL buffer'
                 assert client.find(lambda n:client.showing(n) and n.get_name()=='Search'),'Source column name was translated'
+                client.click('表格设置' if chinese else 'Table settings')
                 selected=combo('自动分隔符' if chinese else 'Auto delimiter')
                 # Open without choosing a different delimiter or reopening the table.
                 for _ in range(80):
@@ -87,6 +88,8 @@ def run(native,root):
                     keys([0xff09])
                 else:raise RuntimeError('Delimiter is not keyboard reachable')
                 keys([0x20]);present('制表符' if chinese else 'Tab');keys([0xff1b])
+                keys([0xff1b])
+                client.wait('table settings closed',lambda:not client.find(lambda n:n.get_role_name()=='combo box' and client.showing(n) and n.get_name() in ('自动分隔符','Auto delimiter')))
             client.click('Close table')
             keys([0xffe3,0xffe1,ord('f')]);search=entry('Find in conversation');client.edit(search,QUERY)
             present('2 matching loaded messages');choose(combo('All'),1);present('1 matching loaded messages')
@@ -97,17 +100,21 @@ def run(native,root):
                 present(('用户\n' if chinese else 'User\n')+QUERY+'literal source request')
             client.click('Next match');present('1 of 1 loaded matches');client.click('Close conversation search')
             client.click('Terminal');pidfile=root/'terminal.pid';client.wait('private PTY',pidfile.exists);pid=pidfile.read_text()
-            present('private-shell · '+str(root/'project'))
+            present('private-shell · Connected')
             command="printf 'Needle {count} terminal\\n' > terminal-literal.txt"
             for ch in command:
                 owned.call('NotifyKeyboardKeysym',owned.GLib.Variant('(ub)',(ord(ch),True)));owned.call('NotifyKeyboardKeysym',owned.GLib.Variant('(ub)',(ord(ch),False)))
             keys([0xff0d]);canary=root/'project/terminal-literal.txt';client.wait('normal PTY input',canary.exists);assert canary.read_text()=='Needle {count} terminal\n'
             for chinese in [True,False]:
                 locale(chinese)
-                controls(['复制所选内容 (Ctrl+Shift+C)','粘贴 (Ctrl+Shift+V)','重新启动终端','关闭终端'] if chinese else ['Copy selection (Ctrl+Shift+C)','Paste (Ctrl+Shift+V)','Restart terminal','Close terminal'])
+                controls(['复制所选内容 (Ctrl+Shift+C)','粘贴 (Ctrl+Shift+V)','终端操作','隐藏终端'] if chinese else ['Copy selection (Ctrl+Shift+C)','Paste (Ctrl+Shift+V)','Terminal actions','Hide terminal'])
                 assert pidfile.read_text()==pid and Path('/proc',pid.strip()).exists(),'Language restarted the terminal'
                 assert canary.read_text()=='Needle {count} terminal\n';present(str(root/'project'))
-            client.click('Close terminal');client.wait('PTY reaped',lambda:not Path('/proc',pid.strip()).exists())
+            client.click('Terminal actions');present('Stop terminal');time.sleep(.35)
+            client.click('Stop terminal')
+            dialog=client.wait('confirmation',lambda:client.find(lambda n:n.get_role_name()=='alert' and n.get_name()=='Stop terminal?' and client.showing(n)))
+            time.sleep(.4)
+            client.click('Stop terminal',dialog);client.wait('PTY reaped',lambda:not Path('/proc',pid.strip()).exists())
         open_file('Source {index}.epub');present('Chapter 1');section_number=entry('Reading section number')
         # GTK 4.22 does not expose Component.grab_focus for this entry. Use
         # a real pointer click only after proving the owned window fills the
@@ -188,7 +195,7 @@ def main():
     (root/'codex-turns.json').write_text(json.dumps(dict(target=[turn(1,'user',QUERY+'literal source request'),turn(2,'assistant',QUERY+'literal answer'),turn(3,'assistant','Visible source answer')])) )
     (root/'project/Search book {count}.csv').write_text('Query,Chapter {count},Wrap\nNeedle ,章节 {index} 中文😀,Search book\nOther,Read only,Data\n')
     module('control_epub','smoke-gnome-epub.py').book(root/'project/Source {index}.epub','https://example.invalid')
-    for name,value in [('fake-codex.py',codex()),('fake-opencode.py',archive.opencode())]:path=root/name;path.write_text(value);path.chmod(0o700)
+    for name,value in [('fake-codex.py',codex()),('fake-opencode.py',runtime.IDLE_OPENCODE)]:path=root/name;path.write_text(value);path.chmod(0o700)
     shell=root/'private-shell';shell.write_text('#!/bin/sh\nprintf "%s" "$$" > "'+str(root/'terminal.pid')+'"\nexec /bin/sh\n');shell.chmod(0o700)
     settings=root/'config/codex-thread-studio/settings.json';raw=json.loads(settings.read_text());raw['language']='en-US';settings.write_text(json.dumps(raw));(settings.parent/'gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target',windowWidth=1280,windowHeight=900)))
     env=dict(os.environ,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_THREAD_STUDIO_BACKENDS_CONFIG=str(settings.parent/'backends.json'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),XDG_DATA_DIRS=str(prefix/'share')+':/usr/local/share:/usr/share',READER_CACHE_DIR=str(root/'reader-cache'),SHELL=str(shell),ENV='',BASH_ENV='',GDK_BACKEND='wayland',GTK_A11Y='atspi',GTK_USE_PORTAL='1',GIO_USE_VFS='local',GIO_USE_VOLUME_MONITOR='unix')

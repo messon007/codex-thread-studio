@@ -24,6 +24,7 @@ from pathlib import Path
 Path(__file__).with_name('backend.pid').write_text(str(os.getpid()))
 EXTRA=[]
 LAST_INPUT=''
+ACTIVE_ID=None
 TIER='fast'
 TITLES={'native-smoke-thread':'Native GTK4 acceptance','native-cache-thread':'Native cached sibling'}
 ARCHIVED=set()
@@ -241,9 +242,15 @@ for raw in sys.stdin:
     elif method=='turn/start':
         TIER=params.get('serviceTier',TIER)
         text=params.get('input',[{}])[0].get('text')
-        result={'turn':{'id':'native-background-turn' if text=='native-smoke-background' else 'native-delayed-turn' if text=='native-smoke-delayed-send' else 'native-turn','status':'inProgress'}}
+        # Each turn has its own identity, even when prompts repeat. A
+        # previously completed ID is a replay, never a second live turn.
+        ACTIVE_ID={'native-smoke-background':'native-background-turn',
+                   'native-smoke-delayed-send':'native-delayed-turn'}.get(text, 'native-turn-'+str(message['id']))
+        result={'turn':{'id':ACTIVE_ID,'status':'inProgress'}}
         if text=='native-smoke-delayed-send': time.sleep(0.4)
-    elif method=='turn/steer': result={'turnId':'native-turn'}
+    elif method=='turn/steer':
+        assert params['expectedTurnId']==ACTIVE_ID
+        result={'turnId':ACTIVE_ID}
     if method=='thread/read' and Path(__file__).with_name('native-legacy-read.flag').exists():
         result['thread']['turns'].append(old_turn())
     emit({'id':message['id'],'result':result})
@@ -257,7 +264,7 @@ for raw in sys.stdin:
             for delta in ['The **native** ','stream is responsive.','\n\n你好，GNOME。']:
                 event('item/agentMessage/delta',{'itemId':'native-smoke-reply','delta':delta})
             event('item/completed',{'item':{'id':'native-smoke-reply','type':'agentMessage','text':'The **native** stream is responsive.\n\n你好，GNOME。'}})
-            event('turn/completed',{'turn':{'id':'native-turn','status':'completed'}})
+            event('turn/completed',{'turn':{'id':ACTIVE_ID,'status':'completed'}})
         elif text=='native-smoke-steer':
             event('item/completed',{'item':{'id':'native-smoke-steered','type':'agentMessage','text':'Steering accepted; ready to test Stop.'}})
         elif text=='native-smoke-background':
@@ -268,7 +275,7 @@ for raw in sys.stdin:
         elif text=='native-smoke-delayed-send':
             event('turn/completed',{'turn':{'id':'native-delayed-turn','status':'completed'}})
     elif method=='turn/interrupt':
-        event('turn/completed',{'turn':{'id':'turn-'+LAST_INPUT if LAST_INPUT.startswith('native-queue-') else 'native-ref-active' if LAST_INPUT=='native-ref-active' else 'native-turn','status':'interrupted'}})
+        event('turn/completed',{'turn':{'id':'turn-'+LAST_INPUT if LAST_INPUT.startswith('native-queue-') else 'native-ref-active' if LAST_INPUT=='native-ref-active' else ACTIVE_ID,'status':'interrupted'}})
 '''
 
 def main():
@@ -276,7 +283,7 @@ def main():
         raise SystemExit('Usage: smoke-gnome-native.py NATIVE_DEBUG_BINARY GATEWAY_BINARY [MARKDOWN_FILE]')
     native, gateway = map(lambda p: str(Path(p).resolve()), sys.argv[1:3])
     root = Path(__file__).resolve().parent.parent
-    output = root / 'target' / 'gnome-native-smoke'
+    output = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or root / 'target' / 'gnome-native-smoke').resolve()
     output.mkdir(parents=True, exist_ok=True)
     if os.environ.get('STUDIO_TEST_PRIVATE_NATIVE') != '1':
         import resource
@@ -480,12 +487,6 @@ def main():
     links_result = json.loads((directory / 'links.json').read_text())
     assert links_result.get('ok'), f'{links_result}; see {directory}'
     result['links'] = links_result
-    comparison_result = json.loads((directory / 'compare.json').read_text())
-    assert comparison_result.get('ok') and comparison_result['sourceNavigation'] and comparison_result['independentModes'], comparison_result
-    assert comparison_result['liveLanguage'] and comparison_result['literalFileIdentity'], comparison_result
-    result['comparison'] = comparison_result
-    for name in ('compare-left-only', 'compare-preview', 'compare-source', 'compare-chinese-left', 'compare-chinese-preview'):
-        assert (directory / (name + '.png')).stat().st_size > 10000, name
     workspace_result = json.loads((directory / 'workspace.json').read_text())
     assert all(value.get('ok') for value in workspace_result.values()), f'{workspace_result}; see {directory}'
     assert all(workspace_result['files'][key] for key in ('liveLanguage', 'literalRowBindings', 'menuTargetPreserved')), workspace_result['files']
@@ -690,16 +691,34 @@ def main():
     assert restored.get('ok') and restored['selectionRestored'] and restored['themeRestored'] and restored['queueRestoredPaused'], restored
     result['restoredPreferences'] = restored
     restored_codex_requests = [json.loads(line) for line in (directory / 'requests.jsonl').read_text().splitlines()]
-    assert len(restored_codex_requests) == len(requests), 'Restoring OpenCode eagerly started the unused Codex backend'
+    # The unified sidebar connects unselected providers to list their sessions.
+    # Restoration must leave histories, active turns and queues untouched.
+    assert restored_codex_requests[:len(requests)] == requests, 'Codex request log changed during restore'
+    background = restored_codex_requests[len(requests):]
+    methods = [request.get('method') for request in background]
+    assert 'thread/list' in methods and set(methods) <= {'initialize', 'initialized', 'thread/list'}, methods
+    assert all(request.get('params', {}).get('archived') is False
+               for request in background if request.get('method') == 'thread/list'), methods
+    result['restoredCodexCatalogOnly'] = True
     restored_opencode_requests=[json.loads(line) for line in (directory/'opencode-requests.jsonl').read_text().splitlines()]
     assert sum(request['path'].split('?')[0].endswith('/prompt_async') for request in restored_opencode_requests)==len(prompts), 'A restored queue dispatched without Resume'
     agent_restarts={}
     for phase in ['seed','verify']:
+        before_restart = (directory/'opencode-requests.jsonl').read_text().splitlines()
         agent_environment=dict(environment,STUDIO_GNOME_SMOKE_AGENT_RESTART=phase)
         with (directory/f'agent-restart-{phase}.log').open('w') as log:
             subprocess.run([native],env=agent_environment,stdout=log,stderr=log,check=True,timeout=30)
         checked=json.loads((directory/f'agent-restart-{phase}.json').read_text())
         assert checked.get('ok') and checked['selectedAgent'] and checked['parentMetadata'] and checked['catalogRetention'],checked
+        if phase == 'verify':
+            assert checked['catalogOnlyBackground']
+            requests_after = (directory/'opencode-requests.jsonl').read_text().splitlines()
+            assert requests_after[:len(before_restart)] == before_restart
+            catalog = [json.loads(row) for row in requests_after[len(before_restart):]]
+            paths = [r['path'].split('?',1)[0] for r in catalog]
+            assert '/experimental/session' in paths and set(paths) <= {
+                '/global/health', '/global/event', '/experimental/session'}, paths
+            assert all(r['method']=='GET' for r in catalog)
         agent_restarts[phase]=checked
     result['agentRestarts']=agent_restarts
     agent_preferences=json.loads((directory/'config/codex-thread-studio/gnome.json').read_text())

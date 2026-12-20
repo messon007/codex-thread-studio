@@ -128,8 +128,7 @@ def run(native,root,backend):
             label=client.wait('session '+title,lambda:client.find(lambda n:client.showing(n) and n.get_role_name()=='label' and n.get_name().endswith(title)))
             row=label
             while row.get_role_name()!='list item':row=row.get_parent()
-            parent=row.get_parent();selection=parent.get_selection_iface()
-            assert selection and client.api.Selection.select_child(selection,row.get_index_in_parent()),'Native session selection unavailable'
+            client.select_list_row(row)
         client.click('Turn navigation');old=client.wait('old prompt action',lambda:client.find(lambda n:n.get_role_name()=='button' and n.get_name()=='User input 1: '+PROMPT(10)))
         keys([0xff1b]);select('Native other' if backend=='codex' else 'Native oc-other')
         client.wait('new source answer',lambda:client.text('Other answer'))
@@ -137,6 +136,7 @@ def run(native,root,backend):
         assert not client.text('User input 1: '+PROMPT(10))
         keys([0xff1b]);select('Native target' if backend=='codex' else 'Native oc-target')
         client.wait('draft restored',lambda:client.contents(composer)==draft)
+        client.wait('return to the selected prompt',lambda:overlap(10))
         if backend=='codex':
             # Returning restores the existing reading position, so the latest
             # answer need not be visible. The enabled native action is the
@@ -157,7 +157,7 @@ def run(native,root,backend):
             path=root/name
             if path.exists():runtime.until(lambda:not Path('/proc',path.read_text().strip()).exists(),seconds=10)
         assert not any(t in (root/'app.log').read_text() for t in ['CRITICAL','Gtk-WARNING','panicked'])
-        result=dict(ok=True,backend=backend,noApplicationHooks=True,installedPair=os.environ.get('STUDIO_NAVIGATION_INSTALLED')=='1',gatewayOverride='CODEX_THREAD_STUDIO_GATEWAY_BIN' in os.environ,historyPages=3,newerAndLive=True,contextSwitch=True,sourceAndDraftPreserved=True,liveWhileHistorical=backend=='codex',navigationDuringStream=backend=='codex',lateHistoryRejected=backend=='codex',noInference=True,artifacts=str(root))
+        result=dict(ok=True,backend=backend,noApplicationHooks=True,installedPair=os.environ.get('STUDIO_NAVIGATION_INSTALLED')=='1',gatewayOverride='CODEX_THREAD_STUDIO_GATEWAY_BIN' in os.environ,historyPages=3,promptRestored=True,newerAndLive=True,contextSwitch=True,sourceAndDraftPreserved=True,liveWhileHistorical=backend=='codex',navigationDuringStream=backend=='codex',lateHistoryRejected=backend=='codex',noInference=True,artifacts=str(root))
         (root/'scope-result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
     except BaseException:
         (root/'failed-tree.json').write_text(json.dumps(client.describe(),ensure_ascii=False,indent=2));raise

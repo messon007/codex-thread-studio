@@ -167,6 +167,12 @@ def main(gateway, argv, *, faults=False):
                     for name,value in response.getheaders():
                         if name.lower() not in ['content-length','transfer-encoding','connection','server','date']:self.send_header(name,value)
                     self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            except ConnectionRefusedError:
+                # A final request can race the deliberate stop of the owned
+                # gateway. Never redirect it to the replacement or retry it.
+                if not faults or not (root/'stop-gateway').exists():
+                    raise
+                self.close_connection=True
             except (BrokenPipeError,ConnectionResetError,TimeoutError,http.client.IncompleteRead):self.close_connection=True
             finally:connection.close()
         do_GET=do_POST=do_PUT=do_PATCH=do_DELETE=handle_request

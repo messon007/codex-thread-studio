@@ -105,6 +105,8 @@ def main():
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     native, gateway = [str(Path(value).resolve()) for value in [args.native, args.gateway]]
+    if not args.api_only and not (Path(native).parent/'codex-thread-studio-mermaid').is_file():
+        parser.error('The diagram check needs codex-thread-studio-mermaid next to the debug executable')
     if args.headless and not args.api_only and os.environ.get('STUDIO_APPEARANCE_OWNED_DESKTOP')!='1':
         with tempfile.TemporaryDirectory(prefix='studio-appearance-desktop-',dir='/tmp') as directory:
             private_root=Path(directory)
@@ -124,7 +126,7 @@ def main():
     (root/'project/diagram-settings.md').write_text('```mermaid\nflowchart LR\n A[Native 中文] --> B[Second node]\n A --> C[Third node]\n```\n')
     backend = runtime.CODEX.replace("assert params['excludeTurns'] is True", 'pass').replace(
         "    elif method=='turn/start':", "    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.OPENCODE)]:
+    for name, source in [('fake-codex.py', backend), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
         path = root / name
         path.write_text(source)
         path.chmod(0o700)

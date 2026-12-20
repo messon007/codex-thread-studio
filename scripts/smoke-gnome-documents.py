@@ -19,7 +19,7 @@ def main():
         raise SystemExit('Usage: smoke-gnome-documents.py GATEWAY_BINARY [MARKDOWN_FILE]')
     binary = str(Path(sys.argv[1]).resolve())
     root = Path(__file__).resolve().parent.parent
-    output = root / 'target' / 'gnome-native-smoke'
+    output = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or root / 'target' / 'gnome-native-smoke')
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='documents-', dir=output))
     project = directory / 'project'
@@ -144,10 +144,22 @@ def main():
         pages = document['index']['pages']
         candidates = {0, len(pages) // 2, len(pages) - 1}
         candidates.update(range(min(12, len(pages))))
+        # Check the largest source fragment even when it lies beyond the prefix.
+        widest = max(range(len(pages)), key=lambda i: pages[i]['end'] - pages[i]['start'])
+        candidates.add(widest)
         continuation = next((i for i, page in enumerate(pages) if page.get('table') is not None and page['rowStart'] > 0), None)
         if continuation is not None:
             candidates.add(continuation)
         maximum = 0
+        largest_table = pages[widest]
+        if largest_table.get('table') is not None and largest_table['end'] - largest_table['start'] > 128 * 1024:
+            table = largest_table['table']
+            row = largest_table['rowStart']
+            window = request(f'/studio/native/markdown/{reader}/table-source?id={table}&row={row}&columns=0')
+            assert window['rowStart'] == row and window['rowEnd'] == row + 1
+            assert len(window['fragments']) == 1
+            fragment = window['fragments'][0]['source']
+            assert fragment['text'].encode() == original[largest_table['start']:largest_table['end']]
         for page in sorted(candidates):
             result = request(f'/studio/native/markdown/{reader}/fragment?target={page}')
             window = result['source']
@@ -215,36 +227,15 @@ def main():
         request(edit_path, save, headers={'x-reader-document': saved['documentId']}, expected=403)
         assert outside.read_text() == 'Outside project; must stay unchanged.\n'
         assert source.read_bytes() == original, 'Read-only test changed the private large document'
-        # Comparison uses immutable indexed snapshots, not re-opened user paths.
-        left_path = project / 'compare-left.md'
-        right_dir = project / 'other-directory'
-        right_dir.mkdir()
-        right_path = right_dir / 'compare-right.md'
-        left_path.write_bytes('# Comparison\r\n\r\nunchanged\r\nbefore 中文😀\r\n'.encode())
-        right_path.write_bytes('# Comparison\r\n\r\nunchanged\r\nafter 中文😀\r\nadded\r\n'.encode())
+        # Read-only sessions must remain immutable independently of standalone Compare.
         def readonly(path):
             value = request('/studio/native/markdown/open-readonly', {'root': str(project), 'path': str(path)})
             assert value['readOnly'] is True and 'url' not in value
             return value['readerId']
-        left = readonly(left_path)
-        right = readonly(right_path)
-        left_index, right_index = indexed(left), indexed(right)
-        left_path.write_text('Changed on disk after indexing\n')
-        comparison = request('/studio/native/compare', {'left': left, 'right': right})
-        assert comparison['changes'] == 1 and comparison['added'] == 2 and comparison['removed'] == 1
-        assert comparison['leftHash'] == left_index['index']['revision']
-        assert comparison['rightHash'] == right_index['index']['revision']
-        change = request(f'/studio/native/compare/{comparison["id"]}/0')
-        assert change['leftLine'] == 4 and change['rightLine'] == 4
-        assert change['leftChanged'] == [4] and change['rightChanged'] == [4, 5]
-        request(f'/studio/native/compare/{comparison["id"]}/1', expected=400)
-        request('/studio/native/compare', {'left': left, 'right': 'not-an-open-document'}, expected=409)
-        request('/studio/native/compare', {'left': left, 'right': right}, headers={'Authorization': ''}, expected=401)
-        request('/studio/native/compare', {'left': left, 'right': right}, headers={'Origin': 'https://example.com'}, expected=403)
-        request(f'/studio/native/markdown/{left}/edit', expected=403)
-        request('/studio/markdown/close', {'id': left})
-        request(f'/studio/native/compare/{comparison["id"]}/0', expected=410)
-        request('/studio/markdown/close', {'id': right})
+        identity = readonly(source)
+        indexed(identity)
+        request(f'/studio/native/markdown/{identity}/edit', expected=403)
+        request('/studio/markdown/close', {'id':identity})
         # Full indexed-table selection is independent of the displayed row page.
         selection_file = project / 'table-selection.md'
         prefix = '# Native selection\r\n\r\nBefore **中文😀**.\r\n\r\n'
@@ -342,6 +333,12 @@ def main():
                       for fragment in page['fragments']]
             for row in range(page['rowStart'], page['rowEnd']):
                 assert sum(start <= row < end for start, end in ranges) == 1
+            for row in [0, size - 1, size, 62, 99]:
+                found = request(f'/studio/native/markdown/{wide_reader}/table-source?id=0&row={row}'
+                                f'&columns={columns}&containing_page=true')
+                assert found['rowStart'] == row // size * size
+                assert found['rowEnd'] == min(found['rowStart'] + size, 100)
+                assert found['rowStart'] <= row < found['rowEnd']
         request(f'/studio/native/markdown/{wide_reader}/table-source?id=0&row=100&columns=0', expected=400)
         request('/studio/markdown/close', {'id': wide_reader})
         large_atom = project / 'large-atomic-table.md'
@@ -359,10 +356,10 @@ def main():
                   'openMs': round(open_ms, 1), 'indexMs': document['index']['indexMs'],
                   'sourceRangeChecks': len(candidates), 'tableContinuation': continuation is not None,
                   'tablePageChecks': table_checks,
-                  'columnChangesKeepRowCursor': True,
+                  'columnChangesKeepRowCursor': True, 'searchContainingPage': True,
                   'maxFragmentBytes': maximum, 'edit': True, 'conflict': True,
                   'authentication': True, 'origin': True, 'confined': True, 'unicodeCrlf': True,
-                  'closed': True, 'wholeTableSelection': True, 'boundedTablePrefix': True, 'largePrefixWork': dict(documentBytes=huge_document['index']['sourceBytes'],milliseconds=prefix_ms,**limited['work']), 'wholeTableQuoteRelocation': True, 'atomicTableBoundaries': True, 'comparison': True, 'immutableComparison': True, 'nativePreferences': True, 'artifacts': str(directory)}
+                  'closed': True, 'wholeTableSelection': True, 'boundedTablePrefix': True, 'largePrefixWork': dict(documentBytes=huge_document['index']['sourceBytes'],milliseconds=prefix_ms,**limited['work']), 'wholeTableQuoteRelocation': True, 'atomicTableBoundaries': True, 'readOnlyEditRejected': True, 'nativePreferences': True, 'artifacts': str(directory)}
         (directory / 'result.json').write_text(json.dumps(result, indent=2))
         print(json.dumps(result, indent=2))
     finally:

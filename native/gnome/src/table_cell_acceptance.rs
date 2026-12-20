@@ -137,10 +137,19 @@ async fn save_selection(
     };
     until("cell comments dialog", || ui.annotations.borrow().is_some()).await?;
     let panel = ui.annotations.borrow().clone().unwrap();
-    until("cell comments mapped", || panel.dialog.is_mapped()).await?;
+    until("cell comments mapped", || panel.panel.widget.is_mapped()).await?;
     let saved = panel.smoke_save_source_capture(&expected).await?;
-    panel.dialog.close();
+    panel.panel.close();
     until("cell comments closed", || ui.annotations.borrow().is_none()).await?;
+    if owner == "reader" {
+        // Comments temporarily owns the right pane. The reader remaps its
+        // virtualized rows after the close callback removes the comments panel.
+        until("document restored after cell comments", || {
+            ui.current_tool() == Some(crate::workspace_navigation::Pane::Document)
+                && ui.reader.widget.is_mapped()
+        })
+        .await?;
+    }
     Ok(saved)
 }
 async fn check(
@@ -189,6 +198,14 @@ async fn check(
         return Err("Synthetic ellipsis entered selectable cell text".into());
     }
     let excerpt_record = save_selection(ui, excerpt.upcast_ref(), &quote, name, 3).await?;
+    until("same table row after excerpt comment", || {
+        open_button(root).is_some()
+    })
+    .await?;
+    let excerpt = find(root, &|w| w.widget_name() == "studio-cell-excerpt")
+        .and_downcast::<gtk::Label>()
+        .filter(|l| l.text() == quote)
+        .ok_or("Reading position lost after excerpt comment")?;
     let started = std::time::Instant::now();
     open_button(root)
         .ok_or("Full cell action missing")?
@@ -314,6 +331,10 @@ async fn check(
     .await?;
     let leaf = find(window.upcast_ref(), &|w| w.is::<gtk::TextView>()).unwrap();
     let saved = save_selection(ui, &leaf, "cell-bold 中文😀", name, 3).await?;
+    until("same table row after full cell comment", || {
+        open_button(root).is_some()
+    })
+    .await?;
     if full_window().is_some() {
         return Err("Cell modal blocked Comments".into());
     }
@@ -435,6 +456,10 @@ pub async fn run(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Value, Stri
             && full_window().is_none()
     })
     .await?;
+    // Only the standalone code probe requires the retained per-block view:
+    // it intentionally reparents the obsolete code leaf after saving. Keep
+    // the table, cell Find, comments and link tests on normal Preview.
+    let code_adapter = ui.reader.smoke_block_adapter();
     ui.reader.open_path(&directory.join("project/code.md"));
     until("reader code block", || {
         ui.reader.is_ready()
@@ -458,6 +483,7 @@ pub async fn run(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Value, Stri
     .unwrap();
     let code_record = save_selection(ui, &code, "native_code 中文😀", "reader", 1).await?;
     ui.reader.smoke_saved_selection_revision(&code).await?;
+    drop(code_adapter);
     ui.reader
         .open_path(&directory.join("project/nested/note.md"));
     until("new file after code", || {

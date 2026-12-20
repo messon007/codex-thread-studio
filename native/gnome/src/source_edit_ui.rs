@@ -50,7 +50,7 @@ pub(super) struct Editor {
     reveal: Rc<crate::text_reveal::Reveal>,
     view: sourceview::View,
     line: Rc<Cell<usize>>,
-    modes: gtk::Box,
+    modes: gtk::Widget,
     source: gtk::ToggleButton,
     edit: gtk::ToggleButton,
     save: gtk::Button,
@@ -77,7 +77,7 @@ impl Editor {
     pub(super) fn find_view(&self) -> &sourceview::View {
         &self.view
     }
-    pub(super) fn new(toolbar: &adw::WrapBox, source: &sourceview::View) -> Self {
+    pub(super) fn new(header: &gtk::Box, toolbar: &gtk::Box, source: &sourceview::View) -> Self {
         let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         modes.add_css_class("linked");
         modes.set_valign(gtk::Align::Center);
@@ -93,9 +93,12 @@ impl Editor {
         for button in [&preview.button, &source_mode, &edit] {
             crate::adaptive::compact_button(button);
         }
-        toolbar.append(&modes);
+        // Adding Undo and Redo in Edit must not hide the mode switch.
+        let modes = crate::workspace_header::mode_selector(&modes).upcast::<gtk::Widget>();
         let html = crate::html_ui::Preview::new();
-        toolbar.append(&html.contents);
+        header.append(&html.contents);
+        header.append(&modes);
+
         let reload = button("view-refresh-symbolic", "Reload saved document");
         crate::i18n_ui::accessible_label(&reload, "Reload saved document");
         toolbar.append(&reload);
@@ -395,17 +398,37 @@ impl Editor {
 }
 impl Source {
     pub(super) fn reload_document(&self) {
-        use crate::source_reload::{Context, Mode};
         if self.reading.get() || self.reload_target.borrow().is_none() {
             return;
         }
-        let context = if self.text.borrow().is_none() {
+        self.source_action(Action::Reload(self.reading_context()));
+    }
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        self.editor.busy.get() || self.editor.dirty.get() || self.editor.guard.borrow().is_some()
+    }
+    pub(crate) fn session_visit(
+        &self,
+    ) -> Option<(crate::source_reload::Target, crate::source_reload::Context)> {
+        Some((self.reload_target.borrow().clone()?, self.reading_context()))
+    }
+    pub(crate) fn resume_visit(
+        &self,
+        target: crate::source_reload::Target,
+        context: crate::source_reload::Context,
+    ) {
+        self.reload_target.replace(Some(target));
+        self.reload_now(context);
+    }
+    fn reading_context(&self) -> crate::source_reload::Context {
+        use crate::source_reload::{Context, Mode};
+        if self.text.borrow().is_none() {
             self.editor
                 .reload_context
                 .borrow()
                 .clone()
                 .unwrap_or(Context {
                     mode: Mode::Source,
+                    search: None,
                     line: 1,
                     offset: None,
                     revision: String::new(),
@@ -428,6 +451,7 @@ impl Source {
             let text = self.text.borrow();
             let text = text.as_ref().unwrap();
             Context {
+                search: self.search_visit(),
                 mode,
                 line: offset.map_or(1, |at| text.document.line_at(at)),
                 offset,
@@ -436,8 +460,7 @@ impl Source {
                     .as_ref()
                     .map_or_else(String::new, |f| f.hash.clone()),
             }
-        };
-        self.source_action(Action::Reload(context));
+        }
     }
     fn reload_now(&self, context: crate::source_reload::Context) {
         let target = self.reload_target.borrow().clone();
@@ -525,15 +548,13 @@ impl Source {
             .set_sensitive(!busy && !self.reading.get());
         let editing = self.editor.editing.get();
         if let Some(text) = self.text.borrow().as_ref() {
-            crate::i18n_ui::literal(
-                &self.title,
-                "label",
-                &format!(
-                    "{}{}",
-                    text.path,
-                    if self.editor.dirty.get() { " •" } else { "" }
-                ),
-            );
+            let dirty = self.editor.dirty.get();
+            if self.title_dirty.get() != dirty {
+                self.set_identity(
+                    &text.path,
+                    text.file.as_ref().map(|file| file.root.as_str()),
+                );
+            }
         }
         let preview = self
             .text

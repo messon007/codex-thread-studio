@@ -430,7 +430,14 @@ pub(crate) async fn catalog(api: &Api, cursor: Option<&str>) -> Result<Value, St
         if rows.len() > 100 {
             return Err("OpenCode catalog page exceeds 100 sessions".into());
         }
-        let data = rows.iter().map(normalized_thread).collect::<Vec<_>>();
+        let data = rows
+            .iter()
+            .map(|row| {
+                let mut thread = normalized_thread(row);
+                thread["updatedAtMs"] = row["time"]["updated"].clone();
+                thread
+            })
+            .collect::<Vec<_>>();
         Ok(json!({"data":data,"nextCursor":page["nextCursor"]}))
     })
     .await
@@ -440,6 +447,12 @@ fn running(status: &Value) -> bool {
         status.as_str().unwrap_or_else(|| text(status, "type")),
         "busy" | "retry" | "running"
     )
+}
+fn fork_body(params: &Value) -> Value {
+    match params["lastTurnId"].as_str().filter(|id| !id.is_empty()) {
+        Some(id) => json!({"messageID":id}),
+        None => json!({}),
+    }
 }
 fn session_path(id: &str, suffix: &str) -> String {
     format!("/session/{}{suffix}", segment(id))
@@ -768,7 +781,7 @@ async fn rpc(api: &Api, state: &Shared, method: &str, mut params: Value) -> Resu
         }
         "thread/name/set"=>api.json(Method::PATCH,&get(&session_path(id,"")),Some(&json!({"title":params["name"]}))).await,
         "thread/fork"=>{
-            let value=api.json(Method::POST,&get(&session_path(id,"/fork")),Some(&json!({}))).await?;
+            let value=api.json(Method::POST,&get(&session_path(id,"/fork")),Some(&fork_body(&params))).await?;
             state.lock().unwrap().directories.insert(text(&value,"id").into(),text(&value,"directory").into());
             Ok(json!({"thread":normalized_thread(&value)}))
         }
@@ -1197,6 +1210,14 @@ fn reply_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fork_uses_the_user_message_anchor_only_when_requested() {
+        assert_eq!(
+            fork_body(&json!({"lastTurnId":"oc-user"})),
+            json!({"messageID":"oc-user"})
+        );
+        assert_eq!(fork_body(&json!({"threadId":"oc-whole"})), json!({}));
+    }
     #[test]
     fn tool_projection_retains_original_input_error_metadata_and_server_identity() {
         let part = json!({"id":"server-tool-part","messageID":"server-message","sessionID":"session","type":"tool","callID":"owned-call","tool":"bash","state":{"status":"error","input":{"command":"printf '<literal> 中文😀'"},"error":"Failed","metadata":{"exit":23},"time":{"start":1,"end":2}}});

@@ -93,6 +93,8 @@ pub enum Request {
         query: Option<String>,
     },
     Chart {
+        #[serde(default)]
+        selection: Option<crate::table_chart::Selection>,
         id: String,
         sheet: usize,
         #[serde(default)]
@@ -390,13 +392,22 @@ impl Tables {
                 }
                 Ok(json!({"text":rows[row].get(column).map(String::as_str).unwrap_or("")}))
             }
-            Request::Chart { id, sheet, query } => {
+            Request::Chart {
+                id,
+                sheet,
+                query,
+                selection,
+            } => {
                 let (source, result) = self.grid(&id, sheet, query.as_deref())?;
                 let raw = &source.sheets[sheet];
                 let chart = if let Some(result) = &result {
-                    tabular::chart(&result.columns, &result.rows)
+                    tabular::chart(&result.columns, &result.rows, selection)
                 } else {
-                    tabular::chart(&tabular::sql_columns(raw), raw.rows.get(1..).unwrap_or(&[]))
+                    tabular::chart(
+                        &tabular::sql_columns(raw),
+                        raw.rows.get(1..).unwrap_or(&[]),
+                        selection,
+                    )
                 }
                 .map_err(bad)?;
                 serde_json::to_value(chart).map_err(bad)

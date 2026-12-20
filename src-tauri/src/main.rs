@@ -47,6 +47,7 @@ mod native_appearance;
 mod native_backends;
 mod native_browser_settings;
 mod native_browser_tabs;
+mod native_comment_templates;
 mod native_conversation;
 mod native_epub;
 mod native_files;
@@ -74,12 +75,14 @@ mod opencode_server;
 mod pdf_navigation;
 mod preferences_document;
 mod router_history;
+mod session_dependencies;
 mod session_directory_policy;
 mod session_map;
 mod session_map_protocol;
 mod session_map_types;
 mod session_state;
 mod speech;
+mod table_chart;
 mod table_query;
 mod tabular;
 mod terminal_runtime;
@@ -470,6 +473,9 @@ struct BrowserInfo {
 
 #[derive(Default, Deserialize)]
 struct FavoriteQuery {
+    backend: Option<String>,
+    #[serde(rename = "threadId")]
+    thread: Option<String>,
     #[serde(default)]
     q: String,
     limit: Option<usize>,
@@ -707,10 +713,12 @@ fn run_desktop(arguments: Vec<OsString>) {
     #[cfg(not(any(target_os = "linux", windows)))]
     let embedded_browser = false;
     let (state, _startup_preferences, _profile_lock) =
-        initialize_gateway(security, embedded_browser, true).unwrap_or_else(|error| {
-            eprintln!("Codex Thread Studio could not open its profile: {error}");
-            std::process::exit(2);
-        });
+        initialize_gateway(security, embedded_browser, GatewayHost::Desktop).unwrap_or_else(
+            |error| {
+                eprintln!("Codex Thread Studio could not open its profile: {error}");
+                std::process::exit(2);
+            },
+        );
     #[cfg(any(target_os = "linux", windows))]
     let embedded_browser_preferences = _startup_preferences.browser.clone();
 
@@ -829,7 +837,12 @@ fn run_remote_server(options: ServeOptions) -> Result<(), String> {
     let origin = format!("http://{address}");
     let security = GatewaySecurity::new(origin.clone());
     let access_url = format!("{origin}/#token={}", security.token());
-    let (state, _, _profile_lock) = initialize_gateway(security, false, false)?;
+    let host = if options.parent_pipe {
+        GatewayHost::Managed
+    } else {
+        GatewayHost::Remote
+    };
+    let (state, _, _profile_lock) = initialize_gateway(security, false, host)?;
     let router = gateway_router(state);
 
     println!("Codex Thread Studio remote server is listening on {origin}");
@@ -867,10 +880,17 @@ fn run_remote_server(options: ServeOptions) -> Result<(), String> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatewayHost {
+    Desktop,
+    Remote,
+    Managed,
+}
+
 fn initialize_gateway(
     security: GatewaySecurity,
     embedded_browser: bool,
-    system_file_manager: bool,
+    host: GatewayHost,
 ) -> Result<(GatewayState, StudioPreferences, fs::File), String> {
     let cli_path = augmented_cli_path();
     let preferences_path = studio_preferences_path();
@@ -900,17 +920,15 @@ fn initialize_gateway(
         configured_backends.backends,
         runtime.clone(),
     );
-    if let Err(error) = favorites::initialize(&studio_path) {
-        eprintln!("Codex Thread Studio could not initialize favorites: {error}");
-    }
+    // Router reservation reads the queue table directly. Complete its schema
+    // and migrations while the profile is exclusively owned, before readiness.
     if let Err(error) = session_state::initialize(&studio_path) {
         eprintln!("Codex Thread Studio could not initialize session state: {error}");
     }
-    if let Err(error) = session_map::initialize(&session_maps_path) {
-        eprintln!("Codex Thread Studio could not initialize session maps: {error}");
-    }
-    if let Err(error) = epub_reader::initialize(&epub_reading_path) {
-        eprintln!("Codex Thread Studio could not initialize EPUB reading state: {error}");
+    // The managed native child has a bounded startup handshake. Optional
+    // stores already initialize under their own locks on first use.
+    if host != GatewayHost::Managed {
+        initialize_optional_stores(&studio_path, &session_maps_path, &epub_reading_path);
     }
     let state = GatewayState {
         markdown_readers: large_markdown::Readers::default(),
@@ -942,9 +960,25 @@ fn initialize_gateway(
         environment_lock: Arc::new(Mutex::new(())),
         security,
         embedded_browser,
-        system_file_manager,
+        system_file_manager: host == GatewayHost::Desktop,
     };
     Ok((state, startup_preferences, profile_lock))
+}
+
+fn initialize_optional_stores(
+    studio: &std::path::Path,
+    maps: &std::path::Path,
+    epub: &std::path::Path,
+) {
+    if let Err(error) = favorites::initialize(studio) {
+        eprintln!("Codex Thread Studio could not initialize favorites: {error}");
+    }
+    if let Err(error) = session_map::initialize(maps) {
+        eprintln!("Codex Thread Studio could not initialize session maps: {error}");
+    }
+    if let Err(error) = epub_reader::initialize(epub) {
+        eprintln!("Codex Thread Studio could not initialize EPUB reading state: {error}");
+    }
 }
 
 // Keep the returned handle alive for the entire desktop/server lifetime. Never
@@ -986,6 +1020,10 @@ fn gateway_router(state: GatewayState) -> Router {
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route("/studio/backend/{backend}", get(codex_instance_info))
+        .route(
+            "/studio/session-dependencies/{backend}/{id}",
+            get(session_dependencies::lookup),
+        )
         .route("/studio/opencode", get(opencode_info))
         .route("/studio/browser", get(browser_info))
         .route(
@@ -1002,6 +1040,12 @@ fn gateway_router(state: GatewayState) -> Router {
             get(native_appearance::get)
                 .patch(native_appearance::patch)
                 .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/studio/native/comment-templates",
+            get(native_comment_templates::get)
+                .patch(native_comment_templates::patch)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route(
             "/studio/native/language",
@@ -1221,14 +1265,6 @@ fn gateway_router(state: GatewayState) -> Router {
         .route(
             "/studio/native/markdown/open-readonly",
             axum::routing::post(large_markdown::native_open_readonly),
-        )
-        .route(
-            "/studio/native/compare",
-            axum::routing::post(large_markdown::native_compare),
-        )
-        .route(
-            "/studio/native/compare/{id}/{change}",
-            get(large_markdown::native_compare_change),
         )
         .route(
             "/studio/native/markdown/{id}/locate-quote",
@@ -4214,7 +4250,17 @@ async fn list_favorites(
             Ok(guard) => guard,
             Err(_) => return gateway_error("favorites lock is unavailable"),
         };
-        match favorites::list(&state.studio_path, &query.q, query.limit.unwrap_or(100)) {
+        let scope =
+            match favorites::Session::parse(query.backend.as_deref(), query.thread.as_deref()) {
+                Ok(s) => s,
+                Err(error) => return json_error(StatusCode::BAD_REQUEST, error),
+            };
+        match favorites::list(
+            &state.studio_path,
+            &query.q,
+            query.limit.unwrap_or(100),
+            scope,
+        ) {
             Ok(items) => json_response(StatusCode::OK, &items),
             Err(error) => gateway_error(&format!("failed to read favorites: {error}")),
         }
@@ -4226,10 +4272,23 @@ async fn favorite_limits() -> Response<Body> {
     json_response(StatusCode::OK, &favorites::limits())
 }
 
-async fn count_favorites(State(state): State<GatewayState>) -> Response<Body> {
-    run_studio_database(move || match favorites::count(&state.studio_path) {
-        Ok(count) => json_response(StatusCode::OK, &serde_json::json!({ "count": count })),
-        Err(error) => gateway_error(&format!("failed to count favorites: {error}")),
+async fn count_favorites(
+    State(state): State<GatewayState>,
+    Query(query): Query<FavoriteQuery>,
+) -> Response<Body> {
+    run_studio_database(move || {
+        let Ok(_guard) = state.studio_lock.lock() else {
+            return gateway_error("favorites lock is unavailable");
+        };
+        let scope =
+            match favorites::Session::parse(query.backend.as_deref(), query.thread.as_deref()) {
+                Ok(s) => s,
+                Err(error) => return json_error(StatusCode::BAD_REQUEST, error),
+            };
+        match favorites::count(&state.studio_path, scope) {
+            Ok(count) => json_response(StatusCode::OK, &serde_json::json!({ "count": count })),
+            Err(error) => gateway_error(&format!("failed to count favorites: {error}")),
+        }
     })
     .await
 }
@@ -4849,18 +4908,7 @@ fn validate_preferences(preferences: &StudioPreferences) -> Result<(), String> {
     {
         return Err("annotation additional text is too large".to_string());
     }
-    if preferences.annotation_prompt_templates.len() > 2
-        || preferences
-            .annotation_prompt_templates
-            .iter()
-            .any(|(language, template)| {
-                !matches!(language.as_str(), "zh-CN" | "en-US")
-                    || template.len() > 32 * 1024
-                    || !template.contains("{{annotations}}")
-            })
-    {
-        return Err("localized annotation templates are invalid".to_string());
-    }
+    native_comment_templates::validate(&preferences.annotation_prompt_templates)?;
     if preferences.opening_messages.len() > 2048
         || preferences.opening_messages.iter().any(|(id, message)| {
             id.is_empty()

@@ -984,12 +984,11 @@ pub fn index_worker() -> Option<std::io::Result<()>> {
         return Some(result);
     }
     let arguments: Vec<_> = env::args_os().collect();
-    if arguments
-        .get(1)
-        .is_none_or(|argument| argument != "--marknoria-index")
-    {
-        return None;
-    }
+    let native = match arguments.get(1)?.to_str()? {
+        "--marknoria-native-index" => true,
+        "--marknoria-index" => false,
+        _ => return None,
+    };
     Some((|| {
         let source = arguments
             .get(2)
@@ -997,7 +996,15 @@ pub fn index_worker() -> Option<std::io::Result<()>> {
         let output = arguments
             .get(3)
             .ok_or_else(|| std::io::Error::other("Missing cache directory"))?;
-        build_index(Path::new(source), Path::new(output))?;
+        if native {
+            crate::index_with_table_budget(
+                Path::new(source),
+                Path::new(output),
+                crate::NATIVE_TABLE_BYTES,
+            )?;
+        } else {
+            build_index(Path::new(source), Path::new(output))?;
+        }
         Ok(())
     })())
 }
@@ -1056,22 +1063,28 @@ impl Service {
     }
 
     pub async fn start(source: std::path::PathBuf) -> std::io::Result<Self> {
-        Self::start_with_editing(source, false).await
+        Self::start_with_editing(source, false, false).await
     }
 
     pub async fn start_editable(source: std::path::PathBuf) -> std::io::Result<Self> {
-        Self::start_with_editing(source, true).await
+        Self::start_with_editing(source, true, false).await
+    }
+
+    pub async fn start_native(source: std::path::PathBuf, editable: bool) -> std::io::Result<Self> {
+        Self::start_with_editing(source, editable, true).await
     }
 
     async fn start_with_editing(
         source: std::path::PathBuf,
         editable: bool,
+        native_tables: bool,
     ) -> std::io::Result<Self> {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
-        let documents = Arc::new(files::Documents::new(
-            source.parent().unwrap_or(Path::new(".")).to_owned(),
-        ));
+        let mut documents =
+            files::Documents::new(source.parent().unwrap_or(Path::new(".")).to_owned());
+        documents.native_tables = native_tables;
+        let documents = Arc::new(documents);
         documents.open(source, files::cache_directory()?)?;
         let token = uuid::Uuid::new_v4().to_string();
         let app = App {

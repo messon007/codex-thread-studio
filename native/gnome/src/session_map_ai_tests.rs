@@ -6,6 +6,7 @@ fn item(turn: &str, role: &str, body: &str) -> Arc<Item> {
         role: role.into(),
         body: body.into(),
         output: None,
+        activity_kind: Default::default(),
         details: None,
         status: None,
         truncated: false,

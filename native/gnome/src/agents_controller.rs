@@ -462,13 +462,17 @@ pub(super) async fn restart_smoke(ui: &Rc<Ui>, seed: bool) -> Result<Value, Stri
     {
         return Err("Restart lost the selected subagent or its parent".into());
     }
-    let isolated = state.backend_ready.len() == 1;
+    let isolated = state.backend == "codex"
+        && state
+            .loaded_sessions
+            .iter()
+            .all(|key| key.starts_with("codex:"));
     drop(state);
     if !seed && !isolated {
-        return Err("Restoring an agent eagerly started another backend".into());
+        return Err("Restoring an agent loaded another backend’s history".into());
     }
     glib::timeout_future(Duration::from_millis(120)).await;
     Ok(
-        json!({"ok":true,"selectedAgent":true,"parentMetadata":true,"catalogRetention":true,"lazyBackendRestore":seed||isolated}),
+        json!({"ok":true,"selectedAgent":true,"parentMetadata":true,"catalogRetention":true,"catalogOnlyBackground":seed||isolated}),
     )
 }

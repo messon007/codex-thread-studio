@@ -196,11 +196,7 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, St
     fn copy_button(widget: &gtk::Widget) -> Option<gtk::Button> {
         if let Some(button) = widget.downcast_ref::<gtk::Button>() {
             if button.tooltip_text().as_deref() == Some("Copy message Markdown")
-                && button
-                    .parent()
-                    .and_then(|p| p.first_child())
-                    .and_downcast::<gtk::Label>()
-                    .is_some_and(|l| l.text() == "Assistant")
+                && button.widget_name() == "copy-response"
             {
                 return Some(button.clone());
             }

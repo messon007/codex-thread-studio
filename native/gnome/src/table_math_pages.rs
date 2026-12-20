@@ -1,10 +1,7 @@
 //! Full-cell math uses bounded worker-prepared label pages. Selection keeps the
 //! original TeX bytes; labels share the normal native formula lane/cache.
 use super::*;
-use std::{
-    cell::Cell as Counter,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 pub fn widget(
     content: Arc<studio_markdown_native::RichText>,
@@ -64,10 +61,7 @@ pub fn widget(
                 return;
             }
         };
-        let toolbar = crate::adaptive::toolbar(4);
-        let status = gtk::Label::builder().hexpand(true).xalign(0.0).build();
-        status.add_css_class("caption");
-        toolbar.append(&status);
+        let (toolbar, status, group) = crate::adaptive::text_pager();
         let scroll = gtk::ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
@@ -90,31 +84,23 @@ pub fn widget(
             crate::i18n_ui::bind(&button, "tooltip-text", tip);
             crate::i18n_ui::accessible_label(&button, tip);
             button.add_css_class("flat");
-            toolbar.append(&button);
+            group.append(&button);
             button
         });
-        let page = Rc::new(Counter::new(0usize));
         let weak = scroll.downgrade();
+        reading.page_status.set(Some(&status));
+        reading.page_count.set(pages.pages.len());
         let status = status.downgrade();
         let controls = buttons.each_ref().map(|b| b.downgrade());
         let count = pages.pages.len();
-        let current = page.clone();
+        let prepared = pages.clone();
         let focus = reading.clone();
-        let render: Rc<dyn Fn(usize)> = Rc::new(move |index| {
+        let display = Rc::new(move |index: usize| {
             let Some(scroll) = weak.upgrade().filter(|s| s.is_mapped()) else {
                 return;
             };
             let target = focus.target.borrow().clone();
-            let index = target
-                .as_ref()
-                .map_or(index, |range| {
-                    pages
-                        .characters
-                        .partition_point(|p| p.start <= range.start)
-                        .saturating_sub(1)
-                })
-                .min(count - 1);
-            current.set(index);
+            let pages = &prepared;
             focus.page.set(index);
             let content = &pages.pages[index];
             let label = content_widgets::rich(&content.markup, open.clone());
@@ -125,10 +111,26 @@ pub fn widget(
             if let Some(configure) = &configure {
                 configure(label.upcast_ref());
             }
+            // Escape moves focus from Find to the selected label for Ctrl+C.
+            // Release it before unparenting the old page. A selectable label
+            // otherwise inherits focus and GTK can select the entire new page.
+            let restore_focus = scroll.root().is_some_and(|root| {
+                if root.focus().is_some_and(|w| w.is_ancestor(&scroll)) {
+                    root.set_focus(gtk::Widget::NONE);
+                    true
+                } else {
+                    false
+                }
+            });
             scroll.set_child(Some(&label));
+            if restore_focus {
+                label.grab_focus();
+                label.select_region(0, 0);
+            }
             scroll.vadjustment().set_value(0.0);
             let range = &pages.characters[index];
             let continued = target.as_ref().is_some_and(|t| t.end > range.end);
+            focus.continued.set(continued);
             if let Some(target) = target.filter(|t| t.start < range.end && t.end > range.start) {
                 let mut selection = target.start.saturating_sub(range.start)
                     ..target.end.min(range.end).saturating_sub(range.start);
@@ -165,25 +167,37 @@ pub fn widget(
                 }
             }
         });
+        // The document index uses 8 KiB pages. Formula labels use 4 KiB
+        // pages, so only a new search needs to locate its first label.
+        let find_page = pages.clone();
+        let focus = reading.clone();
+        let show = display.clone();
+        let render: Rc<dyn Fn(usize)> = Rc::new(move |index| {
+            let index = focus.target.borrow().as_ref().map_or(index, |range| {
+                find_page
+                    .characters
+                    .partition_point(|p| p.start <= range.start)
+                    .saturating_sub(1)
+            });
+            show(index.min(count - 1));
+        });
         reading.renderer.replace(Some(Rc::downgrade(&render)));
         for (i, button) in buttons.into_iter().enumerate() {
-            let render = render.clone();
-            let page = page.clone();
+            let display = display.clone();
+            let pages = pages.clone();
             let reading = reading.clone();
             button.connect_clicked(move |b| {
-                if !b.is_mapped() {
-                    return;
+                if b.is_mapped() {
+                    let index = reading.turn_page(i, count, |p| pages.characters[p].clone());
+                    display(index);
                 }
-                reading.target.replace(None);
-                render(match i {
-                    0 => 0,
-                    1 => page.get().saturating_sub(1),
-                    2 => (page.get() + 1).min(count - 1),
-                    _ => count - 1,
-                });
             });
         }
         render(reading.page.get());
+        // The search callback has the lifetime of this particular widget.
+        result.connect_destroy(move |_| {
+            let _keep_alive = &render;
+        });
     });
     result.upcast()
 }

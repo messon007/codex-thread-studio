@@ -48,6 +48,9 @@ pub struct Panel {
     adjustment: glib::WeakRef<gtk::Adjustment>,
     pending: RefCell<Option<glib::SourceId>>,
 }
+fn follow_recent(distance: f64, index: Option<u32>, count: usize) -> bool {
+    distance < 8.0 || index.is_none_or(|i| i as usize + 2 >= count)
+}
 impl Panel {
     #[cfg(debug_assertions)]
     pub(crate) fn capture_widget(&self) -> gtk::Widget {
@@ -377,6 +380,26 @@ impl Panel {
                 }
             })));
     }
+    /// Match the Web client: near the bottom, only follow when the reading
+    /// marker is in one of the last two turns (or no marker is available).
+    pub fn follow_on_return(&self) -> bool {
+        let (Some(viewport), Some(adjustment)) =
+            (self.viewport.upgrade(), self.adjustment.upgrade())
+        else {
+            return false;
+        };
+        let distance = adjustment.upper() - adjustment.page_size() - adjustment.value();
+        if distance > 48.0 {
+            return false;
+        }
+        let turns = self.turns.borrow();
+        follow_recent(
+            distance,
+            self.visibility.turn_at_marker(&viewport, &turns),
+            turns.len(),
+        )
+    }
+
     fn observe(&self) {
         let (Some(viewport), Some(adjustment)) =
             (self.viewport.upgrade(), self.adjustment.upgrade())
@@ -418,5 +441,16 @@ impl Drop for Panel {
         if let Some(pending) = self.pending.get_mut().take() {
             pending.remove();
         }
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    #[test]
+    fn pinned_turn_unless_at_end_or_recent() {
+        assert!(super::follow_recent(0., Some(0), 8));
+        assert!(super::follow_recent(48., Some(6), 8));
+        assert!(!super::follow_recent(48., Some(5), 8));
+        assert!(super::follow_recent(15., None, 0));
     }
 }

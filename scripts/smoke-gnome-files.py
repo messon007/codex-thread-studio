@@ -27,7 +27,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     native,gateway=map(lambda p:str(Path(p).resolve()),[args.native,args.gateway])
     if args.private_root:return run_native(native,gateway,Path(args.private_root),dict(os.environ))
-    base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(parents=True,exist_ok=True)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke');base.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix='files-ui-',dir=base));runtime.create_profile(root)
     project=root/'project';(project/'nested').mkdir();(project/'nested/note.md').write_text('# Nested note\n')
     (root/'outside.txt').write_text('outside selected project')
@@ -86,7 +86,7 @@ def main():
     finally:service.close()
     if args.api_only:print(json.dumps({'ok':True,'directoryApi':True,'largeDirectory':api_measurement if args.large_folder else None,'artifacts':str(root)}));return
     backend=runtime.CODEX.replace("    elif method=='thread/list':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/list':",1)
-    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:
+    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name;path.write_text(source);path.chmod(0o700)
     environment=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_FILES='1')
     environment.pop('DISPLAY',None);environment.pop('XAUTHORITY',None)

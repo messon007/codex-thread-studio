@@ -40,14 +40,6 @@ pub enum Request {
         mode: crate::git_review::Mode,
         query: String,
     },
-    Compare {
-        left: String,
-        right: String,
-    },
-    CompareChange {
-        id: String,
-        index: usize,
-    },
     List {
         root: String,
         path: String,
@@ -105,8 +97,6 @@ impl Request {
             Self::SourceSearch { .. } => "source-search",
             Self::SourceEditSearch { .. } => "source-search",
             Self::ReviewFilter { .. } => "review-filter",
-            Self::Compare { .. } => "compare",
-            Self::CompareChange { .. } => "compare-change",
             Self::List { .. } => "list",
             Self::Roots { .. } => "roots",
             Self::Location { .. } => "location",
@@ -230,8 +220,6 @@ pub enum Reply {
     SourceMatches(crate::source_search::Matches),
     SourceEditedMatches(crate::source_search::EditMatches),
     ReviewRows(crate::git_review::Rows),
-    Comparison(Comparison),
-    Change(Change),
     Directory(Directory),
     Roots(Vec<Entry>),
     Location(Location),
@@ -241,29 +229,6 @@ pub enum Reply {
     History(History),
     Commit(Vec<ChangedFile>, bool),
     Staged,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Comparison {
-    pub id: String,
-    pub changes: usize,
-    pub added: usize,
-    pub removed: usize,
-    pub left_hash: String,
-    pub right_hash: String,
-    pub bounded_alignment: bool,
-    pub elapsed_ms: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Change {
-    pub index: usize,
-    pub left_line: usize,
-    pub right_line: usize,
-    pub left_changed: Vec<usize>,
-    pub right_changed: Vec<usize>,
 }
 
 pub async fn execute(api: &Api, request: Request) -> Result<Reply, String> {
@@ -391,26 +356,12 @@ pub async fn execute(api: &Api, request: Request) -> Result<Reply, String> {
         }
         request => request,
     };
-    if let Request::CompareChange { id, index } = &request {
-        let raw = api
-            .json(
-                reqwest::Method::GET,
-                &format!("/studio/native/compare/{id}/{index}"),
-                None,
-            )
-            .await?;
-        return crate::worker::compute(move || decode_response(request, raw)).await;
-    }
     let (path, body) = match &request {
         Request::ReviewFilter { .. }
         | Request::SourceSearch { .. }
         | Request::SourceEditSearch { .. }
         | Request::SourceEditPage { .. }
         | Request::SourceSave { .. } => unreachable!(),
-        Request::Compare { left, right } => {
-            ("/studio/native/compare", json!({"left":left,"right":right}))
-        }
-        Request::CompareChange { .. } => unreachable!(),
         Request::Roots { root } => ("/studio/native/files/roots", json!({"root":root})),
         Request::Location { root, path } => (
             "/studio/native/files/location",
@@ -504,8 +455,6 @@ fn decode_response(request: Request, mut raw: Value) -> Result<Reply, String> {
         | Request::SourceEditSearch { .. }
         | Request::SourceEditPage { .. }
         | Request::SourceSave { .. } => unreachable!(),
-        Request::Compare { .. } => Ok(Reply::Comparison(decode(raw)?)),
-        Request::CompareChange { .. } => Ok(Reply::Change(decode(raw)?)),
         Request::List { .. } => Ok(Reply::Directory(decode(raw)?)),
         Request::Roots { .. } => Ok(Reply::Roots(decode(raw["roots"].take())?)),
         Request::Location { .. } => Ok(Reply::Location(decode(raw)?)),

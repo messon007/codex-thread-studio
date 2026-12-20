@@ -20,6 +20,9 @@ use std::{
 
 pub const MAX_SOURCE: u64 = 128 * 1024 * 1024;
 pub const MAX_HTML: usize = 128 * 1024;
+// Only source-based GTK table fragments can use the four-window range budget.
+// Browser HTML, headers, non-table blocks and the aggregate cache stay bounded.
+const NATIVE_TABLE_BYTES: usize = 4 * source::SOURCE_BYTES;
 const PAGE_BYTES: usize = 16 * 1024;
 const MAX_EVENTS: usize = 16_384;
 const MAX_CACHE: u64 = 512 * 1024 * 1024;
@@ -260,6 +263,7 @@ fn annotate_rows(
 }
 
 struct Writer<'a> {
+    table_bytes: usize,
     source: &'a str,
     starts: Vec<usize>,
     file: BufWriter<File>,
@@ -418,10 +422,16 @@ impl Writer<'_> {
                 rendered = annotate_rows(&rendered, anchors, &self.starts)?;
             }
         }
-        if rendered.len() > MAX_HTML {
-            return Err(invalid(
-                "An indivisible block exceeds 128 KiB of HTML; this prototype cannot display it safely",
-            ));
+        let limit = if table.is_some() {
+            self.table_bytes
+        } else {
+            MAX_HTML
+        };
+        if rendered.len() > limit {
+            return Err(invalid(&format!(
+                "An indivisible block exceeds the {} KiB rendered page limit",
+                limit / 1024
+            )));
         }
         let row_start = table.map_or(0, |id| self.tables[id].rows);
         if let Some(id) = table {
@@ -475,6 +485,10 @@ fn table_page<'a>(
 }
 
 pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
+    index_with_table_budget(path, directory, MAX_HTML)
+}
+
+fn index_with_table_budget(path: &Path, directory: &Path, table_bytes: usize) -> io::Result<Index> {
     let started = Instant::now();
     let file = File::open(path)?;
     if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_SOURCE {
@@ -495,6 +509,7 @@ pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
     }
     lines.flush()?;
     let mut writer = Writer {
+        table_bytes,
         source: &source,
         starts,
         file: BufWriter::new(File::create(directory.join("pages.html"))?),
@@ -705,10 +720,17 @@ pub fn build_index(path: &Path, directory: &Path) -> io::Result<Index> {
                 let end_row = matches!(event, Event::End(TagEnd::TableRow));
                 chunk_span.end = row_span.end;
                 rows.push(event);
-                if rows.len() + header.len() > MAX_EVENTS
-                    || chunk_span.end.saturating_sub(chunk_span.start) > MAX_HTML
-                {
-                    return Err(invalid("A table row exceeds the prototype event budget"));
+                if rows.len() + header.len() > MAX_EVENTS {
+                    return Err(invalid("Table fragment exceeds the Markdown event limit"));
+                }
+                if chunk_span.end.saturating_sub(chunk_span.start) > table_bytes {
+                    return Err(invalid(&format!(
+                        "Table fragment exceeds the {} KiB source limit at line {}",
+                        table_bytes / 1024,
+                        writer
+                            .starts
+                            .partition_point(|offset| *offset <= row_span.start)
+                    )));
                 }
                 if end_row {
                     row_count += 1;
@@ -880,11 +902,22 @@ fn finish_index(
 }
 
 pub fn read_page(directory: &Path, index: &Index, page: usize) -> io::Result<String> {
+    read_cached_page(directory, index, page, MAX_HTML)
+}
+
+// Internal table consumers can read one larger row. Never return this HTML
+// through the document or window endpoints.
+fn read_cached_page(
+    directory: &Path,
+    index: &Index,
+    page: usize,
+    limit: usize,
+) -> io::Result<String> {
     let metadata = index
         .pages
         .get(page)
         .ok_or_else(|| invalid("Page out of range"))?;
-    if metadata.bytes > MAX_HTML {
+    if metadata.bytes > limit || (metadata.table.is_none() && metadata.bytes > MAX_HTML) {
         return Err(invalid("Invalid page budget"));
     }
     let mut file = File::open(directory.join("pages.html"))?;
@@ -1264,7 +1297,7 @@ pub fn search(directory: &Path, index: &Index, query: &str) -> io::Result<Vec<Ma
                 .get(page)
                 .is_some_and(|page| page.table.is_some())
             {
-                let content = read_page(directory, index, page)?;
+                let content = read_cached_page(directory, index, page, NATIVE_TABLE_BYTES)?;
                 let position =
                     content
                         .split("<tr")
@@ -1413,6 +1446,37 @@ mod tests {
             fs::read_to_string(directory.path().join("source.md")).unwrap(),
             source
         );
+    }
+
+    #[test]
+    fn native_long_row_preserves_source_and_web_limits() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("long.md");
+        let row = "测量<br>".repeat(2_100);
+        let row = format!("{row}{}", "x".repeat(MAX_HTML));
+        let text = format!("| Name | Value |\n| --- | --- |\n| a | {row} |\n| b | end |\n");
+        fs::write(&source, &text).unwrap();
+        assert!(build_index(&source, temp.path()).is_err());
+        let index = index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).unwrap();
+        assert_eq!(index.tables[0].rows, 2);
+        let page = index.tables[0].first_page;
+        assert!(read_page(temp.path(), &index, page).is_err());
+        let first = &index.pages[page];
+        let window = source::read_range(temp.path(), &index, first.start, first.end).unwrap();
+        assert_eq!(&text[first.start..first.end], window.text);
+        assert!(window.text.contains(&row));
+        assert_eq!(index.pages[page + 1].line, 4);
+        let hits = search(temp.path(), &index, "测量").unwrap();
+        assert_eq!(hits[0].line, 3);
+        assert_eq!(hits[0].table_row, Some(0));
+        fs::write(
+            &source,
+            format!("| v |\n|---|\n| {} |\n", "x".repeat(NATIVE_TABLE_BYTES)),
+        )
+        .unwrap();
+        assert!(index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).is_err());
+        fs::write(&source, "x".repeat(MAX_HTML + 1)).unwrap();
+        assert!(index_with_table_budget(&source, temp.path(), NATIVE_TABLE_BYTES).is_err());
     }
 
     #[test]

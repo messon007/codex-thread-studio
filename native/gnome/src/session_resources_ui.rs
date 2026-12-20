@@ -108,7 +108,7 @@ impl Panel {
         let close = crate::workspace_ui::button("window-close-symbolic", "Close resources");
         header.append(&reload);
         header.append(&close);
-        widget.append(&header);
+        widget.append(&crate::workspace_header::finish(&header));
         let subtitle = crate::workspace_ui::footer();
         widget.append(&subtitle);
         let controls = crate::adaptive::toolbar(6);

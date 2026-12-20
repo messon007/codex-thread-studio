@@ -12,10 +12,25 @@ pub struct Backend {
     pub name: String,
     pub kind: String,
     pub socket_path: String,
+    #[serde(default)]
+    pub tag: String,
+}
+
+impl Backend {
+    pub fn badge(&self) -> &str {
+        if !self.tag.is_empty() {
+            &self.tag
+        } else if self.kind == "opencode" {
+            "OC"
+        } else {
+            "CX"
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thread {
+    pub updated_ms: i64,
     pub id: String,
     pub parent: Option<String>,
     pub title: String,
@@ -50,6 +65,12 @@ impl Thread {
             .or_else(|| value.get("preview").and_then(Value::as_str))
             .unwrap_or("New session");
         Some(Self {
+            updated_ms: value["updatedAtMs"].as_i64().unwrap_or_else(|| {
+                value["updatedAt"]
+                    .as_i64()
+                    .unwrap_or_default()
+                    .saturating_mul(1000)
+            }),
             parent: value["parentThreadId"]
                 .as_str()
                 .filter(|parent| !parent.is_empty())
@@ -89,6 +110,7 @@ pub struct Origin {
 }
 #[derive(Clone, Debug)]
 pub struct Item {
+    pub activity_kind: crate::activity_details::Kind,
     pub output: Option<crate::conversation_output::Reference>,
     pub details: Option<crate::conversation_output::Reference>,
     pub status: Option<crate::activity_details::Status>,
@@ -105,7 +127,8 @@ pub struct Item {
 
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
-        self.images == other.images
+        self.activity_kind == other.activity_kind
+            && self.images == other.images
             && self.output == other.output
             && self.details == other.details
             && self.status == other.status
@@ -189,6 +212,7 @@ impl Item {
             }
         }
         Self {
+            activity_kind: crate::activity_details::kind(value, &body),
             output,
             details,
             status,

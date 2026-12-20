@@ -132,8 +132,11 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
             }
             None
         }
-        let link = guide(ui.reader.widget.upcast_ref()).ok_or("Off-page reference link missing")?;
-        let _: bool = link.emit_by_name("activate-link", &[&"guide.md:5"]);
+        if !ui.reader.smoke_flow_guide()? {
+            let link =
+                guide(ui.reader.widget.upcast_ref()).ok_or("Off-page reference link missing")?;
+            let _: bool = link.emit_by_name("activate-link", &[&"guide.md:5"]);
+        }
         ui.reader.smoke_link(&root.join("project/guide.md")).await?;
         ui.reader.open_path(&root.join("project/embedded.md"));
         until("reference reader return", || {
@@ -159,10 +162,16 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
         }
         None
     }
-    let selected =
-        caption(ui.reader.widget.upcast_ref()).ok_or("Image caption selection missing")?;
-    selected.select_region(0, -1);
-    ui.reader.smoke_inline_comment("Embedded PNG 中文😀", 3)?;
+    if !ui
+        .reader
+        .smoke_flow_image_comment("Embedded PNG 中文😀", 3)
+        .await?
+    {
+        let selected =
+            caption(ui.reader.widget.upcast_ref()).ok_or("Image caption selection missing")?;
+        selected.select_region(0, -1);
+        ui.reader.smoke_inline_comment("Embedded PNG 中文😀", 3)?;
+    }
 
     smoke::capture(&ui.window, &root.join("embedded-reader.png"));
     let images = previews(ui.reader.widget.upcast_ref());

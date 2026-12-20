@@ -316,6 +316,7 @@ async fn evaluator_rejects_excess_context_before_starting_a_utility() {
             id: "codex".into(),
             name: "Test".into(),
             kind: "codex".into(),
+            tag: "CX".into(),
             socket_path: "/ws/codex".into(),
         },
         socket: 1,

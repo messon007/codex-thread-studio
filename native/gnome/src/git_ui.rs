@@ -1,6 +1,6 @@
 //! Native Git status/history/staging. Mutations occur only on explicit clicks.
 use crate::{
-    git_review::Mode,
+    git_review::{Diff, Mode},
     i18n_ui::UiText,
     protocol::Command,
     workspace::{self, Reply, Request, Response},
@@ -16,8 +16,39 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+/// A visit never retains repository data, a diff or a pending write.
+/// Rebuild selections by identity against the newly filtered models.
+#[derive(Clone, Default)]
+pub(crate) struct Visit {
+    root: String,
+    mode: Mode,
+    scope: Mode,
+    filter: String,
+    loaded: usize,
+    commit: Option<String>,
+    selected: Option<String>,
+    split: i32,
+    history_split: i32,
+    history_scroll: f64,
+    file_scroll: f64,
+    line: usize,
+}
+
+impl Visit {
+    fn load_more(&self, previous: usize, current: usize, has_more: bool, pages: usize) -> bool {
+        // Five pages at most on an automatic return. A changing branch
+        // can also yield a page consisting entirely of duplicate hashes.
+        self.mode == Mode::History
+            && has_more
+            && current > previous
+            && pages < 5
+            && current < self.loaded
+    }
+}
+
 #[derive(Default)]
 struct State {
+    pending: Option<Visit>,
     root: String,
     generation: u64,
     serial: u64,
@@ -30,21 +61,37 @@ struct State {
     mutation: bool,
     mode: Mode,
     truncated: bool,
+    status_loaded: bool,
     diff_ready: bool,
+    diff: Option<Diff>,
     history_busy: bool,
+    pages: usize,
+    diff_line: usize,
 }
 
 pub struct Git {
     pub widget: gtk::Box,
-    title: gtk::Label,
+    branch: gtk::Label,
     status: gtk::Label,
-    scope: gtk::DropDown,
+    modes: gtk::Box,
+    changes: gtk::ToggleButton,
+    history_mode: gtk::ToggleButton,
+    scopes: gtk::Box,
+    all: gtk::ToggleButton,
+    staged: gtk::ToggleButton,
+    unstaged: gtk::ToggleButton,
+    detail: gtk::Paned,
+    body: gtk::Paned,
+    history_position: crate::viewport::ListPosition,
+    file_position: crate::viewport::ListPosition,
     filter: gtk::SearchEntry,
     files: gio::ListStore,
     selection: gtk::SingleSelection,
     history: gio::ListStore,
     history_selection: gtk::SingleSelection,
     history_panel: gtk::Box,
+    review: gtk::Stack,
+    prompt: gtk::Label,
     history_status: gtk::Label,
     more: gtk::Button,
     stage: gtk::Button,
@@ -138,11 +185,18 @@ impl Git {
             return Err("Filtering discarded a still-visible selection".into());
         }
         self.stage.emit_clicked();
-        until("stage acknowledgement", || {
-            !self.state.borrow().mutation && self.files.n_items() == 1
+        until("stage acknowledgement in All", || {
+            !self.state.borrow().mutation
+                && self.files.n_items() == 2
+                && self
+                    .state
+                    .borrow()
+                    .files
+                    .iter()
+                    .any(|file| file.path == "README.md" && file.staged)
         })
         .await?;
-        self.scope.set_selected(1);
+        self.staged.set_active(true);
         until("staged file scope", || {
             self.files.n_items() == 1
                 && self
@@ -165,7 +219,7 @@ impl Git {
             !self.state.borrow().mutation && self.files.n_items() == 0
         })
         .await?;
-        self.scope.set_selected(2);
+        self.history_mode.set_active(true);
         until("first history page", || self.history.n_items() == 100).await?;
         self.history_selection.set_selected(0);
         until("commit files", || self.files.n_items() == 1).await?;
@@ -251,7 +305,8 @@ impl Git {
 
     #[cfg(debug_assertions)]
     pub async fn smoke_open_working_file(&self, path: &str) -> Result<(), String> {
-        self.scope.set_selected(0);
+        self.all.set_active(true);
+        self.changes.set_active(true);
         let start = std::time::Instant::now();
         loop {
             let position = (0..self.files.n_items()).find(|position| {
@@ -276,68 +331,92 @@ impl Git {
 
     pub fn new(sender: mpsc::Sender<Command>, toast: &adw::ToastOverlay) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let toolbar = crate::adaptive::toolbar(6);
-        toolbar.set_margin_start(12);
-        toolbar.set_margin_end(12);
-        toolbar.set_margin_top(8);
-        toolbar.set_margin_bottom(8);
-        toolbar.add_css_class("toolbar");
-        let title = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .width_chars(1)
-            .build()
-            .ui_text("label", "Git Review");
-        title.add_css_class("heading");
-        toolbar.append(&title);
-        let scope = gtk::DropDown::from_strings(&["Unstaged", "Staged", "History"]);
-        scope.set_factory(Some(&crate::i18n_ui::choice_factory()));
-        scope.set_list_factory(Some(&crate::i18n_ui::choice_factory()));
-        toolbar.append(&scope);
+        let toolbar = crate::workspace_header::row();
+        let title = crate::workspace_header::label();
+        crate::i18n_ui::bind(&title, "label", "Git Review");
+        let branch = crate::workspace_header::path_label();
+        toolbar.append(&crate::workspace_header::labels(&title, &branch));
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let toggle = |key: &'static str| gtk::ToggleButton::new().ui_text("label", key);
+        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        modes.add_css_class("linked");
+        crate::i18n_ui::accessible_label(&modes, "Git Review mode");
+        let changes = toggle("Changes");
+        let history_mode = toggle("History");
+        history_mode.set_group(Some(&changes));
+        changes.set_active(true);
+        modes.append(&changes);
+        modes.append(&history_mode);
+        let scopes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        scopes.add_css_class("linked");
+        let all = toggle("All");
+        let unstaged = toggle("Unstaged");
+        let staged = toggle("Staged");
+        unstaged.set_group(Some(&all));
+        staged.set_group(Some(&all));
+        all.set_active(true);
+        scopes.append(&all);
+        scopes.append(&unstaged);
+        scopes.append(&staged);
         let stage = gtk::Button::new().ui_text("label", "Stage file");
         stage.set_sensitive(false);
-        toolbar.append(&stage);
+        actions.append(&stage);
         let open_file = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .sensitive(false)
             .build()
             .ui_text("tooltip-text", "Open file");
-        toolbar.append(&open_file);
+        actions.append(&open_file);
         let refresh = workspace_ui::button("view-refresh-symbolic", "Refresh Git")
             .ui_text("tooltip-text", "Refresh Git");
         toolbar.append(&refresh);
         let close = workspace_ui::button("window-close-symbolic", "Close Git Review")
             .ui_text("tooltip-text", "Close Git Review");
         toolbar.append(&close);
-        widget.append(&toolbar);
+        widget.append(&crate::workspace_header::finish(&toolbar));
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let filter = gtk::SearchEntry::builder()
             .search_delay(150)
             .hexpand(true)
             .width_chars(1)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(8)
-            .margin_bottom(8)
             .build()
             .ui_text("placeholder-text", "Filter files");
-        widget.append(&filter);
+        let controls = crate::adaptive::toolbar(10);
+        controls.set_align(0.);
+        controls.set_margin_start(12);
+        controls.set_margin_end(12);
+        controls.set_margin_top(8);
+        controls.set_margin_bottom(8);
+        controls.append(&modes);
+        controls.append(&filter);
+        widget.append(&controls);
+        let counts = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        scopes.set_margin_start(12);
+        counts.append(&scopes);
+        let status = workspace_ui::footer();
+        status.set_hexpand(true);
+        status.set_xalign(1.);
+        status
+            .bind_property("label", &status, "tooltip-text")
+            .sync_create()
+            .build();
+        counts.append(&status);
+        widget.append(&counts);
         crate::i18n_ui::accessible_label(&filter, "Filter files");
         let files = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(files.clone()));
         selection.set_autoselect(false);
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(|_, item| {
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.set_margin_start(12);
             row.set_margin_end(12);
-            row.set_margin_top(8);
-            row.set_margin_bottom(8);
+            row.set_margin_top(5);
+            row.set_margin_bottom(5);
             row.append(
                 &gtk::Label::builder()
                     .xalign(0.0)
-                    .wrap(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
                     .width_chars(1)
                     .hexpand(true)
                     .build(),
@@ -379,7 +458,7 @@ impl Git {
                 crate::i18n_ui::bind(&detail_label, "label", detail);
                 crate::i18n_ui::bind(item, "accessible-description", detail);
             }
-            label.set_tooltip_text(file.previous_path.as_deref());
+            label.set_tooltip_text(Some(&file.path));
         });
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.set_single_click_activate(true);
@@ -389,16 +468,20 @@ impl Git {
         history_selection.set_autoselect(false);
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(|_, item| {
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
             row.set_margin_start(12);
             row.set_margin_end(12);
-            row.set_margin_top(8);
-            row.set_margin_bottom(8);
+            row.set_margin_top(5);
+            row.set_margin_bottom(5);
             row.append(
                 &gtk::Label::builder()
                     .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
                     .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .lines(2)
                     .width_chars(1)
+                    .hexpand(true)
                     .build(),
             );
             let detail = gtk::Label::builder()
@@ -429,6 +512,7 @@ impl Git {
             let row = item.child().unwrap();
             let title = row.first_child().and_downcast::<gtk::Label>().unwrap();
             title.set_text(&commit.subject);
+            title.set_tooltip_text(Some(&commit.subject));
             title
                 .next_sibling()
                 .and_downcast::<gtk::Label>()
@@ -444,59 +528,81 @@ impl Git {
         history_list.set_single_click_activate(true);
         history_list.add_css_class("navigation-sidebar");
         let history_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        history_panel.set_width_request(220);
-        history_panel.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&history_list)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
+        history_panel.set_height_request(94);
+        let history_scroll = gtk::ScrolledWindow::builder()
+            .child(&history_list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        history_panel.append(&history_scroll);
         let more = gtk::Button::new().ui_text("label", "Load more commits");
         let history_status = workspace_ui::footer();
-        history_panel.append(&history_status);
+        let history_footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        history_status.set_hexpand(true);
+        history_footer.append(&history_status);
         more.set_visible(false);
-        history_panel.append(&more);
+        history_footer.append(&more);
+        history_panel.append(&history_footer);
         history_panel.set_visible(false);
-        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar.set_width_request(200);
-        sidebar.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&list)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
-        let source = Source::new(sender.clone(), toast);
+        let sidebar = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        sidebar.set_height_request(52);
+        let source = Source::embedded(sender.clone(), toast, &actions);
         source.set_close_visible(false);
-        // The diff's title/paging are part of the native reader; its close control
-        // closes this complete review panel through the same callback.
-        let detail = gtk::Paned::new(gtk::Orientation::Horizontal);
+        // Stack commits, files and the shared diff at the full workspace width.
+        let detail = gtk::Paned::new(gtk::Orientation::Vertical);
         detail.set_start_child(Some(&sidebar));
-        detail.set_end_child(Some(&source.widget));
-        detail.set_position(210);
+        let review = gtk::Stack::new();
+        let prompt = gtk::Label::builder()
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .margin_start(12)
+            .margin_end(12)
+            .css_classes(["dim-label"])
+            .build();
+        review.add_named(&prompt, Some("empty"));
+        review.add_named(&source.widget, Some("diff"));
+        detail.set_end_child(Some(&review));
+        detail.set_position(195);
         detail.set_resize_start_child(false);
-        detail.set_shrink_start_child(true);
-        detail.set_shrink_end_child(true);
+        detail.set_shrink_start_child(false);
+        detail.set_shrink_end_child(false);
         detail.set_vexpand(true);
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&history_panel);
-        body.append(&detail);
-        detail.set_hexpand(true);
+        let body = gtk::Paned::new(gtk::Orientation::Vertical);
+        body.set_start_child(Some(&history_panel));
+        body.set_end_child(Some(&detail));
+        body.set_position(184);
+        body.set_resize_start_child(false);
+        body.set_shrink_start_child(false);
+        body.set_shrink_end_child(false);
+        body.set_vexpand(true);
         widget.append(&body);
-        let status = workspace_ui::footer();
-        sidebar.append(&status);
         let git = Rc::new(Self {
             widget,
-            title,
+            branch,
             status,
-            scope,
+            modes,
+            changes: changes.clone(),
+            history_mode,
+            scopes,
+            all,
+            unstaged,
+            staged,
+            detail,
+            body,
+            history_position: crate::viewport::ListPosition::new(&history_scroll),
+            file_position: crate::viewport::ListPosition::new(&sidebar),
             filter,
             files,
             selection,
             history,
             history_selection,
             history_panel,
+            review,
+            prompt,
             history_status,
             more,
             stage,
@@ -512,6 +618,15 @@ impl Git {
         let weak = Rc::downgrade(&git);
         git.filter.connect_search_changed(move |_| {
             if let Some(git) = weak.upgrade().filter(|git| !git.updating.get()) {
+                let mut state = git.state.borrow_mut();
+                if state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|v| v.filter != git.filter.text().as_str())
+                {
+                    state.pending = None;
+                }
+                drop(state);
                 git.project();
             }
         });
@@ -536,12 +651,22 @@ impl Git {
                 }
             }
         });
-        let weak = Rc::downgrade(&git);
-        git.scope.connect_selected_notify(move |_| {
-            if let Some(git) = weak.upgrade() {
-                git.refresh();
-            }
-        });
+        for button in [
+            &changes,
+            &git.history_mode,
+            &git.all,
+            &git.unstaged,
+            &git.staged,
+        ] {
+            let weak = Rc::downgrade(&git);
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    if let Some(git) = weak.upgrade().filter(|g| !g.updating.get()) {
+                        git.refresh();
+                    }
+                }
+            });
+        }
         let weak = Rc::downgrade(&git);
         refresh.connect_clicked(move |_| {
             if let Some(git) = weak.upgrade() {
@@ -551,19 +676,7 @@ impl Git {
         let weak = Rc::downgrade(&git);
         git.more.connect_clicked(move |_| {
             if let Some(git) = weak.upgrade() {
-                let mut state = git.state.borrow_mut();
-                if state.history_busy || !state.has_more {
-                    return;
-                }
-                state.history_busy = true;
-                let request = Request::History {
-                    root: state.root.clone(),
-                    offset: state.commits.len(),
-                    previous: state.commits.clone(),
-                };
-                drop(state);
-                git.more.set_sensitive(false);
-                git.request(request);
+                git.more_history();
             }
         });
         let weak = Rc::downgrade(&git);
@@ -589,8 +702,9 @@ impl Git {
                         .selected_item()
                         .and_downcast::<glib::BoxedAnyObject>()
                     {
+                        git.state.borrow_mut().pending = None;
                         let file = object.borrow::<workspace::ChangedFile>().clone();
-                        git.select(&file.path);
+                        git.select(&file.path, 1);
                     } else {
                         git.clear_selection();
                     }
@@ -608,24 +722,8 @@ impl Git {
                         .and_downcast::<glib::BoxedAnyObject>()
                     {
                         let commit = object.borrow::<workspace::Commit>().hash.clone();
-                        let root = {
-                            let mut state = git.state.borrow_mut();
-                            state.latest.remove("commit");
-                            state.latest.remove("diff");
-                            state.latest.remove("review-filter");
-                            state.selected = None;
-                            state.files = Arc::from([]);
-                            state.diff_ready = false;
-                            state.commit = Some(commit.clone());
-                            state.root.clone()
-                        };
-                        git.updating.set(true);
-                        git.files.remove_all();
-                        git.updating.set(false);
-                        git.source.clear();
-                        crate::i18n_ui::bind(&git.status, "label", "Reading commit files…");
-                        git.controls();
-                        git.request(Request::Commit { root, commit });
+                        git.state.borrow_mut().pending = None;
+                        git.read_commit(commit);
                     } else {
                         git.clear_commit();
                     }
@@ -634,7 +732,7 @@ impl Git {
         let weak = Rc::downgrade(&git);
         git.stage.connect_clicked(move |_| {
             if let Some(git) = weak.upgrade() {
-                let (root, path) = {
+                let (root, path, stage) = {
                     let state = git.state.borrow();
                     if state.mutation {
                         return;
@@ -644,16 +742,15 @@ impl Git {
                         return;
                     }
                     let Some(path) = &state.selected else { return };
-                    (state.root.clone(), path.clone())
+                    let Some(diff) = state.diff else {
+                        return;
+                    };
+                    (state.root.clone(), path.clone(), diff == Diff::Working)
                 };
                 git.state.borrow_mut().mutation = true;
                 git.stage.set_sensitive(false);
                 git.open_file.set_sensitive(false);
-                git.request(Request::Stage {
-                    root,
-                    path,
-                    stage: git.scope.selected() == 0,
-                });
+                git.request(Request::Stage { root, path, stage });
             }
         });
         let weak = Rc::downgrade(&git);
@@ -670,23 +767,126 @@ impl Git {
         }));
         git
     }
+    fn more_history(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.history_busy || !state.has_more {
+            return;
+        }
+        state.history_busy = true;
+        let request = Request::History {
+            root: state.root.clone(),
+            offset: state.commits.len(),
+            previous: state.commits.clone(),
+        };
+        drop(state);
+        self.request(request);
+    }
+    fn read_commit(&self, commit: String) {
+        self.clear_commit();
+        let root = {
+            let mut state = self.state.borrow_mut();
+            state.latest.remove("review-filter");
+            state.commit = Some(commit.clone());
+            state.root.clone()
+        };
+        crate::i18n_ui::bind(&self.status, "label", "Reading commit files…");
+        self.request(Request::Commit { root, commit });
+    }
+    fn scope(&self) -> Mode {
+        if self.staged.is_active() {
+            Mode::Staged
+        } else if self.unstaged.is_active() {
+            Mode::Unstaged
+        } else {
+            Mode::All
+        }
+    }
+    pub(crate) fn session_visit(&self) -> Visit {
+        let state = self.state.borrow();
+        if let Some(visit) = &state.pending {
+            return visit.clone();
+        }
+        let filter = self.filter.text();
+        Visit {
+            root: state.root.clone(),
+            mode: state.mode,
+            scope: self.scope(),
+            filter: if filter.len() <= 4096 {
+                filter.to_string()
+            } else {
+                String::new()
+            },
+            loaded: state.commits.len(),
+            commit: state.commit.clone(),
+            selected: state.selected.clone(),
+            split: self.detail.position(),
+            history_split: self.body.position(),
+            history_scroll: self.history_position.value(),
+            file_scroll: self.file_position.value(),
+            line: if state.diff_ready {
+                self.source.diff_page_line()
+            } else {
+                state.diff_line
+            },
+        }
+    }
+    pub(crate) fn leave_session(&self) {
+        if !self.state.borrow().root.is_empty() && !self.state.borrow().mutation {
+            self.open("");
+        }
+    }
     pub fn open(&self, root: &str) {
+        self.resume_visit(Visit {
+            root: root.into(),
+            split: 195,
+            history_split: 184,
+            ..Default::default()
+        });
+    }
+    pub(crate) fn resume_visit(&self, visit: Visit) {
         if self.state.borrow().mutation {
             self.error("Wait for the Git operation before switching projects");
             return;
         }
-        let generation = self.state.borrow().generation.wrapping_add(1);
+        let generation = self.state.borrow().generation;
         *self.state.borrow_mut() = State {
-            root: root.into(),
             generation,
+            root: visit.root.clone(),
+            mode: visit.mode,
             ..State::default()
         };
         self.updating.set(true);
-        self.filter.set_text("");
-        self.files.remove_all();
-        self.history.remove_all();
+        self.history_position.reset();
+        self.file_position.reset();
+        if visit.mode == Mode::History {
+            self.history_mode.set_active(true)
+        } else {
+            self.changes.set_active(true)
+        }
+        match visit.scope {
+            Mode::Staged => self.staged.set_active(true),
+            Mode::Unstaged => self.unstaged.set_active(true),
+            _ => self.all.set_active(true),
+        }
+        self.branch.set_text("");
+        self.history_status.set_text("");
+        self.status.set_text("");
+        self.detail.set_position(visit.split);
+        self.body.set_position(visit.history_split);
+        self.filter.set_text(&visit.filter);
         self.updating.set(false);
         self.refresh();
+        if visit.mode == Mode::History && !visit.root.is_empty() {
+            // History does not carry the branch. Read its current name, but
+            // never project status files into the commit list.
+            self.request(Request::Status {
+                root: visit.root.clone(),
+            });
+        }
+        let mut state = self.state.borrow_mut();
+        if !state.latest.is_empty() {
+            state.pending = Some(visit);
+        }
     }
     fn controls(&self) {
         let state = self.state.borrow();
@@ -695,10 +895,41 @@ impl Git {
             && !state.mutation
             && !state.latest.contains_key("review-filter")
             && state.mode != Mode::History;
+        if state.selected.is_some() {
+            self.review.set_visible_child_name("diff");
+        } else {
+            let prompt = match state.mode {
+                Mode::History
+                    if state.commit.is_none()
+                        && self.history.n_items() == 0
+                        && !state.commits.is_empty() =>
+                {
+                    "No commits match this filter"
+                }
+                Mode::History if state.commit.is_none() => "Select a commit to view changed files",
+                Mode::History => "Select a commit file to view its diff",
+                _ if state.latest.contains_key("status")
+                    || state.latest.contains_key("review-filter") =>
+                {
+                    "Loading Git…"
+                }
+                _ if state.files.is_empty() && state.status_loaded => {
+                    "The working tree has no uncommitted changes"
+                }
+                _ if self.files.n_items() == 0 => "No changes match this filter",
+                _ => "Select a file to view its diff",
+            };
+            crate::i18n_ui::bind(&self.prompt, "label", prompt);
+            self.review.set_visible_child_name("empty");
+        }
         self.stage.set_visible(state.mode != Mode::History);
-        self.scope.set_sensitive(!state.mutation);
+        self.modes.set_sensitive(!state.mutation);
+        self.scopes.set_sensitive(!state.mutation);
+        self.scopes.set_visible(state.mode != Mode::History);
+        self.status
+            .set_xalign(if state.mode == Mode::History { 0. } else { 1. });
         self.open_file.set_visible(state.mode != Mode::History);
-        self.stage.set_sensitive(ready);
+        self.stage.set_sensitive(ready && state.diff.is_some());
         self.open_file.set_sensitive(ready);
         self.more
             .set_visible(state.mode == Mode::History && state.has_more);
@@ -725,6 +956,7 @@ impl Git {
         {
             let mut state = self.state.borrow_mut();
             state.latest.remove(kind);
+            state.pending = None;
             if kind == "stage" {
                 state.mutation = false;
             }
@@ -740,13 +972,19 @@ impl Git {
         if self.state.borrow().mutation {
             return;
         }
-        let mode = Mode::from_selected(self.scope.selected());
+        let mode = if self.history_mode.is_active() {
+            Mode::History
+        } else {
+            self.scope()
+        };
         let clear_filter = {
             let state = self.state.borrow();
             state.mode != mode && (state.mode == Mode::History || mode == Mode::History)
         };
         self.updating.set(true);
         if clear_filter {
+            self.detail
+                .set_position(if mode == Mode::History { 114 } else { 195 });
             self.filter.set_text("");
         }
         self.files.remove_all();
@@ -756,7 +994,10 @@ impl Git {
             let mut state = self.state.borrow_mut();
             state.generation = state.generation.wrapping_add(1);
             state.latest.clear();
+            state.pending = None;
             state.mode = mode;
+            state.status_loaded = false;
+            state.diff = None;
             state.selected = None;
             state.commit = None;
             state.diff_ready = false;
@@ -765,6 +1006,7 @@ impl Git {
             state.truncated = false;
             state.has_more = false;
             state.history_busy = mode == Mode::History;
+            state.pages = 0;
             state.root.clone()
         };
         self.source.clear();
@@ -787,15 +1029,7 @@ impl Git {
                 "Filter files"
             },
         );
-        crate::i18n_ui::bind(
-            &self.stage,
-            "label",
-            if mode == Mode::Unstaged {
-                "Stage file"
-            } else {
-                "Unstage file"
-            },
-        );
+        self.stage_caption(None);
         if root.is_empty() {
             return;
         }
@@ -810,12 +1044,23 @@ impl Git {
             Request::Status { root }
         });
     }
+    fn stage_caption(&self, diff: Option<Diff>) {
+        let index = diff == Some(Diff::Index)
+            || (diff.is_none() && self.state.borrow().mode == Mode::Staged);
+        crate::i18n_ui::bind(
+            &self.stage,
+            "label",
+            if index { "Unstage file" } else { "Stage file" },
+        );
+    }
     fn clear_selection(&self) {
         let mut state = self.state.borrow_mut();
         state.selected = None;
+        state.diff = None;
         state.diff_ready = false;
         state.latest.remove("diff");
         drop(state);
+        self.stage_caption(None);
         self.source.clear();
         self.controls();
     }
@@ -833,6 +1078,12 @@ impl Git {
     }
     fn project(&self) {
         let state = self.state.borrow();
+        if state.latest.contains_key("commit")
+            || state.history_busy
+            || (state.mode != Mode::History && state.latest.contains_key("status"))
+        {
+            return;
+        }
         if state.root.is_empty() {
             return;
         }
@@ -902,6 +1153,8 @@ impl Git {
                     "label",
                     if state.truncated {
                         "{count} commit files · Truncated"
+                    } else if files.len() == 1 {
+                        "1 commit file"
                     } else {
                         "{count} commit files"
                     },
@@ -933,24 +1186,78 @@ impl Git {
         if selected.is_none() {
             self.clear_selection();
         }
+        self.restore_rows();
         self.controls();
     }
-    fn select(&self, path: &str) {
-        let (root, commit, mode) = {
+    fn restore_rows(&self) {
+        let mut state = self.state.borrow_mut();
+        let Some(visit) = state.pending.take() else {
+            return;
+        };
+        if visit.filter != self.filter.text().as_str() {
+            return;
+        }
+        if state.mode == Mode::History && state.commit.is_none() {
+            self.history_position.restore(visit.history_scroll);
+            let Some(hash) = visit.commit.clone() else {
+                return;
+            };
+            let position = (0..self.history.n_items()).find(|i| {
+                self.history
+                    .item(*i)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|obj| obj.borrow::<workspace::Commit>().hash == hash)
+            });
+            let Some(position) = position else { return };
+
+            state.pending = Some(visit);
+            drop(state);
+            self.updating.set(true);
+            self.history_selection.set_selected(position);
+            self.updating.set(false);
+            self.read_commit(hash);
+            return;
+        }
+        self.file_position.restore(visit.file_scroll);
+        let Some(path) = visit.selected.clone() else {
+            return;
+        };
+        let position = (0..self.files.n_items()).find(|i| {
+            self.files
+                .item(*i)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .is_some_and(|obj| obj.borrow::<workspace::ChangedFile>().path == path)
+        });
+        let Some(position) = position else { return };
+        drop(state);
+        self.updating.set(true);
+        self.selection.set_selected(position);
+        self.updating.set(false);
+        self.select(&path, visit.line);
+    }
+    fn select(&self, path: &str, line: usize) {
+        let (root, commit, diff) = {
             let mut state = self.state.borrow_mut();
-            if !state.files.iter().any(|file| file.path == path) {
+            let Some(file) = state.files.iter().find(|file| file.path == path) else {
+                return;
+            };
+            let diff = state.mode.diff(file);
+            if diff.is_none() && (state.mode != Mode::History || state.commit.is_none()) {
                 return;
             }
             state.selected = Some(path.into());
+            state.diff_line = line;
             state.diff_ready = false;
-            (state.root.clone(), state.commit.clone(), state.mode)
+            state.diff = diff;
+            (state.root.clone(), state.commit.clone(), diff)
         };
         self.source.clear();
+        self.stage_caption(diff);
         self.controls();
         self.request(Request::Diff {
             root,
             path: path.into(),
-            scope: if mode == Mode::Unstaged {
+            scope: if diff == Some(Diff::Working) {
                 "unstaged"
             } else {
                 "staged"
@@ -970,13 +1277,12 @@ impl Git {
         self.state.borrow_mut().latest.remove(response.kind);
         match response.result {
             Ok(Reply::Status(status)) => {
-                crate::i18n_ui::bind_format(
-                    &self.title,
-                    "label",
-                    "Git · {branch}",
-                    &[("branch", &status.branch)],
-                );
+                crate::i18n_ui::literal(&self.branch, "label", &status.branch);
                 let mut state = self.state.borrow_mut();
+                if state.mode == Mode::History {
+                    return;
+                }
+                state.status_loaded = true;
                 state.files = status.files.into();
                 state.truncated = status.truncated;
                 drop(state);
@@ -984,11 +1290,24 @@ impl Git {
             }
             Ok(Reply::History(history)) => {
                 let mut state = self.state.borrow_mut();
+                state.pages += 1;
+                let more = state.pending.as_ref().is_some_and(|visit| {
+                    visit.load_more(
+                        state.commits.len(),
+                        history.commits.len(),
+                        history.has_more,
+                        state.pages,
+                    )
+                });
                 state.commits = history.commits;
                 state.has_more = history.has_more;
                 state.history_busy = false;
                 drop(state);
-                self.project();
+                if more {
+                    self.more_history();
+                } else {
+                    self.project();
+                }
             }
             Ok(Reply::Commit(files, truncated)) => {
                 let mut state = self.state.borrow_mut();
@@ -1000,7 +1319,8 @@ impl Git {
             Ok(Reply::ReviewRows(rows)) => self.apply_rows(rows),
             Ok(Reply::Text(text)) => {
                 if self.state.borrow().selected.as_deref() == Some(text.path.as_str()) {
-                    self.source.set_text(text);
+                    let line = self.state.borrow().diff_line;
+                    self.source.set_diff_page(text, line);
                     self.state.borrow_mut().diff_ready = true;
                 }
             }
@@ -1010,6 +1330,12 @@ impl Git {
             }
             Err(error) => {
                 let mut state = self.state.borrow_mut();
+                if response.kind == "status" && state.mode == Mode::History {
+                    drop(state);
+                    self.error(&error);
+                    return;
+                }
+                state.pending = None;
                 if response.kind == "stage" {
                     state.mutation = false;
                 }
@@ -1039,5 +1365,28 @@ impl Git {
         if let Some(callback) = self.on_close.borrow().as_ref() {
             callback();
         }
+    }
+}
+
+#[cfg(test)]
+mod visit_tests {
+    use super::*;
+    #[test]
+    fn automatic_paging_stops_on_no_progress_end_or_budget() {
+        let visit = Visit {
+            mode: Mode::History,
+            loaded: 103,
+            ..Visit::default()
+        };
+        assert!(visit.load_more(0, 100, true, 1));
+        assert!(!visit.load_more(100, 103, true, 2));
+        assert!(!visit.load_more(100, 100, true, 2));
+        assert!(!visit.load_more(0, 50, false, 1));
+        assert!(!visit.load_more(98, 99, true, 5));
+        assert!(!Visit {
+            mode: Mode::Staged,
+            ..visit
+        }
+        .load_more(0, 100, true, 1));
     }
 }

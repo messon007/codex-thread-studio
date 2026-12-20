@@ -2,9 +2,6 @@ use super::*;
 use crate::message_queue::{self as q, Context, Entry, Flight, Reply, Request};
 impl Ui {
     pub(super) fn history_ready(state: &State, key: &str) -> bool {
-        if state.releases.blocked(key) {
-            return false;
-        }
         if state.pending.values().any(|request| matches!(&request.action,Pending::Select(thread,_) if format!("{}:{thread}",request.backend)==key)) {return false;}
         if state
             .selected
@@ -29,6 +26,14 @@ impl Ui {
             return;
         }
         let mut state = self.state.borrow_mut();
+        if let Some(turn) = payload.pointer("/result/turn/id").and_then(Value::as_str) {
+            if state
+                .live_turn(backend, thread, &key)
+                .is_some_and(|id| id != turn)
+            {
+                return;
+            }
+        }
         if !matches!(status, "completed" | "failed" | "interrupted") {
             let turn = payload
                 .pointer("/result/turn/id")
@@ -638,7 +643,7 @@ impl Ui {
                 self.composer.buffer().set_text("");
             }
             let mut state = self.state.borrow_mut();
-            if state.drafts.get(&key) == Some(&original) {
+            if state.drafts.get(&key).map(|draft| &draft.text) == Some(&original) {
                 state.drafts.remove(&key);
             }
         }
@@ -1122,7 +1127,7 @@ pub(super) async fn smoke(
         .iter()
         .position(|backend| backend.kind == "opencode")
         .ok_or("Missing background queue backend")?;
-    ui.backend.set_selected(backend_index as u32);
+    ui.switch_registered(backend_index);
     until(|| {
         ui.state.borrow().backend == "opencode"
             && ui.state.borrow().ready
@@ -1145,7 +1150,7 @@ pub(super) async fn smoke(
         .iter()
         .position(|backend| backend.id == "codex")
         .unwrap();
-    ui.backend.set_selected(index as u32);
+    ui.switch_registered(index);
     until(|| {
         ui.state.borrow().backend == "codex"
             && ui.state.borrow().ready

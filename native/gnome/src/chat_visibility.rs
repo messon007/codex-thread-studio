@@ -15,7 +15,28 @@ struct Bound {
     item: String,
     turn: String,
     last: bool,
-    header: bool,
+    part: Part,
+}
+#[derive(Clone)]
+pub struct ReadingPoint {
+    pub item: String,
+    pub turn: String,
+    pub part: Part,
+    pub y: f64,
+}
+impl ReadingPoint {
+    pub fn position(&self, rows: &gtk::gio::ListStore) -> Option<u32> {
+        (0..rows.n_items()).find(|&index| {
+            rows.item(index)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .is_some_and(|obj| {
+                    let row = obj.borrow::<chat_ui::Row>();
+                    row.part == self.part
+                        && row.item.id == self.item
+                        && row.item.turn_id == self.turn
+                })
+        })
+    }
 }
 #[derive(Default)]
 pub struct Visibility {
@@ -49,7 +70,7 @@ impl Visibility {
                 item: item.id.clone(),
                 turn: item.turn_id.clone(),
                 last: chat_ui::parts(item).last() == Some(part),
-                header: part == Part::Header,
+                part,
             },
         );
         if let Some(changed) = self.on_change.borrow().as_ref() {
@@ -105,7 +126,44 @@ impl Visibility {
     }
     pub fn header(&self, item: &str, turn: &str) -> Option<gtk::Widget> {
         self.rows.borrow().values().find_map(|row| {
-            (row.header && row.item == item && row.turn == turn)
+            (row.part == Part::Header && row.item == item && row.turn == turn)
+                .then(|| row.widget.upgrade())
+                .flatten()
+        })
+    }
+    /// Capture a logical row and its allocation. A list adjustment alone can
+    /// drift when GTK realizes a different set of variable-height blocks.
+    pub fn reading_point(&self, viewport: &gtk::Widget) -> Option<ReadingPoint> {
+        self.rows
+            .borrow()
+            .values()
+            .filter_map(|row| {
+                let widget = row.widget.upgrade()?;
+                if !widget.is_mapped() || !widget.is_visible() {
+                    return None;
+                }
+                let rect = widget.compute_bounds(viewport)?;
+                let y = rect.y();
+                if rect.width() <= 0.
+                    || rect.height() <= 0.
+                    || y + rect.height() <= 0.
+                    || y >= viewport.height() as f32
+                {
+                    return None;
+                }
+                Some((row, y))
+            })
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(row, y)| ReadingPoint {
+                item: row.item.clone(),
+                turn: row.turn.clone(),
+                part: row.part,
+                y: y as f64,
+            })
+    }
+    pub fn at_point(&self, point: &ReadingPoint) -> Option<gtk::Widget> {
+        self.rows.borrow().values().find_map(|row| {
+            (row.part == point.part && row.item == point.item && row.turn == point.turn)
                 .then(|| row.widget.upgrade())
                 .flatten()
         })

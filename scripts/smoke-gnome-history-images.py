@@ -24,7 +24,12 @@ sys.path.insert(0,str(Path(__file__).with_name('test-support')))
 from memory_sampler import ProcessMemory
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--api-only',action='store_true');parser.add_argument('--large-source',action='store_true',help='exercise a PNG transport fixture with a 10 MiB source');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--api-only',action='store_true');parser.add_argument('--large-source',action='store_true',help='exercise a PNG transport fixture with a 10 MiB source')
+    parser.add_argument('--inside-private-display', action='store_true', help=argparse.SUPPRESS)
+    args=parser.parse_args()
+    if not args.api_only and not args.inside_private_display:
+        from private_wayland import run_private_fixture
+        return run_private_fixture(sys.argv)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     native,gateway=[str(Path(p).resolve()) for p in [args.native,args.gateway]]
     artifacts=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';artifacts.mkdir(exist_ok=True,parents=True)

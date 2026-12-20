@@ -8,15 +8,19 @@ fn db(path: &Path) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;
     db.busy_timeout(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
-    db.execute_batch("PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS native_router_jobs(id TEXT PRIMARY KEY,controller TEXT NOT NULL,created INTEGER NOT NULL,owner TEXT NOT NULL,phase TEXT NOT NULL,json TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT '',unread INTEGER NOT NULL DEFAULT 0);
+    db.execute_batch("PRAGMA journal_mode=WAL;")
+        .map_err(|e| e.to_string())?;
+    // First catalog discovery also opens Router storage. Install all tables,
+    // migrations and indexes atomically without a sync for every statement.
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS native_router_jobs(id TEXT PRIMARY KEY,controller TEXT NOT NULL,created INTEGER NOT NULL,owner TEXT NOT NULL,phase TEXT NOT NULL,json TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT '',unread INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS native_router_jobs_page ON native_router_jobs(controller);
       CREATE TABLE IF NOT EXISTS native_router_claims(session_key TEXT PRIMARY KEY,job_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS router_dispatches(controller TEXT NOT NULL,turn_key TEXT NOT NULL,dispatch TEXT NOT NULL,PRIMARY KEY(controller,turn_key));
       CREATE INDEX IF NOT EXISTS router_dispatches_page ON router_dispatches(controller);").map_err(|e|e.to_string())?;
     // Migrate older native job records once. The payload itself remains intact.
     let columns = {
-        let mut statement = db
+        let mut statement = tx
             .prepare("PRAGMA table_info(native_router_jobs)")
             .map_err(|e| e.to_string())?;
         let names = statement
@@ -26,18 +30,15 @@ fn db(path: &Path) -> Result<Connection, String> {
             .collect::<Result<std::collections::HashSet<_>, _>>()
             .map_err(|e| e.to_string())?
     };
-    if !columns.contains("receipt") || !columns.contains("unread") {
-        let tx = db.transaction().map_err(|e| e.to_string())?;
-        if !columns.contains("receipt") {
-            tx.execute_batch("ALTER TABLE native_router_jobs ADD COLUMN receipt TEXT NOT NULL DEFAULT ''; UPDATE native_router_jobs SET receipt=lower(hex(randomblob(16)));").map_err(|e|e.to_string())?;
-        }
-        if !columns.contains("unread") {
-            tx.execute_batch("ALTER TABLE native_router_jobs ADD COLUMN unread INTEGER NOT NULL DEFAULT 0; UPDATE native_router_jobs SET unread=CASE WHEN json_valid(json) THEN COALESCE(json_extract(json,'$.unread'),0) ELSE 0 END;").map_err(|e|e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
+    if !columns.contains("receipt") {
+        tx.execute_batch("ALTER TABLE native_router_jobs ADD COLUMN receipt TEXT NOT NULL DEFAULT ''; UPDATE native_router_jobs SET receipt=lower(hex(randomblob(16)));").map_err(|e|e.to_string())?;
     }
-    db.execute_batch("CREATE INDEX IF NOT EXISTS native_router_unread ON native_router_jobs(controller,unread); CREATE INDEX IF NOT EXISTS native_router_active ON native_router_jobs(controller,phase);").map_err(|e|e.to_string())?;
-    db.execute_batch("CREATE INDEX IF NOT EXISTS native_router_source ON native_router_jobs(json_extract(json,'$.target.sessionKey'),json_extract(json,'$.targetTurnId')) WHERE json_valid(json);").map_err(|e|e.to_string())?;
+    if !columns.contains("unread") {
+        tx.execute_batch("ALTER TABLE native_router_jobs ADD COLUMN unread INTEGER NOT NULL DEFAULT 0; UPDATE native_router_jobs SET unread=CASE WHEN json_valid(json) THEN COALESCE(json_extract(json,'$.unread'),0) ELSE 0 END;").map_err(|e|e.to_string())?;
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS native_router_unread ON native_router_jobs(controller,unread); CREATE INDEX IF NOT EXISTS native_router_active ON native_router_jobs(controller,phase);").map_err(|e|e.to_string())?;
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS native_router_source ON native_router_jobs(json_extract(json,'$.target.sessionKey'),json_extract(json,'$.targetTurnId')) WHERE json_valid(json);").map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(db)
 }
 fn write(db: &Connection, job: &Job, owner: &str, insert: bool) -> Result<(), String> {
@@ -1350,6 +1351,40 @@ mod tests {
         assert_eq!(mirrored.dispatch["unread"], false);
         assert_eq!(mirrored.dispatch["futureExtension"], 43);
     }
+    #[test]
+    fn incompatible_router_index_rolls_back_schema_and_receipt_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("studio.sqlite3");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE native_router_jobs(id TEXT PRIMARY KEY, controller TEXT, phase TEXT, json TEXT);
+             INSERT INTO native_router_jobs VALUES ('a', 'test', 'completed', '{}');
+             CREATE TABLE native_router_source (value TEXT);",
+        )
+        .unwrap();
+        drop(old);
+
+        assert!(db(&path).is_err());
+        let check = Connection::open(&path).unwrap();
+        assert!(!check.table_exists(None, "native_router_claims").unwrap());
+        assert!(check
+            .prepare("SELECT receipt FROM native_router_jobs")
+            .is_err());
+        check
+            .execute("DROP TABLE native_router_source", [])
+            .unwrap();
+        drop(check);
+
+        let repaired = db(&path).unwrap();
+        let migrated: (String, String) = repaired
+            .query_row("SELECT json, receipt FROM native_router_jobs", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(migrated.0, "{}");
+        assert_eq!(migrated.1.len(), 32);
+    }
+
     #[test]
     fn legacy_migration_keeps_payload_owner_cursor_and_unread_beyond_the_newest_page() {
         let dir = tempfile::tempdir().unwrap();

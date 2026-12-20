@@ -22,16 +22,16 @@ struct Secret {
     remove: gtk::CheckButton,
     existing: bool,
 }
+#[path = "comment_templates_ui.rs"]
+mod comment_templates;
 pub struct Settings {
+    templates: comment_templates::Templates,
     backend_config: RefCell<Option<Rc<crate::backend_settings_ui::Panel>>>,
     #[cfg(debug_assertions)]
     backend_config_row: adw::ActionRow,
     browser: RefCell<Option<Rc<crate::browser_settings_ui::Panel>>>,
     translation: RefCell<Option<Rc<crate::translation_settings_ui::Panel>>>,
-    #[cfg(debug_assertions)]
-    translation_row: adw::ActionRow,
-    #[cfg(debug_assertions)]
-    browser_row: adw::ActionRow,
+    destination: Destination,
     pub on_browser_changed:
         RefCell<Option<Box<dyn Fn(crate::browser_policy::NavigationPreferences, bool)>>>,
     notifications: Rc<crate::notifications_ui::Runtime>,
@@ -47,14 +47,14 @@ pub struct Settings {
     #[cfg(debug_assertions)]
     shared_row: adw::ActionRow,
     appearance: RefCell<Option<Rc<crate::appearance_ui::Panel>>>,
-    #[cfg(debug_assertions)]
-    appearance_row: adw::ActionRow,
     style_handler: RefCell<Option<glib::SignalHandlerId>>,
     id: u64,
-    pub dialog: adw::PreferencesDialog,
+    pub dialog: adw::Dialog,
+    pub(crate) overlay: adw::ToastOverlay,
+    pub(crate) stack: gtk::Stack,
     theme: adw::ComboRow,
-    parent: adw::ApplicationWindow,
-    sender: mpsc::Sender<Command>,
+    pub(crate) parent: adw::ApplicationWindow,
+    pub(crate) sender: mpsc::Sender<Command>,
     serial: Cell<u64>,
     pending: RefCell<HashSet<String>>,
     loaded: Cell<bool>,
@@ -81,6 +81,136 @@ pub struct Settings {
     backend_rows: RefCell<Vec<adw::ActionRow>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Studio,
+    Project,
+    Browser,
+}
+
+const CATEGORIES: [(&str, &str); 6] = [
+    ("appearance", "General"),
+    ("sessions", "Chat"),
+    ("typography", "Typography"),
+    ("translation", "Translation"),
+    ("backends", "Backends"),
+    ("comments", "Comments"),
+];
+
+fn build_dialog(stack: &gtk::Stack, destination: Destination) -> (adw::Dialog, adw::ToastOverlay) {
+    let title = match destination {
+        Destination::Studio => "Settings",
+        Destination::Project => "Project environment",
+        Destination::Browser => "Browser settings",
+    };
+    let dialog = adw::Dialog::builder()
+        .width_request(320)
+        .height_request(320)
+        .content_width(if destination == Destination::Studio {
+            940
+        } else {
+            680
+        })
+        .content_height(710)
+        .build()
+        .ui_text("title", title);
+    let overlay = adw::ToastOverlay::new();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    if destination == Destination::Studio {
+        let rail = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let items = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_top(16)
+            .margin_bottom(16)
+            .width_request(160)
+            .build();
+        let mut first = None;
+        for (index, (name, label)) in CATEGORIES.into_iter().enumerate() {
+            let text = gtk::Label::builder()
+                .xalign(0.)
+                .margin_start(6)
+                .margin_end(6)
+                .build()
+                .ui_text("label", label);
+            let button = gtk::ToggleButton::builder()
+                .child(&text)
+                .height_request(42)
+                .css_classes(["flat"])
+                .build();
+            crate::i18n_ui::accessible_label(&button, label);
+            button.set_group(first.as_ref());
+            if index == 0 {
+                button.set_active(true);
+                first = Some(button.clone());
+            }
+            let weak = stack.downgrade();
+            button.connect_toggled(move |b| {
+                if b.is_active() {
+                    if let Some(stack) = weak.upgrade() {
+                        stack.set_visible_child_name(name);
+                    }
+                }
+            });
+            let weak = button.downgrade();
+            stack.connect_visible_child_notify(move |stack| {
+                if stack.visible_child_name().as_deref() == Some(name) {
+                    if let Some(b) = weak.upgrade() {
+                        b.set_active(true);
+                    }
+                }
+            });
+            items.append(&button);
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .child(&items)
+            .build();
+        rail.append(&scroll);
+        rail.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        row.append(&rail);
+        let chooser = gtk::DropDown::from_strings(&CATEGORIES.map(|(_, label)| label));
+        crate::adaptive::ui_string_selector(&chooser, 18, None);
+        crate::i18n_ui::accessible_label(&chooser, "Settings category");
+        chooser.set_visible(false);
+        header.pack_start(&chooser);
+        let weak = stack.downgrade();
+        chooser.connect_selected_notify(move |c| {
+            if let (Some(stack), Some((name, _))) =
+                (weak.upgrade(), CATEGORIES.get(c.selected() as usize))
+            {
+                stack.set_visible_child_name(name);
+            }
+        });
+        let weak = chooser.downgrade();
+        stack.connect_visible_child_notify(move |s| {
+            if let (Some(c), Some(i)) = (
+                weak.upgrade(),
+                CATEGORIES
+                    .iter()
+                    .position(|(name, _)| s.visible_child_name().as_deref() == Some(*name)),
+            ) {
+                c.set_selected(i as u32);
+            }
+        });
+        let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 740sp").unwrap());
+        bp.add_setter(&rail, "visible", Some(&false.to_value()));
+        bp.add_setter(&chooser, "visible", Some(&true.to_value()));
+        dialog.add_breakpoint(bp);
+    }
+    row.append(stack);
+    toolbar.set_content(Some(&row));
+    overlay.set_child(Some(&toolbar));
+    dialog.set_child(Some(&overlay));
+    (dialog, overlay)
+}
+
 impl Settings {
     #[cfg(debug_assertions)]
     pub fn smoke_language(&self) -> Rc<crate::language_ui::Binding> {
@@ -88,6 +218,7 @@ impl Settings {
     }
     pub fn new(
         parent: &adw::ApplicationWindow,
+        destination: Destination,
         sender: mpsc::Sender<Command>,
         root: &str,
         backend: &str,
@@ -96,12 +227,13 @@ impl Settings {
         language: Rc<crate::language_ui::Runtime>,
         message_flow: Rc<crate::message_flow_ui::Runtime>,
     ) -> Rc<Self> {
-        let dialog = adw::PreferencesDialog::builder()
-            .title("Settings")
-            .content_width(680)
-            .content_height(720)
-            .build()
-            .ui_text("title", "Settings");
+        let stack = gtk::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        let (dialog, overlay) = build_dialog(&stack, destination);
         let appearance = adw::PreferencesPage::builder()
             .title("Appearance")
             .name("appearance")
@@ -121,7 +253,7 @@ impl Settings {
             _ => 0,
         });
         let queue = sender.clone();
-        let weak_dialog = dialog.downgrade();
+        let weak_dialog = overlay.downgrade();
         theme.connect_selected_notify(move |row| {
             let (name, scheme) = match row.selected() {
                 1 => ("light", adw::ColorScheme::ForceLight),
@@ -140,19 +272,10 @@ impl Settings {
             }
         });
         group.add(&theme);
-        let fonts = adw::ActionRow::builder()
-            .title("Fonts and reading layout")
-            .subtitle("Typography, Markdown layout and diagrams")
-            .activatable(true)
-            .build()
-            .ui_text("title", "Fonts and reading layout")
-            .ui_text("subtitle", "Typography, Markdown layout and diagrams");
-        fonts.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        group.add(&fonts);
         appearance.add(&group);
         let language_controls = language.bind();
         appearance.add(&language_controls.group);
-        dialog.add(&appearance);
+        stack.add_named(&appearance, Some("appearance"));
         let sessions = adw::PreferencesPage::builder()
             .title("Sessions")
             .name("sessions")
@@ -173,15 +296,9 @@ impl Settings {
         let flow_controls = message_flow.bind();
         sessions.add(&flow_controls.group);
         let notification_controls = notifications.bind();
-        sessions.add(&notification_controls.group);
-        dialog.add(&sessions);
+        appearance.add(&notification_controls.group);
+        stack.add_named(&sessions, Some("sessions"));
 
-        let files = adw::PreferencesPage::builder()
-            .title("Files")
-            .name("files")
-            .icon_name("folder-symbolic")
-            .build()
-            .ui_text("title", "Files");
         let folders = adw::PreferencesGroup::new();
         let shared = adw::ActionRow::builder()
             .title("Shared folders")
@@ -192,47 +309,11 @@ impl Settings {
             .ui_text("subtitle", "Read documents outside the current project");
         shared.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         folders.add(&shared);
-        files.add(&folders);
-        dialog.add(&files);
-        let browser_page = adw::PreferencesPage::builder()
-            .title("Browser")
-            .name("browser")
-            .icon_name("web-browser-symbolic")
-            .build()
-            .ui_text("title", "Browser");
-        let browser_group = adw::PreferencesGroup::new();
-        let browser_row = adw::ActionRow::builder()
-            .title("Navigation and JavaScript")
-            .subtitle("Browser permissions and page scripting")
-            .activatable(true)
-            .build()
-            .ui_text("title", "Navigation and JavaScript")
-            .ui_text("subtitle", "Browser permissions and page scripting");
-        browser_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        browser_group.add(&browser_row);
-        browser_page.add(&browser_group);
-        dialog.add(&browser_page);
-        let translation_page = adw::PreferencesPage::builder()
-            .title("Translation")
-            .name("translation")
-            .icon_name("preferences-desktop-locale-symbolic")
-            .build()
-            .ui_text("title", "Translation");
-        let translation_group = adw::PreferencesGroup::new();
-        let translation_row = adw::ActionRow::builder()
-            .title("Translation settings")
-            .subtitle("Backend models, reasoning effort and local Ollama")
-            .activatable(true)
-            .build()
-            .ui_text("title", "Translation settings")
-            .ui_text(
-                "subtitle",
-                "Backend models, reasoning effort and local Ollama",
-            );
-        translation_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        translation_group.add(&translation_row);
-        translation_page.add(&translation_group);
-        dialog.add(&translation_page);
+        sessions.add(&folders);
+        let typography = adw::PreferencesPage::new().ui_text("title", "Typography");
+        stack.add_named(&typography, Some("typography"));
+        let translation_page = adw::PreferencesPage::new().ui_text("title", "Translation");
+        stack.add_named(&translation_page, Some("translation"));
 
         let environment = adw::PreferencesPage::builder()
             .title("Environment")
@@ -308,7 +389,7 @@ impl Settings {
         let form = adw::PreferencesGroup::new();
         form.add(&controls);
         environment.add(&form);
-        dialog.add(&environment);
+        stack.add_named(&environment, Some("environment"));
         let backend_page = adw::PreferencesPage::builder()
             .title("Backends")
             .name("backends")
@@ -350,23 +431,26 @@ impl Settings {
                 "Loaded at startup. Restart Studio after saving configuration changes.",
             );
         backend_page.add(&backends);
-        dialog.add(&backend_page);
+        stack.add_named(&backend_page, Some("backends"));
+        let templates = comment_templates::Templates::new(&stack);
+        stack.set_visible_child_name(match destination {
+            Destination::Studio | Destination::Browser => "appearance",
+            Destination::Project => "environment",
+        });
         policy.set_factory(Some(&crate::i18n_ui::choice_factory()));
         policy.set_list_factory(Some(&crate::i18n_ui::choice_factory()));
         theme.set_factory(Some(&crate::i18n_ui::choice_factory()));
         theme.set_list_factory(Some(&crate::i18n_ui::choice_factory()));
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let ui = Rc::new(Self {
+            templates,
             backend_config: RefCell::new(None),
             #[cfg(debug_assertions)]
             backend_config_row: backend_config_row.clone(),
             language_controls,
             browser: RefCell::new(None),
             translation: RefCell::new(None),
-            #[cfg(debug_assertions)]
-            translation_row: translation_row.clone(),
-            #[cfg(debug_assertions)]
-            browser_row: browser_row.clone(),
+            destination,
             on_browser_changed: RefCell::new(None),
             notifications,
             notification_controls,
@@ -379,12 +463,12 @@ impl Settings {
             #[cfg(debug_assertions)]
             shared_row: shared.clone(),
             appearance: RefCell::new(None),
-            #[cfg(debug_assertions)]
-            appearance_row: fonts.clone(),
             style_handler: RefCell::new(None),
             flow_controls,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dialog,
+            stack,
+            overlay,
             theme,
             parent: parent.clone(),
             sender,
@@ -394,7 +478,7 @@ impl Settings {
             updating: Cell::new(false),
             dirty: Cell::new(false),
             saving: Cell::new(false),
-            root: RefCell::new(String::new()),
+            root: RefCell::new(root.into()),
             revision: RefCell::new(String::new()),
             project,
             choose,
@@ -414,6 +498,7 @@ impl Settings {
             backend_rows: RefCell::new(Vec::new()),
         });
         let weak = Rc::downgrade(&ui);
+        ui.connect_templates();
         backend_config_row.connect_activated(move |_| {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(panel) = ui.backend_config.borrow().as_ref() {
@@ -488,48 +573,27 @@ impl Settings {
         });
         let weak = Rc::downgrade(&ui);
         let backend = backend.to_owned();
-        translation_row.connect_activated(move |_| {
+        ui.stack.connect_visible_child_notify(move |stack| {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(panel) = ui.translation.borrow().clone() {
-                panel.dialog.present(Some(&ui.dialog));
-                return;
+            match stack.visible_child_name().as_deref() {
+                Some("translation") if ui.translation.borrow().is_none() => {
+                    let panel = crate::translation_settings_ui::Panel::new(
+                        &ui,
+                        &translation_page,
+                        backend.clone(),
+                    );
+                    ui.translation.replace(Some(panel));
+                }
+                Some("typography") if ui.appearance.borrow().is_none() => {
+                    let panel = crate::appearance_ui::Panel::new(
+                        &ui,
+                        &typography,
+                        appearance_runtime.clone(),
+                    );
+                    ui.appearance.replace(Some(panel));
+                }
+                _ => return,
             }
-            let panel =
-                crate::translation_settings_ui::Panel::new(ui.sender.clone(), backend.clone());
-            let weak = Rc::downgrade(&ui);
-            panel.dialog.connect_closed(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.translation.borrow_mut().take();
-                }
-            });
-            panel.dialog.present(Some(&ui.dialog));
-            ui.translation.replace(Some(panel));
-        });
-        let weak = Rc::downgrade(&ui);
-        browser_row.connect_activated(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
-            if let Some(panel) = ui.browser.borrow().as_ref() {
-                panel.dialog.present(Some(&ui.dialog));
-                return;
-            }
-            let panel = crate::browser_settings_ui::Panel::new(ui.sender.clone());
-            let weak = Rc::downgrade(&ui);
-            *panel.on_applied.borrow_mut() = Some(Box::new(move |values, restore| {
-                if let Some(ui) = weak.upgrade() {
-                    if let Some(callback) = ui.on_browser_changed.borrow().as_ref() {
-                        callback(values, restore);
-                    }
-                }
-            }));
-            let weak = Rc::downgrade(&ui);
-            panel.dialog.connect_closed(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.browser.borrow_mut().take();
-                    ui.update_controls();
-                }
-            });
-            panel.dialog.present(Some(&ui.dialog));
-            ui.browser.replace(Some(panel));
             ui.update_controls();
         });
         let weak = Rc::downgrade(&ui);
@@ -561,38 +625,6 @@ impl Settings {
             ui.update_controls();
         });
         let weak = Rc::downgrade(&ui);
-        fonts.connect_activated(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
-            let existing = ui.appearance.borrow().clone();
-            if let Some(panel) = existing {
-                panel.dialog.present(Some(&ui.parent));
-                return;
-            }
-            let panel = crate::appearance_ui::Panel::new(
-                &ui.parent,
-                ui.sender.clone(),
-                appearance_runtime.clone(),
-            );
-            let weak = Rc::downgrade(&ui);
-            let closed_id = panel.id;
-            panel.dialog.connect_closed(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    if ui
-                        .appearance
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.id == closed_id)
-                    {
-                        ui.appearance.borrow_mut().take();
-                    }
-                    ui.update_controls();
-                }
-            });
-            panel.dialog.present(Some(&ui.parent));
-            ui.appearance.replace(Some(panel));
-            ui.update_controls();
-        });
-        let weak = Rc::downgrade(&ui);
         ui.dialog.connect_closed(move |_| {
             if let Some(ui) = weak.upgrade() {
                 let backend = ui.backend_config.borrow().clone();
@@ -606,12 +638,6 @@ impl Settings {
                 let shared = ui.shared.borrow().clone();
                 if let Some(panel) = shared.filter(|p| p.may_close()) {
                     panel.dialog.force_close();
-                }
-                let panel = ui.appearance.borrow().clone();
-                if let Some(panel) = panel {
-                    if panel.may_close() {
-                        panel.dialog.force_close();
-                    }
                 }
             }
         });
@@ -676,7 +702,7 @@ impl Settings {
         let weak = Rc::downgrade(&ui);
         ui.dialog.connect_close_attempt(move |_| {
             if let Some(ui) = weak.upgrade() {
-                let panel = ui.appearance.borrow().clone();
+                let appearance = ui.appearance.borrow().clone();
                 let shared = ui.shared.borrow().clone();
                 let visibility = ui.visibility.borrow().clone();
                 let browser = ui.browser.borrow().clone();
@@ -684,8 +710,12 @@ impl Settings {
                 let backend = ui.backend_config.borrow().clone();
                 if let Some(panel) = backend.filter(|panel| !panel.may_close()) {
                     panel.dialog.present(Some(&ui.dialog));
-                } else if let Some(panel) = translation {
-                    panel.dialog.present(Some(&ui.dialog));
+                } else if translation.as_ref().is_some_and(|p| p.busy())
+                    || appearance.as_ref().is_some_and(|p| p.busy())
+                {
+                    ui.notice(&crate::language::tr(
+                        "Wait for settings to finish loading or saving.",
+                    ));
                 } else if let Some(panel) = browser {
                     panel.dialog.present(Some(&ui.dialog));
                 } else if ui.notifications.busy() {
@@ -696,21 +726,23 @@ impl Settings {
                 } else if let Some(panel) = shared.filter(|p| !p.may_close()) {
                     panel.dialog.present(Some(&ui.parent));
                     ui.notice("Save or discard shared-folder changes before closing");
-                } else if let Some(panel) = panel.filter(|p| !p.may_close()) {
-                    panel.dialog.present(Some(&ui.parent));
-                    ui.notice("Save or discard appearance changes before closing");
+                } else if ui.templates.saving() {
+                    ui.notice(&crate::language::tr("Saving…"));
                 } else if ui.flow_controls.saving() {
                     ui.notice(&crate::language::tr("Saving message flow…"));
                 } else if ui.language_controls.saving() {
                     ui.notice(&crate::language::tr("Saving language…"));
                 } else if ui.saving.get() {
                     ui.notice("Wait for the profile to finish saving");
-                } else if ui.language_controls.dirty() || ui.flow_controls.dirty() {
+                } else if appearance.as_ref().is_some_and(|p| !p.may_close())
+                    || translation.as_ref().is_some_and(|p| !p.may_close())
+                    || ui.templates.dirty()
+                    || ui.language_controls.dirty()
+                    || ui.flow_controls.dirty()
+                {
                     let confirm = adw::AlertDialog::builder()
                         .heading(crate::language::tr("Discard settings changes?"))
-                        .body(crate::language::tr(
-                            "Message-flow, language or project settings have not been applied.",
-                        ))
+                        .body(crate::language::tr("You have unsaved settings changes."))
                         .build();
                     confirm.add_responses(&[
                         ("cancel", &crate::language::tr("Keep editing")),
@@ -757,18 +789,55 @@ impl Settings {
             }
         });
         ui.style_handler.replace(Some(handler));
-        ui.load(root);
-        ui.request(
-            "backends",
-            reqwest::Method::GET,
-            "/studio/backends".into(),
-            None,
-        );
+        match destination {
+            Destination::Browser => {
+                ui.browser_panel();
+            }
+            Destination::Project => ui.load(root),
+            Destination::Studio => ui.request(
+                "backends",
+                reqwest::Method::GET,
+                "/studio/backends".into(),
+                None,
+            ),
+        }
         ui
     }
+    pub fn active_dialog(&self) -> adw::Dialog {
+        if self.destination == Destination::Browser {
+            if let Some(panel) = self.browser.borrow().as_ref() {
+                return panel.dialog.clone().upcast();
+            }
+        }
+        self.dialog.clone()
+    }
+    fn browser_panel(self: &Rc<Self>) -> Rc<crate::browser_settings_ui::Panel> {
+        if let Some(panel) = self.browser.borrow().clone() {
+            return panel;
+        }
+        let panel = crate::browser_settings_ui::Panel::new(self.sender.clone());
+        let weak = Rc::downgrade(self);
+        *panel.on_applied.borrow_mut() = Some(Box::new(move |values, restore| {
+            if let Some(ui) = weak.upgrade() {
+                if let Some(callback) = ui.on_browser_changed.borrow().as_ref() {
+                    callback(values, restore);
+                }
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        panel.dialog.connect_closed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.browser.borrow_mut().take();
+                ui.update_controls();
+            }
+        });
+        self.browser.replace(Some(panel.clone()));
+        panel
+    }
     fn notice(&self, message: &str) {
-        self.status.set_text(message);
-        self.dialog.add_toast(adw::Toast::new(message));
+        let message = crate::language::tr(message);
+        crate::i18n_ui::literal(&self.status, "label", &message);
+        self.overlay.add_toast(adw::Toast::new(&message));
     }
     fn changed(&self) {
         if !self.updating.get() && self.loaded.get() {
@@ -777,7 +846,7 @@ impl Settings {
             self.update_controls();
         }
     }
-    fn update_controls(&self) {
+    pub(crate) fn update_controls(&self) {
         self.controls
             .set_sensitive(self.loaded.get() && !self.saving.get());
         self.save
@@ -785,19 +854,7 @@ impl Settings {
         self.reload
             .set_sensitive(!self.root.borrow().is_empty() && !self.saving.get());
         self.choose.set_sensitive(!self.saving.get());
-        self.dialog.set_can_close(
-            !self.saving.get()
-                && !self.flow_controls.dirty()
-                && !self.flow_controls.saving()
-                && !self.language_controls.dirty()
-                && !self.language_controls.saving()
-                && !self.notifications.busy()
-                && !self.dirty.get()
-                && self.appearance.borrow().is_none()
-                && self.shared.borrow().is_none()
-                && self.visibility.borrow().is_none()
-                && self.browser.borrow().is_none(),
-        );
+        self.dialog.set_can_close(self.may_close());
     }
     fn request(&self, kind: &str, method: reqwest::Method, path: String, body: Option<Value>) {
         let tag = format!("settings:{}:{}:{kind}", self.id, self.serial.get());
@@ -847,7 +904,8 @@ impl Settings {
         }
     }
     pub fn may_close(&self) -> bool {
-        !self.saving.get()
+        !self.templates.dirty()
+            && !self.saving.get()
             && self
                 .translation
                 .borrow()
@@ -910,7 +968,7 @@ impl Settings {
     }
     #[cfg(debug_assertions)]
     pub fn smoke_backend_config(&self) -> Rc<crate::backend_settings_ui::Panel> {
-        self.dialog.set_visible_page_name("backends");
+        self.stack.set_visible_child_name("backends");
         self.backend_config_row.emit_by_name::<()>("activated", &[]);
         self.backend_config
             .borrow()
@@ -919,8 +977,7 @@ impl Settings {
     }
     #[cfg(debug_assertions)]
     pub fn smoke_translation(&self) -> Rc<crate::translation_settings_ui::Panel> {
-        self.dialog.set_visible_page_name("translation");
-        self.translation_row.emit_by_name::<()>("activated", &[]);
+        self.stack.set_visible_child_name("translation");
         self.translation.borrow().as_ref().unwrap().clone()
     }
     pub fn translation_event(
@@ -945,10 +1002,10 @@ impl Settings {
         }
     }
     #[cfg(debug_assertions)]
-    pub fn smoke_browser(&self) -> Rc<crate::browser_settings_ui::Panel> {
-        self.dialog.set_visible_page_name("browser");
-        self.browser_row.emit_by_name::<()>("activated", &[]);
-        self.browser.borrow().as_ref().unwrap().clone()
+    pub fn smoke_browser(self: &Rc<Self>) -> Rc<crate::browser_settings_ui::Panel> {
+        let panel = self.browser_panel();
+        panel.dialog.present(Some(&self.dialog));
+        panel
     }
     pub fn visibility_event(
         &self,
@@ -963,18 +1020,18 @@ impl Settings {
     }
     #[cfg(debug_assertions)]
     pub fn smoke_visibility(&self) -> Rc<crate::session_visibility_ui::Panel> {
-        self.dialog.set_visible_page_name("sessions");
+        self.stack.set_visible_child_name("sessions");
         self.visibility_row.emit_by_name::<()>("activated", &[]);
         self.visibility.borrow().as_ref().unwrap().clone()
     }
     #[cfg(debug_assertions)]
     pub fn smoke_notifications(&self) -> Rc<crate::notifications_ui::Binding> {
-        self.dialog.set_visible_page_name("sessions");
+        self.stack.set_visible_child_name("appearance");
         self.notification_controls.clone()
     }
     #[cfg(debug_assertions)]
     pub fn smoke_shared(&self) -> Rc<crate::shared_directories_ui::Panel> {
-        self.dialog.set_visible_page_name("files");
+        self.stack.set_visible_child_name("sessions");
         self.shared_row.emit_by_name::<()>("activated", &[]);
         self.shared.borrow().as_ref().unwrap().clone()
     }
@@ -991,8 +1048,7 @@ impl Settings {
     }
     #[cfg(debug_assertions)]
     pub fn smoke_appearance(&self) -> Rc<crate::appearance_ui::Panel> {
-        self.dialog.set_visible_page_name("appearance");
-        self.appearance_row.emit_by_name::<()>("activated", &[]);
+        self.stack.set_visible_child_name("typography");
         self.appearance
             .borrow()
             .clone()
@@ -1009,11 +1065,15 @@ impl Settings {
         self.dirty.set(false);
         crate::i18n_ui::bind(&self.project, "title", "Project folder");
         self.project.set_subtitle(root);
-        self.status.set_text(if root.is_empty() {
-            "Choose a project to edit its environment"
-        } else {
-            "Loading profile…"
-        });
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            if root.is_empty() {
+                "Choose a project to edit its environment"
+            } else {
+                "Loading profile…"
+            },
+        );
         self.update_controls();
         if root.is_empty() {
             return;
@@ -1106,11 +1166,15 @@ impl Settings {
         self.saving.set(false);
         self.dirty.set(false);
         self.updating.set(false);
-        self.status.set_text(if profile.configured {
-            "Profile loaded"
-        } else {
-            "No saved profile"
-        });
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            if profile.configured {
+                "Profile loaded"
+            } else {
+                "No saved profile"
+            },
+        );
         self.update_controls();
     }
     fn add_variable(self: &Rc<Self>, cache: bool, name: &str, value: &str) {
@@ -1317,7 +1381,7 @@ impl Settings {
     #[cfg(debug_assertions)]
     pub async fn smoke_test(
         self: &Rc<Self>,
-        capture: impl Fn(&adw::PreferencesDialog),
+        capture: impl Fn(&adw::Dialog),
     ) -> Result<Value, String> {
         use gtk::glib;
         async fn until(test: impl Fn() -> bool) -> Result<(), String> {
@@ -1330,8 +1394,10 @@ impl Settings {
             }
             Ok(())
         }
+        let root = self.root.borrow().clone();
+        self.load(&root);
         until(|| self.loaded.get() && !self.backend_rows.borrow().is_empty()).await?;
-        self.dialog.set_visible_page_name("environment");
+        self.stack.set_visible_child_name("environment");
         if self
             .variables
             .borrow()
@@ -1385,7 +1451,7 @@ impl Settings {
         }
         glib::timeout_future(std::time::Duration::from_millis(180)).await;
         capture(&self.dialog);
-        self.dialog.set_visible_page_name("appearance");
+        self.stack.set_visible_child_name("appearance");
         self.theme.set_selected(1);
         if adw::StyleManager::default().is_dark() {
             return Err("Appearance did not switch on the first selection".into());
@@ -1394,7 +1460,7 @@ impl Settings {
         if !adw::StyleManager::default().is_dark() {
             return Err("Dark appearance was not applied".into());
         }
-        self.dialog.set_visible_page_name("environment");
+        self.stack.set_visible_child_name("environment");
         self.hosts.set_text("unsaved.invalid");
         self.dialog.close();
         until(|| {

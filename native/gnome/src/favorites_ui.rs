@@ -1,6 +1,6 @@
 //! Native favorites library and explicit metadata editing, backed by Studio's API.
 use crate::{
-    favorites::{Favorite, Reply, Request, Summary},
+    favorites::{Favorite, Reply, Request, Session, Summary},
     i18n_ui::{self, UiText},
     protocol::Command,
 };
@@ -21,8 +21,18 @@ mod language_acceptance;
 #[path = "favorites_save_acceptance.rs"]
 mod save_acceptance;
 pub const DIAGRAM_KEY: u64 = 6;
+#[derive(Default)]
+pub struct Visit {
+    pub session: Option<Session>,
+    pub query: String,
+    pub offset: f64,
+    pub detail: Option<String>,
+    pub source: bool,
+}
+
 pub struct Favorites {
-    pub dialog: adw::Dialog,
+    session: Option<Session>,
+    pub panel: crate::workspace_header::Panel,
     pub id: u64,
     pub diagrams: Rc<crate::chat_diagrams::Renderer>,
     pub on_source: RefCell<Option<Box<dyn Fn(Favorite)>>>,
@@ -32,8 +42,13 @@ pub struct Favorites {
     search: gtk::SearchEntry,
     rows: gio::ListStore,
     list: gtk::ListView,
+    position: crate::viewport::ListPosition,
+    restore: RefCell<Option<Visit>>,
+    selection: gtk::SingleSelection,
     summary: gtk::Label,
-    split: adw::OverlaySplitView,
+    split: adw::NavigationSplitView,
+    empty_list: adw::StatusPage,
+    library_empty: Rc<Cell<bool>>,
     editor: gtk::Box,
     empty: adw::StatusPage,
     title: gtk::Entry,
@@ -90,46 +105,59 @@ impl Favorites {
         {
             return Err("Resource favorite changed its source or content after saving".into());
         }
-        self.dialog.close();
+        self.panel.close();
         Ok(saved)
     }
     pub fn new(
-        parent: &adw::ApplicationWindow,
         feedback: Rc<crate::write_feedback::Queue>,
         id: u64,
+        visit: Visit,
         sender: tokio::sync::mpsc::Sender<Command>,
         documents: tokio::sync::mpsc::Sender<crate::document::Message>,
         open: crate::content_widgets::OpenLink,
         images: Option<crate::chat_ui::ImageAction>,
     ) -> Rc<Self> {
-        let dialog = adw::Dialog::builder()
-            .title("Favorites")
-            .content_width(1100)
-            .content_height(760)
-            .width_request(360)
-            .height_request(420)
-            .build()
-            .ui_text("title", "Favorites");
         let toast = adw::ToastOverlay::new();
         let toolbar = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        let heading = adw::WindowTitle::new("", "")
-            .ui_text("title", "Favorites")
-            .ui_text("subtitle", "Shared with Codex Thread Studio");
-        header.set_title_widget(Some(&heading));
+        let header = crate::workspace_header::row();
+        let heading = adw::WindowTitle::new("", "").ui_text(
+            "title",
+            if visit.session.is_some() {
+                "Session favorites"
+            } else {
+                "Global favorites"
+            },
+        );
+        let panel = crate::workspace_header::Panel::new(&heading);
         let sidebar = gtk::Button::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Show favorites list")
             .build()
             .ui_text("tooltip-text", "Show favorites list");
-        header.pack_start(&sidebar);
+        header.append(&sidebar);
+        let marker = crate::studio_icons::glyph("session-favorites");
+        marker.set_margin_start(6);
+        marker.set_margin_end(4);
+        header.append(&marker);
+        let title_label = crate::workspace_header::label();
+        heading
+            .bind_property("title", &title_label, "label")
+            .sync_create()
+            .build();
+        let summary = crate::workspace_header::path_label();
+        let identity = crate::workspace_header::labels(&title_label, &summary);
+        header.append(&identity);
         let export = gtk::Button::builder()
             .icon_name("document-save-as-symbolic")
             .tooltip_text("Export all favorites as Markdown")
             .build()
             .ui_text("tooltip-text", "Export all favorites as Markdown");
-        header.pack_end(&export);
-        toolbar.add_top_bar(&header);
+        export.set_visible(visit.session.is_none());
+        i18n_ui::accessible_label(&export, "Export all favorites as Markdown");
+        header.append(&export);
+        let close = crate::workspace_ui::button("window-close-symbolic", "Close favorites");
+        header.append(&close);
+        toolbar.add_top_bar(&crate::workspace_header::finish(&header));
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search favorites")
             .margin_start(12)
@@ -139,69 +167,108 @@ impl Favorites {
             .build()
             .ui_text("placeholder-text", "Search favorites");
         i18n_ui::accessible_label(&search, "Search favorites");
+        search.set_text(&visit.query);
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(|_, item| {
-            let label = gtk::Label::builder()
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .width_chars(1)
-                .lines(5)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .margin_top(12)
-                .margin_bottom(12)
-                .margin_start(12)
-                .margin_end(12)
-                .build();
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            column.set_margin_start(12);
+            column.set_margin_end(12);
+            column.set_margin_top(10);
+            column.set_margin_bottom(10);
+            for (classes, lines) in [
+                (&["heading"][..], 2),
+                (&["dim-label", "caption"], 1),
+                (&[], 2),
+                (&["dim-label", "caption"], 1),
+            ] {
+                let label = gtk::Label::builder()
+                    .xalign(0.)
+                    .width_chars(1)
+                    .lines(lines)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .wrap(lines > 1)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .build();
+                label.set_css_classes(classes);
+                column.append(&label);
+            }
             item.downcast_ref::<gtk::ListItem>()
                 .unwrap()
-                .set_child(Some(&label));
+                .set_child(Some(&column));
         });
         factory.connect_bind(|_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
             let value = object.borrow::<Summary>();
             i18n_ui::literal(item, "accessible-label", &value.title);
+            let date = value.created_at.split('T').next().unwrap_or_default();
+            let source = format!("{}  ·  {}  ·  {}", value.backend, date, value.thread_title);
+            let tags = value
+                .tags
+                .iter()
+                .take(4)
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join("   ");
+            let question = value
+                .question_snippet
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let response = value
+                .snippet
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = if question.is_empty() {
+                response
+            } else {
+                format!("{question}\n{response}")
+            };
             i18n_ui::literal(
                 item,
                 "accessible-description",
-                &format!("{} · {}", value.thread_title, value.snippet),
+                &format!("{source} · {text} · {tags}"),
             );
-            item.child()
-                .and_downcast::<gtk::Label>()
-                .unwrap()
-                .set_markup(&format!(
-                    "<b>{}</b>\n{}\n<small>{}</small>",
-                    glib::markup_escape_text(&value.title),
-                    glib::markup_escape_text(&value.thread_title),
-                    glib::markup_escape_text(&value.snippet)
-                ));
+            let mut child = item.child().unwrap().first_child();
+            for text in [&value.title, &source, &text, &tags] {
+                let label = child.take().and_downcast::<gtk::Label>().unwrap();
+                child = label.next_sibling();
+                label.set_text(&text.replace('\0', "␀"));
+                label.set_visible(!text.is_empty());
+            }
         });
-        let list = gtk::ListView::new(
-            Some(gtk::SingleSelection::new(Some(rows.clone()))),
-            Some(factory),
-        );
+        let selection = gtk::SingleSelection::new(Some(rows.clone()));
+        selection.set_autoselect(false);
+        selection.set_can_unselect(true);
+        let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.set_single_click_activate(true);
-        let summary = gtk::Label::builder()
-            .label("Loading favorites…")
-            .xalign(0.0)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(6)
-            .build()
-            .ui_text("label", "Loading favorites…");
-        summary.add_css_class("caption");
+        i18n_ui::bind(&summary, "label", "Loading favorites…");
         let catalog = gtk::Box::new(gtk::Orientation::Vertical, 0);
         catalog.append(&search);
-        catalog.append(&summary);
-        catalog.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&list)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
+        let empty_list = adw::StatusPage::builder()
+            .icon_name("starred-symbolic")
+            .vexpand(true)
+            .visible(false)
+            .build()
+            .ui_text("title", "Your saved responses")
+            .ui_text(
+                "description",
+                "Save a message or select response text to add a favorite.",
+            );
+        catalog.append(&empty_list);
+        let list_scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        catalog.append(&list_scroll);
+        empty_list
+            .bind_property("visible", &list_scroll, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
         let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
         editor.set_margin_start(16);
         editor.set_margin_end(16);
@@ -269,7 +336,7 @@ impl Favorites {
                 "The question could not be included. You can still save the response.",
             );
         question_issue.add_css_class("dim-label");
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let actions = crate::adaptive::toolbar(6);
         let save = gtk::Button::new().ui_text("label", "Save");
         save.add_css_class("suggested-action");
         let remove = gtk::Button::builder()
@@ -348,9 +415,11 @@ impl Favorites {
         detail.append(&empty);
         detail.append(&editor);
         editor.set_visible(false);
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&catalog)
-            .content(&detail)
+        let index = adw::NavigationPage::new(&catalog, "").ui_text("title", "Favorites");
+        let page = adw::NavigationPage::new(&detail, "").ui_text("title", "Favorite");
+        let split = adw::NavigationSplitView::builder()
+            .sidebar(&index)
+            .content(&page)
             .min_sidebar_width(240.0)
             .max_sidebar_width(320.0)
             .sidebar_width_fraction(0.3)
@@ -358,12 +427,55 @@ impl Favorites {
         let breakpoint =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 700sp").unwrap());
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
-        dialog.add_breakpoint(breakpoint);
+        panel.widget.add_breakpoint(breakpoint);
+        // A compact pane has a full-width catalog or a detail page, never a
+        // partial overlay. Keep an unsaved editor accessible after going back.
+        let button = sidebar.downgrade();
+        let active_editor = editor.downgrade();
+        let state = Rc::new(Cell::new(false));
+        let library_empty = state.clone();
+        let placeholder = empty_list.downgrade();
+        let sync = move |split: &adw::NavigationSplitView| {
+            if let (Some(button), Some(editor)) = (button.upgrade(), active_editor.upgrade()) {
+                button.set_visible(split.is_collapsed() && editor.is_visible());
+                let back = split.shows_content();
+                button.set_icon_name(if back {
+                    "go-previous-symbolic"
+                } else {
+                    "go-next-symbolic"
+                });
+                i18n_ui::bind(
+                    &button,
+                    "tooltip-text",
+                    if back {
+                        "Show favorites list"
+                    } else {
+                        "Favorite"
+                    },
+                );
+            }
+            if let Some(empty) = placeholder.upgrade() {
+                empty.set_visible(split.is_collapsed() && state.get());
+            }
+        };
+        sync(&split);
+        split.connect_collapsed_notify(sync.clone());
+        split.connect_show_content_notify(sync.clone());
+        let weak_split = split.downgrade();
+        editor.connect_visible_notify(move |_| {
+            if let Some(split) = weak_split.upgrade() {
+                sync(&split);
+            }
+        });
         toolbar.set_content(Some(&split));
         toast.set_child(Some(&toolbar));
-        dialog.set_child(Some(&toast));
+        panel.widget.set_child(Some(&toast));
         let ui = Rc::new(Self {
-            dialog,
+            panel,
+            session: visit.session.clone(),
+            restore: RefCell::new(Some(visit)),
+            position: crate::viewport::ListPosition::new(&list_scroll),
+            selection,
             id,
             sender,
             styles,
@@ -375,6 +487,8 @@ impl Favorites {
             list,
             summary,
             split,
+            empty_list,
+            library_empty,
             editor,
             empty,
             title,
@@ -412,7 +526,15 @@ impl Favorites {
         let weak = Rc::downgrade(&ui);
         sidebar.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.split.set_show_sidebar(!ui.split.shows_sidebar());
+                ui.split.set_show_content(!ui.split.shows_content());
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.search.connect_changed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.restore.take();
+                ui.list_serial.set(0);
+                ui.position.reset();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -507,19 +629,19 @@ impl Favorites {
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.dialog.connect_close_attempt(move |_| {
+        ui.panel.guard(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.close_attempt();
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.dialog.connect_closed(move |_| {
+        close.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.cancel_export_picker();
+                ui.panel.close();
             }
         });
         ui.refresh();
-        ui.dialog.present(Some(parent));
+
         ui
     }
     fn next(&self) -> u64 {
@@ -555,11 +677,13 @@ impl Favorites {
     }
     fn sync(&self) {
         let busy = self.write_serial.get() != 0 || self.export_serial.get() != 0;
-        self.dialog
+        self.panel
             .set_can_close(!busy && !self.dirty.get() && self.export_serial.get() == 0);
-        self.title.set_sensitive(!busy);
-        self.tags.set_sensitive(!busy);
-        self.note.set_sensitive(!busy);
+        // Keep the focused entry and its selection alive during writes.
+        // A disabled GtkText can miss focus-out while the model refreshes.
+        self.title.set_editable(!busy);
+        self.tags.set_editable(!busy);
+        self.note.set_editable(!busy);
         self.include_question.set_sensitive(
             !busy
                 && self
@@ -582,10 +706,40 @@ impl Favorites {
             self.sync();
         }
     }
+    pub fn visit(&self) -> Visit {
+        Visit {
+            session: self.session.clone(),
+            query: self.search.text().to_string(),
+            offset: self.position.value(),
+            detail: self
+                .current
+                .borrow()
+                .as_ref()
+                .filter(|_| {
+                    !self.new.get() && (!self.split.is_collapsed() || self.split.shows_content())
+                })
+                .map(|f| f.id.clone()),
+            source: self.views.visible_child_name().as_deref() == Some("source"),
+        }
+    }
+
+    pub fn in_session(&self, session: &Option<Session>) -> bool {
+        self.session == *session
+    }
+    pub fn focus_catalog(&self) {
+        if !self.busy() {
+            self.split.set_show_content(false);
+            self.search.grab_focus();
+        }
+    }
+
     fn refresh(&self) {
         let serial = self.next();
         self.list_serial.set(serial);
-        self.request(serial, Request::List(self.search.text().to_string()));
+        self.request(
+            serial,
+            Request::List(self.search.text().to_string(), self.session.clone()),
+        );
     }
     pub fn busy(&self) -> bool {
         self.write_serial.get() != 0 || self.dirty.get() || self.export_serial.get() != 0
@@ -608,6 +762,7 @@ impl Favorites {
         self.prepare(Request::Capture(source));
     }
     fn prepare(&self, request: Request) {
+        self.restore.take();
         let serial = self.next();
         self.detail_serial.set(serial);
         self.editor.set_sensitive(false);
@@ -654,7 +809,7 @@ impl Favorites {
         alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         alert.set_default_response(Some("cancel"));
         alert.set_close_response("cancel");
-        let response = alert.choose_future(Some(&self.dialog)).await;
+        let response = alert.choose_future(Some(&self.panel.widget)).await;
         self.prompt.set(false);
         if response == "discard" {
             self.dirty.set(false);
@@ -695,9 +850,7 @@ impl Favorites {
         self.empty.set_visible(false);
         self.editor.set_visible(true);
         self.editor.set_sensitive(true);
-        if self.split.is_collapsed() {
-            self.split.set_show_sidebar(false);
-        }
+        self.split.set_show_content(true);
         self.sync();
     }
     fn ensure_source(&self) {
@@ -776,7 +929,7 @@ impl Favorites {
             alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
             alert.set_default_response(Some("cancel"));
             alert.set_close_response("cancel");
-            let response = alert.choose_future(Some(&ui.dialog)).await;
+            let response = alert.choose_future(Some(&ui.panel.widget)).await;
             ui.prompt.set(false);
             if response == "remove" {
                 let serial = ui.next();
@@ -800,7 +953,7 @@ impl Favorites {
             }
             let value = ui.current.borrow().clone();
             if let Some(value) = value {
-                ui.dialog.close();
+                ui.panel.close();
                 if let Some(callback) = ui.on_source.borrow().as_ref() {
                     callback(value);
                 }
@@ -842,12 +995,12 @@ impl Favorites {
             alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
             alert.set_default_response(Some("save"));
             alert.set_close_response("cancel");
-            let response = alert.choose_future(Some(&ui.dialog)).await;
+            let response = alert.choose_future(Some(&ui.panel.widget)).await;
             ui.prompt.set(false);
             match response.as_str() {
                 "discard" => {
                     ui.dirty.set(false);
-                    ui.dialog.force_close();
+                    ui.panel.force_close();
                 }
                 "save" => {
                     ui.close_after_save.set(true);
@@ -858,14 +1011,15 @@ impl Favorites {
         });
     }
     fn export(self: &Rc<Self>) {
-        if !self.dialog.is_mapped()
+        if self.session.is_some()
+            || !self.panel.widget.is_mapped()
             || self.write_serial.get() != 0
             || self.export_serial.get() != 0
             || self.export_picker.borrow().is_some()
         {
             return;
         }
-        let Some(parent) = self.dialog.root().and_downcast::<gtk::Window>() else {
+        let Some(parent) = self.panel.widget.root().and_downcast::<gtk::Window>() else {
             return;
         };
         let cancel = gio::Cancellable::new();
@@ -908,7 +1062,7 @@ impl Favorites {
             }
         });
     }
-    fn cancel_export_picker(&self) {
+    pub fn cancel_export_picker(&self) {
         let pending = self.export_picker.borrow_mut().take();
         if let Some(cancel) = pending {
             cancel.cancel();
@@ -934,6 +1088,14 @@ impl Favorites {
         }
         match result {
             Ok(Reply::List(list)) if serial == self.list_serial.get() => {
+                let saved = self.restore.take();
+                let selected = self.current.borrow().as_ref().map(|f| f.id.clone());
+                let active_id = saved
+                    .as_ref()
+                    .and_then(|v| v.detail.as_ref())
+                    .or(selected.as_ref());
+                let index =
+                    active_id.and_then(|id| list.items.iter().position(|item| &item.id == id));
                 self.rows.splice(
                     0,
                     self.rows.n_items(),
@@ -943,6 +1105,49 @@ impl Favorites {
                         .map(glib::BoxedAnyObject::new)
                         .collect::<Vec<_>>(),
                 );
+                if let Some(i) = index {
+                    self.selection.set_selected(i as u32);
+                }
+                if let Some(saved) = saved {
+                    self.position.restore(saved.offset);
+                    // Reload only if the current scoped search still includes
+                    // the item. Never keep a response body in the visit cache.
+                    if let Some(id) = saved
+                        .detail
+                        .filter(|_| index.is_some() && self.detail_serial.get() == 0)
+                    {
+                        if saved.source {
+                            self.views.set_visible_child_name("source");
+                        }
+                        self.load(id);
+                    }
+                }
+                let no_match = list.total == 0 && !self.search.text().trim().is_empty();
+                for placeholder in [&self.empty_list, &self.empty] {
+                    i18n_ui::bind(
+                        placeholder,
+                        "title",
+                        if no_match {
+                            "No matching results"
+                        } else if list.total == 0 {
+                            "No favorites yet"
+                        } else {
+                            "Your saved responses"
+                        },
+                    );
+                    i18n_ui::bind(
+                        placeholder,
+                        "description",
+                        if no_match {
+                            "Try keywords from the response, session name, or tags."
+                        } else {
+                            "Save a message or select response text to add a favorite."
+                        },
+                    );
+                }
+                self.library_empty.set(list.total == 0);
+                self.empty_list
+                    .set_visible(self.split.is_collapsed() && list.total == 0);
                 i18n_ui::bind_format(
                     &self.summary,
                     "label",
@@ -954,6 +1159,13 @@ impl Favorites {
                 );
             }
             Ok(Reply::Detail { favorite, preview }) if serial == self.detail_serial.get() => {
+                if self.session.as_ref().is_some_and(|s| {
+                    s.backend != favorite.backend || s.thread != favorite.thread_id
+                }) {
+                    self.editor.set_sensitive(true);
+                    self.refresh();
+                    return;
+                }
                 self.show(favorite, preview, false)
             }
             Ok(Reply::Draft { favorite, preview }) if serial == self.detail_serial.get() => {
@@ -977,7 +1189,7 @@ impl Favorites {
                 self.refresh();
                 self.notice("Favorite saved");
                 if self.close_after_save.replace(false) {
-                    self.dialog.close();
+                    self.panel.close();
                 }
             }
             Ok(Reply::Deleted) if serial == self.write_serial.get() => {
@@ -987,6 +1199,7 @@ impl Favorites {
                 self.preview.remove_all();
                 self.diagrams.reset();
                 self.editor.set_visible(false);
+                self.split.set_show_content(false);
                 self.empty.set_visible(true);
                 self.sync();
                 self.refresh();
@@ -1161,13 +1374,13 @@ impl Favorites {
         self.save.emit_clicked();
         Self::until(|| !self.dirty.get() && self.write_serial.get() == 0 && !self.new.get())
             .await?;
-        self.dialog.close();
+        self.panel.close();
         Ok(())
     }
     pub async fn smoke_save(
         self: &Rc<Self>,
         parent: &adw::ApplicationWindow,
-        capture: impl Fn(&adw::Dialog, &str),
+        capture: impl Fn(&adw::BreakpointBin, &str),
     ) -> Result<Favorite, String> {
         Self::until(|| self.current.borrow().is_some() && self.new.get()).await?;
         let original = self.current.borrow().clone().unwrap();
@@ -1180,10 +1393,10 @@ impl Favorites {
         self.title.set_text("Native favorite 中文😀");
         self.tags.set_text("native，review, native");
         self.note.buffer().set_text("Shared native note 中文😀");
-        if self.dialog.can_close() {
+        if self.panel.can_close() {
             return Err("Unsaved favorite allowed closing without a guard".into());
         }
-        self.dialog.close();
+        self.panel.close();
         let alert = Self::alert(parent).await?;
         Self::respond(&alert, "Cancel")?;
         Self::until(|| !self.prompt.get()).await?;
@@ -1215,15 +1428,16 @@ impl Favorites {
         Self::until(|| self.source_box.first_child().is_some()).await?;
         crate::window_capture::next_frame(
             &self
-                .dialog
+                .panel
+                .widget
                 .child()
                 .ok_or("Favorite dialog has no content")?,
         )
         .await?;
-        capture(&self.dialog, "favorites-source.png");
+        capture(&self.panel.widget, "favorites-source.png");
         self.views.set_visible_child_name("preview");
         glib::timeout_future(std::time::Duration::from_millis(100)).await;
-        capture(&self.dialog, "favorites-preview.png");
+        capture(&self.panel.widget, "favorites-preview.png");
         self.search.set_text("");
         self.refresh();
         Ok(saved)
@@ -1299,7 +1513,8 @@ impl Favorites {
         }
         self.select(saved.id.clone());
         let parent = self
-            .dialog
+            .panel
+            .widget
             .root()
             .and_downcast::<adw::ApplicationWindow>()
             .ok_or("Missing native favorite parent")?;

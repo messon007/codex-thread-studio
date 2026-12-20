@@ -306,7 +306,7 @@ pub(super) fn command(command: Command, error: &str) -> Option<Event> {
         | Command::Shutdown
         | Command::Discover { .. }
         | Command::FilesWatch(None)
-        | Command::Terminal(crate::terminal::Control::Close)
+        | Command::Terminal(crate::terminal::Control::Close { .. })
         | Command::Streaming(None)
         | Command::ConversationFocus(None)
         | Command::SessionSearch(None)

@@ -463,6 +463,7 @@ mod tests {
                 id: "codex".into(),
                 name: "Codex".into(),
                 kind: "codex".into(),
+                tag: "CX".into(),
                 socket_path: "/ws/codex".into(),
             }]),
         )

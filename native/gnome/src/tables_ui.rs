@@ -5,7 +5,7 @@ mod recovery_acceptance;
 use crate::i18n_ui::{self, Part, UiText};
 use crate::{
     protocol::Command,
-    tables::{self, Opened, Page, Reply, Response, Sheet},
+    tables::{Opened, Page, Reply, Response, Sheet},
 };
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -37,8 +37,46 @@ struct Restore {
     phase: u8,
     trusted: bool,
 }
+type Widths = HashMap<(usize, bool), (Vec<String>, Vec<i32>)>;
+
+/// No GTK objects, input rows, query IDs or document handles leave this view.
+#[derive(Clone)]
+pub(crate) struct Visit {
+    location: (String, String),
+    hash: String,
+    sheet: usize,
+    delimiter: u32,
+    sql_mode: bool,
+    drafts: HashMap<usize, String>,
+    compact: HashMap<usize, bool>,
+    submitted: Option<String>,
+    offset: usize,
+    wrap: bool,
+    widths: Widths,
+    scroll: (f64, f64),
+    chart: Option<(crate::table_chart::Selection, bool)>,
+}
+
+impl Visit {
+    fn request(&self) -> Value {
+        let (root, path) = &self.location;
+        json!({"visit":true, "root":root, "path":path, "hash":self.hash, "sheet":self.sheet,
+            "sql":self.submitted, "offset":self.offset, "delimiter":separator(self.delimiter)})
+    }
+}
+
+fn separator(index: u32) -> Option<&'static str> {
+    match index {
+        1 => Some(","),
+        2 => Some("\t"),
+        3 => Some(";"),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct State {
+    visit: Option<Box<Visit>>,
     generation: u64,
     sequence: u64,
     latest: HashMap<&'static str, u64>,
@@ -63,12 +101,22 @@ struct State {
     layout_columns: Vec<String>,
     layout_key: (usize, bool),
     layout_stamp: u64,
-    widths: HashMap<(usize, bool), (Vec<String>, Vec<i32>)>,
+    widths: Widths,
     executed_sql: HashMap<usize, String>,
     pending_sql: Option<String>,
     recovering: bool,
     resume_pending: bool,
 }
+impl State {
+    fn visible_query(&self) -> Option<String> {
+        let page = self.page.as_ref()?;
+        if !self.sql_mode || page.sheet != self.sheet || page.query_id.is_none() {
+            return None;
+        }
+        self.executed_sql.get(&self.sheet).cloned()
+    }
+}
+
 struct Row {
     page: Arc<Page>,
     index: usize,
@@ -78,7 +126,8 @@ pub struct Tables {
     parent: glib::WeakRef<adw::ApplicationWindow>,
     toast: adw::ToastOverlay,
     sender: mpsc::Sender<Command>,
-    title: adw::WindowTitle,
+    title: crate::workspace_header::FileHeading,
+    settings: gtk::MenuButton,
     sheet: gtk::DropDown,
     delimiter: gtk::DropDown,
     data: gtk::ToggleButton,
@@ -87,12 +136,14 @@ pub struct Tables {
     editor_box: gtk::Box,
     query: gtk::Button,
     compact: gtk::ToggleButton,
-    chart: gtk::Button,
+    chart: Rc<crate::table_chart_ui::View>,
     copy: gtk::Button,
     comment: gtk::Button,
     wrap: gtk::ToggleButton,
     rows: gio::ListStore,
     grid: gtk::ColumnView,
+    horizontal: crate::viewport::ListPosition,
+    vertical: crate::viewport::ListPosition,
     status: gtk::Label,
     previous: gtk::Button,
     next: gtk::Button,
@@ -114,34 +165,23 @@ impl Tables {
         toast: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let widget = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        let title = adw::WindowTitle::new("Table", "").ui_text("title", "Table");
-        header.set_title_widget(Some(&title));
+        let header = crate::workspace_header::row();
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let title = crate::workspace_header::FileHeading::new("Table");
+        i18n_ui::bind(&title.name, "label", "Table");
         let open = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .tooltip_text("Open table")
             .build()
             .ui_text("tooltip-text", "Open table");
-        header.pack_start(&open);
-        let close = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Close table")
-            .build()
-            .ui_text("tooltip-text", "Close table");
-        header.pack_end(&close);
+        header.append(&open);
+        header.append(&title.widget);
+        let close = crate::workspace_header::close_button().ui_text("tooltip-text", "Close table");
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Reload table from file")
             .build()
             .ui_text("tooltip-text", "Reload table from file");
-        header.pack_end(&reload);
-        widget.add_top_bar(&header);
-        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        toolbar.set_margin_start(12);
-        toolbar.set_margin_end(12);
-        toolbar.set_margin_bottom(8);
         let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         modes.add_css_class("linked");
         let data = gtk::ToggleButton::with_label("Data").ui_text("label", "Data");
@@ -150,18 +190,33 @@ impl Tables {
         data.set_active(true);
         modes.append(&data);
         modes.append(&sql_mode);
-        toolbar.append(&modes);
+        modes.set_homogeneous(true);
+        header.append(&crate::workspace_header::mode_selector(&modes));
+        let sources = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let sheet = gtk::DropDown::from_strings(&[]);
         i18n_ui::bind(&sheet, "tooltip-text", "Worksheet");
         sheet.set_visible(false);
-        toolbar.append(&sheet);
+        crate::adaptive::string_selector(&sheet, 18);
+        sources.append(&sheet);
         let delimiter =
             gtk::DropDown::from_strings(&["Auto delimiter", "Comma", "Tab", "Semicolon"]);
         i18n_ui::bind(&delimiter, "tooltip-text", "Delimited file separator");
         crate::adaptive::ui_string_selector(&delimiter, 16, Some("Delimiter"));
-        toolbar.append(&delimiter);
-        toolbar.append(&gtk::Box::builder().hexpand(true).build());
-        let chart = gtk::Button::with_label("Chart").ui_text("label", "Chart");
+        sources.append(&delimiter);
+        let popup = gtk::Popover::builder().child(&sources).build();
+        let settings = gtk::MenuButton::builder()
+            .icon_name("preferences-system-symbolic")
+            .popover(&popup)
+            .css_classes(["flat"])
+            .build()
+            .ui_text("tooltip-text", "Table settings");
+        header.append(&settings);
+        settings.set_visible(false);
+        let viewport = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let chart = crate::table_chart_ui::View::new(&viewport, false);
         let copy = gtk::Button::builder()
             .icon_name("edit-copy-symbolic")
             .tooltip_text("Copy full selected cell")
@@ -170,17 +225,20 @@ impl Tables {
         copy.set_sensitive(false);
         let wrap = gtk::ToggleButton::with_label("Wrap").ui_text("label", "Wrap");
         wrap.set_active(true);
-        toolbar.append(&chart);
-        toolbar.append(&copy);
         let comment = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
             .tooltip_text("Comment on selected cell")
             .focus_on_click(false)
             .build()
             .ui_text("tooltip-text", "Comment on selected cell");
-        toolbar.append(&comment);
-        toolbar.append(&wrap);
-        widget.add_top_bar(&toolbar);
+        actions.append(&comment);
+        actions.append(&chart.button);
+        actions.append(&copy);
+        actions.append(&wrap);
+        header.append(&crate::workspace_header::actions(&actions));
+        header.append(&reload);
+        header.append(&close);
+        widget.add_top_bar(&crate::workspace_header::finish(&header));
         let editor = sourceview::View::new();
         i18n_ui::accessible_label(&editor, "SQL query");
         editor.add_css_class("studio-code");
@@ -230,13 +288,8 @@ impl Tables {
         grid.set_show_column_separators(true);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         body.append(&editor_box);
-        body.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&grid)
-                .vexpand(true)
-                .hexpand(true)
-                .build(),
-        );
+        viewport.set_child(Some(&grid));
+        body.append(&chart.stack);
         widget.set_content(Some(&body));
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer.set_margin_start(12);
@@ -271,6 +324,7 @@ impl Tables {
             toast: toast.clone(),
             sender,
             title,
+            settings,
             sheet,
             delimiter,
             data,
@@ -285,6 +339,8 @@ impl Tables {
             wrap,
             rows,
             grid,
+            horizontal: crate::viewport::ListPosition::horizontal(&viewport),
+            vertical: crate::viewport::ListPosition::new(&viewport),
             status,
             previous,
             next,
@@ -430,14 +486,15 @@ impl Tables {
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.chart.connect_clicked(move |_| {
+        ui.chart.connect(move |selection| {
             if let Some(ui) = weak.upgrade() {
-                let body = ui.scope_body("chart");
-                if let Some(body) = body {
-                    let view = ui.state.borrow().view_ticket;
-                    ui.state.borrow_mut().chart_context = view;
-                    ui.request("chart", body);
+                if ui.chart.active() && selection.is_none() {
+                    ui.state.borrow_mut().latest.remove("chart");
+                    ui.chart.reset();
+                    ui.controls();
+                    return;
                 }
+                ui.request_chart(selection);
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -489,6 +546,8 @@ impl Tables {
             (state.generation, serial)
         };
         if matches!(kind, "open" | "page" | "query") {
+            self.chart.reset();
+            self.chart.button.set_sensitive(false);
             self.previous.set_sensitive(false);
             self.next.set_sensitive(false);
             self.query.set_sensitive(false);
@@ -523,6 +582,7 @@ impl Tables {
         self.request("close", json!({"operation":"close","id":id}));
     }
     pub fn close(&self) {
+        self.chart.reset();
         let old_toast = self.error_toast.borrow_mut().take();
         if let Some(toast) = old_toast {
             toast.dismiss();
@@ -541,11 +601,19 @@ impl Tables {
             self.close_id(id);
         }
         self.rows.remove_all();
+        self.horizontal.reset();
+        self.vertical.reset();
+        self.editor_box.set_visible(false);
+        self.settings.popdown();
+        self.settings.set_visible(false);
+        self.set_sql("");
+        self.clear_columns();
         self.labels.borrow_mut().clear();
         self.bound_cells.borrow_mut().clear();
         self.controls();
     }
     pub fn open(&self, root: &str, path: &str) {
+        self.wrap.set_active(true);
         self.updating.set(true);
         self.delimiter.set_selected(0);
         self.updating.set(false);
@@ -554,10 +622,89 @@ impl Tables {
             open();
         }
     }
+    pub(crate) fn can_suspend(&self) -> bool {
+        self.state
+            .borrow()
+            .sql
+            .values()
+            .map(String::len)
+            .sum::<usize>()
+            <= 256 * 1024
+    }
+
+    pub(crate) fn session_visit(&self) -> Option<Box<Visit>> {
+        let state = self.state.borrow();
+        if let Some(pending) = &state.visit {
+            return Some(pending.clone());
+        }
+        let location = state.location.clone()?;
+        let page = state.page.as_ref();
+        let submitted = state.visible_query();
+        // Retain only user-adjusted schemas. SQL aliases can themselves be
+        // long strings, so bound the cost independently from the row count.
+        let mut widths = Widths::new();
+        let mut remaining = 64 * 1024;
+        for key in [state.layout_key].iter().chain(state.widths.keys()) {
+            if widths.contains_key(key) {
+                continue;
+            }
+            let Some((names, sizes)) = state.widths.get(key) else {
+                continue;
+            };
+            let cost = names.iter().map(|s| s.len() + 32).sum::<usize>();
+            if cost <= remaining && sizes.iter().any(|w| *w != 220) {
+                widths.insert(*key, (names.clone(), sizes.clone()));
+                remaining -= cost;
+            }
+        }
+        Some(Box::new(Visit {
+            location,
+            hash: state.hash.clone(),
+            sheet: state.sheet,
+            delimiter: self.delimiter.selected(),
+            sql_mode: state.sql_mode,
+            drafts: state.sql.clone(),
+            compact: state.compact_sheets.clone(),
+            submitted,
+            offset: page.map_or(0, |p| p.offset),
+            wrap: self.wrap.is_active(),
+            widths,
+            scroll: (self.horizontal.value(), self.vertical.value()),
+            chart: self.chart.settings(),
+        }))
+    }
+
+    pub(crate) fn resume_visit(&self, visit: Box<Visit>) {
+        self.updating.set(true);
+        self.delimiter.set_selected(visit.delimiter);
+        self.updating.set(false);
+        let (root, path) = &visit.location;
+        if visit.hash.is_empty() {
+            self.begin_open(root, path);
+        } else {
+            self.prepare_open(root, path);
+            self.state.borrow_mut().visit = Some(visit);
+            self.resume_pending_visit();
+        }
+        if let Some(open) = self.on_open.borrow().as_ref() {
+            open();
+        }
+    }
+
+    fn resume_pending_visit(&self) {
+        let body = {
+            let mut state = self.state.borrow_mut();
+            let body = state.visit.as_ref().unwrap().request();
+            state.resume_pending = true;
+            body
+        };
+        self.request("resume", body);
+    }
     pub fn has_document(&self) -> bool {
         self.state.borrow().location.is_some()
     }
     pub fn gateway_failed(&self, error: &str) {
+        self.chart.reset();
         let mut state = self.state.borrow_mut();
         state.recovering = state.location.is_some();
         state.resume_pending = false;
@@ -579,6 +726,14 @@ impl Tables {
         }
     }
     pub fn gateway_restored(&self) {
+        let retry_visit = {
+            let state = self.state.borrow();
+            state.recovering && !state.resume_pending && state.visit.is_some()
+        };
+        if retry_visit {
+            self.resume_pending_visit();
+            return;
+        }
         let body = {
             let mut state = self.state.borrow_mut();
             if !state.recovering || state.resume_pending {
@@ -588,15 +743,10 @@ impl Tables {
                 return;
             };
             state.resume_pending = true;
-            let query = state
-                .page
-                .as_ref()
-                .filter(|p| state.sql_mode && p.query_id.is_some())
-                .and_then(|_| state.executed_sql.get(&state.sheet))
-                .cloned();
+            let query = state.visible_query();
             json!({"root":root,"path":path,"hash":state.hash,"sheet":state.sheet,
                 "sql":query,"offset":state.page.as_ref().map_or(0,|p|p.offset),
-                "delimiter":match self.delimiter.selected(){1=>Some(","),2=>Some("\t"),3=>Some(";"),_=>None}})
+                "delimiter":separator(self.delimiter.selected())})
         };
         self.message("Revalidating table…");
         self.request("resume", body);
@@ -605,33 +755,22 @@ impl Tables {
     pub fn smoke_ready(&self) -> bool {
         self.state.borrow().page.is_some()
     }
-    fn begin_open(&self, root: &str, path: &str) {
+    fn prepare_open(&self, root: &str, path: &str) -> bool {
         self.close();
         self.state.borrow_mut().location = Some((root.into(), path.into()));
-        i18n_ui::literal(
-            &self.title,
-            "title",
-            std::path::Path::new(path)
-                .file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or("Table"),
-        );
-        i18n_ui::literal(&self.title, "subtitle", path);
+        self.title.file(Some(root), path, None);
         self.message("Opening table…");
         let is_xlsx = std::path::Path::new(path)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"));
         self.delimiter.set_visible(!is_xlsx);
-        let delimiter = if is_xlsx {
+        is_xlsx
+    }
+    fn begin_open(&self, root: &str, path: &str) {
+        let delimiter = if self.prepare_open(root, path) {
             None
         } else {
-            Some(match self.delimiter.selected() {
-                1 => ",",
-                2 => "\t",
-                3 => ";",
-                _ => "auto",
-            })
+            Some(separator(self.delimiter.selected()).unwrap_or("auto"))
         };
         self.request(
             "open",
@@ -639,6 +778,12 @@ impl Tables {
         );
     }
     fn reload(&self) {
+        if self.state.borrow().visit.is_some() {
+            if !self.state.borrow().resume_pending {
+                self.resume_pending_visit();
+            }
+            return;
+        }
         let location = self.state.borrow().location.clone();
         if let Some((root, path)) = location {
             self.begin_open(&root, &path);
@@ -734,6 +879,15 @@ impl Tables {
         self.updating.set(false);
         self.page(0);
     }
+    fn request_chart(&self, selection: Option<crate::table_chart::Selection>) {
+        if let Some(mut body) = self.scope_body("chart") {
+            body["selection"] = json!(selection);
+            let view = self.state.borrow().view_ticket;
+            self.state.borrow_mut().chart_context = view;
+            self.request("chart", body);
+        }
+    }
+
     fn scope_body(&self, operation: &str) -> Option<Value> {
         let state = self.state.borrow();
         Some(
@@ -741,6 +895,7 @@ impl Tables {
         )
     }
     fn page(&self, offset: usize) {
+        self.chart.reset();
         let blank = {
             let mut state = self.state.borrow_mut();
             state.selected = None;
@@ -751,6 +906,8 @@ impl Tables {
         self.comment.set_sensitive(false);
         if blank {
             self.rows.remove_all();
+            self.clear_columns();
+            self.state.borrow_mut().layout_columns.clear();
             self.message("Run a read-only SELECT or WITH query");
             let mut state = self.state.borrow_mut();
             state.sequence += 1;
@@ -803,12 +960,18 @@ impl Tables {
         self.sheet.set_sensitive(state.id.is_some());
         self.delimiter.set_sensitive(state.id.is_some());
         self.query.set_sensitive(state.id.is_some());
+        self.settings.set_sensitive(state.id.is_some());
+        self.wrap.set_sensitive(!self.chart.active());
         self.chart
+            .button
             .set_sensitive(state.id.is_some() && state.page.is_some());
         self.copy
-            .set_sensitive(state.id.is_some() && state.selected.is_some());
+            .set_sensitive(!self.chart.active() && state.id.is_some() && state.selected.is_some());
         self.comment.set_sensitive(
-            state.id.is_some() && state.selected.is_some() && state.pending_comment.is_none(),
+            !self.chart.active()
+                && state.id.is_some()
+                && state.selected.is_some()
+                && state.pending_comment.is_none(),
         );
         self.previous.set_sensitive(
             state.id.is_some() && state.page.as_ref().is_some_and(|page| page.offset > 0),
@@ -1125,7 +1288,9 @@ impl Tables {
                 }
                 self.error(&error);
             }
-            Ok(Reply::Opened(opened)) if response.kind == "resume" => {
+            Ok(Reply::Opened(opened))
+                if response.kind == "resume" && self.state.borrow().visit.is_none() =>
+            {
                 let blank = {
                     let mut state = self.state.borrow_mut();
                     state.id = Some(opened.id);
@@ -1241,7 +1406,7 @@ impl Tables {
             }
             Ok(Reply::Chart(chart)) => {
                 if self.state.borrow().chart_context == self.state.borrow().view_ticket {
-                    self.show_chart(chart);
+                    self.chart.show(Some(chart));
                 }
             }
             Ok(Reply::Format(text)) => {
@@ -1264,8 +1429,15 @@ impl Tables {
             sheets,
             page,
         } = opened;
-        i18n_ui::literal(&self.title, "title", &name);
-        i18n_ui::literal(&self.title, "subtitle", &path);
+        self.title.file(
+            self.state
+                .borrow()
+                .location
+                .as_ref()
+                .map(|(root, _)| root.as_str()),
+            &path,
+            Some(&name),
+        );
         i18n_ui::bind(
             &self.delimiter,
             "tooltip-text",
@@ -1283,12 +1455,44 @@ impl Tables {
                 .map(|sheet| sheet.name.as_str())
                 .collect::<Vec<_>>(),
         )));
-        self.sheet.set_selected(0);
+        let visit = self.state.borrow_mut().visit.take();
+        let returning = visit.is_some();
+        let visit =
+            visit.filter(|v| v.hash == hash && v.location.1 == path && v.sheet == page.sheet);
+        let changed = returning && visit.is_none();
+        let sheet = page.sheet;
+        let sql_mode = visit.as_ref().is_some_and(|v| v.sql_mode);
+        self.sheet.set_selected(sheet as u32);
+        // Visibility of a child of the closed settings popover includes
+        // its hidden ancestors. Derive availability from the workbook.
+        self.settings.set_visible(
+            sheets.len() > 1
+                || !std::path::Path::new(&path)
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("xlsx")),
+        );
         self.sheet.set_visible(sheets.len() > 1);
-        self.data.set_active(true);
-        self.compact.set_active(false);
-        self.editor_box.set_visible(false);
-        let sql = sheets[0].sql.clone();
+        self.sql_mode.set_active(sql_mode);
+        self.data.set_active(!sql_mode);
+        self.editor_box.set_visible(sql_mode);
+        self.compact.set_active(
+            visit
+                .as_ref()
+                .and_then(|v| v.compact.get(&sheet))
+                .copied()
+                .unwrap_or(false),
+        );
+        if returning {
+            self.wrap.set_active(visit.as_ref().is_none_or(|v| v.wrap));
+        }
+        let text = visit
+            .as_ref()
+            .and_then(|v| v.drafts.get(&sheet))
+            .unwrap_or(&sheets[sheet].sql);
+        self.editor.buffer().set_text(text);
+        self.updating.set(false);
+        let mut positions = None;
+        let mut chart = None;
         {
             let mut state = self.state.borrow_mut();
             state.id = Some(id);
@@ -1297,13 +1501,50 @@ impl Tables {
                 location.1 = path;
             }
             state.sheets = sheets;
-            state.sql_mode = false;
-            state.sheet = 0;
+            state.resume_pending = false;
+            state.recovering = false;
+            state.sql_mode = sql_mode;
+            state.sheet = sheet;
+            if let Some(visit) = visit {
+                state.sql = visit.drafts;
+                state.compact_sheets = visit.compact;
+                state.widths = visit.widths;
+                state.query_id = page.query_id.clone();
+                if let Some(submitted) = visit.submitted {
+                    state.executed_sql.insert(sheet, submitted);
+                }
+                positions = Some(visit.scroll);
+                chart = visit.chart;
+            }
         }
-        self.editor.buffer().set_text(&sql);
-        self.updating.set(false);
+        if sql_mode && page.query_id.is_none() {
+            self.page(0);
+            return;
+        }
         self.render(Arc::new(page));
+        if let Some((x, y)) = positions {
+            self.horizontal.restore(x);
+            self.vertical.restore(y);
+        }
+        if let Some((selection, vertical)) = chart {
+            self.chart.set_vertical(vertical);
+            self.request_chart(Some(selection));
+        }
+        if changed {
+            self.message("Table changed. Showing the new data without running the previous query.");
+        }
         self.restore_source();
+    }
+
+    fn clear_columns(&self) {
+        while let Some(column) = self
+            .grid
+            .columns()
+            .item(0)
+            .and_downcast::<gtk::ColumnViewColumn>()
+        {
+            self.grid.remove_column(&column);
+        }
     }
     fn render(self: &Rc<Self>, page: Arc<Page>) {
         self.bound_cells.borrow_mut().clear();
@@ -1340,14 +1581,7 @@ impl Tables {
             // Appending a column can synchronously bind it to current rows.
             // Detach the old schema's model before installing new factories.
             self.rows.remove_all();
-            while let Some(column) = self
-                .grid
-                .columns()
-                .item(0)
-                .and_downcast::<gtk::ColumnViewColumn>()
-            {
-                self.grid.remove_column(&column);
-            }
+            self.clear_columns();
             for (column, name) in page.columns.iter().enumerate() {
                 let factory = gtk::SignalListItemFactory::new();
                 let weak = Rc::downgrade(self);
@@ -1549,67 +1783,6 @@ impl Tables {
         self.error(&crate::language::tr(source));
         self.message(source);
     }
-    fn show_chart(&self, chart: tables::Chart) {
-        let dialog = adw::Dialog::builder()
-            .title("Chart")
-            .content_width(780)
-            .content_height(560)
-            .build()
-            .ui_text("title", "Chart");
-        let toolbar = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(
-            &adw::WindowTitle::new("Chart", &chart.column.chars().take(160).collect::<String>())
-                .ui_text("title", "Chart"),
-        ));
-        toolbar.add_top_bar(&header);
-        let rows = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        rows.set_margin_start(16);
-        rows.set_margin_end(16);
-        rows.set_margin_top(12);
-        rows.set_margin_bottom(12);
-        for point in chart.points {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let label = gtk::Label::builder()
-                .label(&point.label)
-                .xalign(0.0)
-                .width_chars(18)
-                .max_width_chars(18)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            label.set_tooltip_text(Some(&point.label));
-            row.append(&label);
-            let negative = gtk::ProgressBar::builder()
-                .hexpand(true)
-                .inverted(true)
-                .build();
-            let positive = gtk::ProgressBar::builder().hexpand(true).build();
-            let fraction = (point.value.abs() / chart.max_abs).clamp(0.0, 1.0);
-            if point.value < 0.0 {
-                negative.set_fraction(fraction);
-            } else {
-                positive.set_fraction(fraction);
-            }
-            row.append(&negative);
-            row.append(&positive);
-            row.append(
-                &gtk::Label::builder()
-                    .label(point.value.to_string())
-                    .width_chars(12)
-                    .xalign(1.0)
-                    .build(),
-            );
-            rows.append(&row);
-        }
-        toolbar.set_content(Some(
-            &gtk::ScrolledWindow::builder()
-                .child(&rows)
-                .vexpand(true)
-                .build(),
-        ));
-        dialog.set_child(Some(&toolbar));
-        dialog.present(self.parent.upgrade().as_ref());
-    }
 }
 pub(crate) fn style_cell(label: &gtk::Label, wrap: bool) {
     label.set_wrap(wrap);
@@ -1796,6 +1969,7 @@ impl Tables {
                 && self.next.is_sensitive()
         })
         .await?;
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-data.png");
         let label = find_label(self.grid.upcast_ref(), "long value 中文")
             .ok_or("Long native table cell was not mounted")?;
@@ -1831,11 +2005,13 @@ impl Tables {
             .and_downcast::<gtk::ColumnViewColumn>()
             .unwrap();
         column.set_fixed_width(110);
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-wrap.png");
         if label.height() < height {
             return Err("Narrowing a wrapped table column reduced its content height".into());
         }
         self.wrap.set_active(false);
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-nowrap.png");
         if label.wraps() {
             return Err("Table cell wrapping did not turn off".into());
@@ -1899,6 +2075,7 @@ impl Tables {
         if self.state.borrow().page.as_ref().unwrap().rows[0][1].text != "2" {
             return Err("SQL filtering, casting or ordering was lost".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-sql.png");
         let buffer = self
             .editor
@@ -1918,15 +2095,33 @@ impl Tables {
         {
             return Err("SQL editor did not follow dark appearance".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-sql-dark.png");
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-        self.chart.emit_clicked();
-        until(|| parent.visible_dialog().is_some()).await?;
-        let dialog = parent.visible_dialog().unwrap();
-        crate::window_capture::ready(&dialog.child().ok_or("Chart dialog has no content")?).await?;
-        capture_dialog(&parent.visible_dialog().unwrap(), "table-chart.png");
-        parent.visible_dialog().unwrap().force_close();
-        until(|| parent.visible_dialog().is_none()).await?;
+        let page = self
+            .state
+            .borrow()
+            .page
+            .clone()
+            .ok_or("Missing chart source")?;
+        self.chart.button.emit_clicked();
+        until(|| self.chart.active()).await?;
+        crate::window_capture::ready(&self.chart.stack).await?;
+        if parent.visible_dialog().is_some() || self.wrap.is_sensitive() {
+            return Err("Chart failed to replace only the current result grid".into());
+        }
+        capture("table-chart.png");
+        self.chart.button.emit_clicked();
+        until(|| !self.chart.active() && self.grid.is_mapped()).await?;
+        if !self
+            .state
+            .borrow()
+            .page
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, &page))
+        {
+            return Err("Chart changed the grid snapshot".into());
+        }
         let query_id = self.state.borrow().query_id.clone();
         self.editor.buffer().set_text("DELETE FROM data");
         self.query.emit_clicked();
@@ -1979,6 +2174,7 @@ impl Tables {
                 .is_some_and(|page| page.sheet == 1 && page.total == 1)
         })
         .await?;
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-xlsx.png");
         self.sheet.set_selected(0);
         until(|| {
@@ -2024,9 +2220,10 @@ impl Tables {
         })
         .await?;
         glib::timeout_future(std::time::Duration::from_millis(180)).await;
-        if self.title.title() != "other.tsv" {
+        if self.title.name.text() != "other.tsv" {
             return Err("A late table open replaced the newer file".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-tsv.png");
         let ticks = Rc::new(Cell::new(0usize));
         let gap = Rc::new(Cell::new(0u128));
@@ -2065,6 +2262,7 @@ impl Tables {
         if self.state.borrow().page.as_ref().unwrap().rows.len() * 40 > 512 {
             return Err("A large table exceeded the viewport cell budget".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-large.png");
         self.sql_mode.set_active(true);
         self.editor.buffer().set_text("SELECT CAST(c0 AS INTEGER) AS id, c1 FROM data WHERE CAST(c0 AS INTEGER)>=400 ORDER BY id DESC LIMIT 3");
@@ -2091,6 +2289,7 @@ impl Tables {
         if self.state.borrow().page.as_ref().unwrap().rows[0][0].text != "399920" {
             return Err("Large-table SQL did not use the immutable imported rows".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-large-sql.png");
         let wide_started = std::time::Instant::now();
         self.open(
@@ -2109,10 +2308,74 @@ impl Tables {
         if self.state.borrow().page.as_ref().unwrap().rows.len() > 2 {
             return Err("A 200-column source exceeded the bounded viewport".into());
         }
+        crate::window_capture::ready(&self.widget).await?;
         capture("table-wide.png");
         self.close();
         Ok(
             json!({"ok":true,"dataPaging":true,"fullCellCopy":true,"cellDialog":true,"wrapResize":true,"stableColumns":true,"sqlProjectionFilterSort":true,"compact":true,"readOnlySql":true,"previousResultRetained":true,"chart":true,"xlsxSheets":true,"lateOpenGuard":true,"largeOpenMs":elapsed,"largePreviewRows":10000,"largeColumns":40,"mainLoopTicks":ticks.get(),"maxMainLoopGapMs":gap.get(),"largeQueryMs":query_elapsed,"queryMainLoopTicks":query_ticks.get(),"wideOpenMs":wide_elapsed,"wideColumns":200}),
         )
+    }
+}
+
+#[cfg(test)]
+mod visit_tests {
+    use super::*;
+
+    #[test]
+    fn only_submitted_sql_for_the_visible_page_can_replay() {
+        let mut state = State {
+            sql_mode: true,
+            sheet: 1,
+            ..Default::default()
+        };
+        state.sql.insert(1, "draft".into());
+        state.pending_sql = Some("not acknowledged".into());
+        state.executed_sql.insert(1, "sent".into());
+        assert_eq!(state.visible_query(), None);
+        state.page = Some(Arc::new(Page {
+            document_id: "original".into(),
+            sheet: 1,
+            query_id: Some("expired".into()),
+            columns: vec!["x".into()],
+            offset: 0,
+            total: 0,
+            page_size: 50,
+            rows: vec![],
+            truncated: false,
+        }));
+        assert_eq!(state.visible_query().as_deref(), Some("sent"));
+        state.sheet = 0;
+        state.executed_sql.insert(0, "unrelated".into());
+        assert_eq!(state.visible_query(), None);
+        state.sheet = 1;
+        state.sql_mode = false;
+        assert_eq!(state.visible_query(), None);
+        state.sql_mode = true;
+        Arc::get_mut(state.page.as_mut().unwrap()).unwrap().query_id = None;
+        assert_eq!(state.visible_query(), None);
+    }
+
+    #[test]
+    fn visit_request_contains_only_reopen_inputs() {
+        let visit = Visit {
+            location: ("/work".into(), "/work/book.csv".into()),
+            hash: "abc".into(),
+            sheet: 0,
+            delimiter: 3,
+            sql_mode: true,
+            drafts: HashMap::from([(0, "private draft".into())]),
+            compact: HashMap::new(),
+            submitted: None,
+            offset: 50,
+            wrap: true,
+            widths: Widths::new(),
+            scroll: (30., 20.),
+            chart: None,
+        };
+        assert_eq!(
+            visit.request(),
+            json!({"visit":true,"root":"/work","path":"/work/book.csv",
+            "hash":"abc","sheet":0,"sql":null,"offset":50,"delimiter":";"})
+        );
     }
 }

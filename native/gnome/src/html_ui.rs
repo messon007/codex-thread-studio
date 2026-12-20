@@ -11,6 +11,11 @@ use webkit6::prelude::*;
 const WORLD: &str = "studio-static-html-preview";
 pub const MATCH_LIMIT: u32 = 10_000;
 const CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+pub enum Find {
+    Count,
+    Forward,
+    Backward,
+}
 pub struct Preview {
     pub widget: gtk::Stack,
     pub contents: gtk::MenuButton,
@@ -570,7 +575,10 @@ impl Preview {
             find.search_finish();
         }
     }
-    pub fn find(&self, query: &str, case: bool) {
+    pub fn find(&self, query: &str, case: bool, action: Find) {
+        if !self.ready.get() {
+            return;
+        }
         if let Some(find) = self
             .surface
             .borrow()
@@ -585,7 +593,12 @@ impl Preview {
                 if !case {
                     options |= webkit6::FindOptions::CASE_INSENSITIVE;
                 }
-                find.search(query, options.bits(), MATCH_LIMIT);
+                if matches!(action, Find::Backward) {
+                    options |= webkit6::FindOptions::BACKWARDS;
+                }
+                if !matches!(action, Find::Count) {
+                    find.search(query, options.bits(), MATCH_LIMIT);
+                }
                 find.count_matches(query, options.bits(), MATCH_LIMIT);
             }
         }

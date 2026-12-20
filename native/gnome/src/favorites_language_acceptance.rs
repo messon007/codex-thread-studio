@@ -59,7 +59,8 @@ impl Favorites {
         self.views.set_visible_child_name("source");
         self.close_attempt();
         let parent = self
-            .dialog
+            .panel
+            .widget
             .root()
             .and_downcast::<adw::ApplicationWindow>()
             .ok_or("Favorite language parent missing")?;
@@ -71,7 +72,7 @@ impl Favorites {
 
     pub fn smoke_language_check(&self, probe: &LanguageProbe, chinese: bool) -> Result<(), String> {
         let expected = |english, chinese_text| if chinese { chinese_text } else { english };
-        if self.dialog.title() != expected("Favorites", "收藏")
+        if self.panel.heading.title() != expected("Global favorites", "全局收藏")
             || self.save.label().as_deref() != Some(expected("Save", "保存"))
             || self.source.label().as_deref() != Some(expected("Open source", "打开来源"))
             || self.export.tooltip_text().as_deref()
@@ -158,7 +159,7 @@ impl Favorites {
                 "Localized explicit favorite save changed content or source identity".into(),
             );
         }
-        self.dialog.close();
+        self.panel.close();
         Ok(())
     }
 }

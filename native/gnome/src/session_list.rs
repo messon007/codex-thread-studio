@@ -1,6 +1,58 @@
 //! Coalesced session filtering/sorting on one Rust worker, independent of GTK.
 use crate::{model::Thread, session_directory_policy::Filter};
 use std::{collections::HashMap, sync::Arc};
+/// Keep each provider's continuation history with its rows, including when
+/// the active provider changes. Never expose opaque cursors as error text.
+#[derive(Default)]
+pub struct Pagination {
+    pub next: Option<String>,
+    seen: std::collections::HashSet<String>,
+    pub stopped: Option<&'static str>,
+}
+
+impl Pagination {
+    pub fn limit_rows(&mut self) {
+        self.next = None;
+        self.stopped =
+            Some("Session list limited to 10,000 entries; additional sessions are not loaded");
+    }
+
+    pub fn merge(&mut self, rows: &mut Vec<Thread>, page: crate::agents::Page, append: bool) {
+        use crate::agents::{MAX_AGENTS, MAX_PAGES};
+        if !append {
+            rows.clear();
+            *self = Self::default();
+        }
+        // Deduplicate within a page and across page boundaries, including
+        // directly opened sessions already retained by the foreground.
+        let mut ids: std::collections::HashSet<&str> = rows.iter().map(|t| t.id.as_str()).collect();
+        let mut added = Vec::new();
+        for agent in &page.agents {
+            if ids.insert(&agent.thread.id) {
+                if rows.len() + added.len() >= MAX_AGENTS {
+                    self.limit_rows();
+                    break;
+                }
+                added.push(agent.thread.clone());
+            }
+        }
+        rows.extend(added);
+        self.next = None;
+        if let Some(next) = page.cursor {
+            if rows.len() >= MAX_AGENTS {
+                self.limit_rows();
+            } else if self.seen.contains(&next) {
+                self.stopped = Some("The server repeated a page. Refresh the session list.");
+            } else if self.seen.len() >= MAX_PAGES - 1 {
+                self.stopped = Some("Session list limited to 100 pages");
+            } else {
+                self.seen.insert(next.clone());
+                self.next = Some(next);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Status {
     pub active: bool,
@@ -9,6 +61,7 @@ pub struct Status {
 }
 #[derive(Clone, Debug)]
 pub struct Row {
+    pub backend: String,
     pub thread: Thread,
     pub status: Option<Status>,
     /// History loaded in this process; not the unread completion indicator.
@@ -17,7 +70,6 @@ pub struct Row {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub serial: u64,
-    pub backend: String,
     pub rows: Arc<Vec<Row>>,
     pub pins: Vec<String>,
     pub pinned_only: bool,
@@ -27,11 +79,13 @@ pub struct Request {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Counts {
+    /// Authorized rows before applying the search term or view filter.
+    pub catalog: usize,
     pub all: usize,
     pub active: usize,
     pub attention: usize,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub start: u32,
     pub end: u32,
@@ -41,13 +95,13 @@ pub struct Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Projection {
-    pub rows: Vec<Thread>,
+    pub rows: Vec<Row>,
     pub sections: Vec<Section>,
     pub counts: Counts,
 }
 #[cfg(test)]
 fn prepare(request: Request) -> Result<Vec<Thread>, String> {
-    project(request).map(|projection| projection.rows)
+    project(request).map(|p| p.rows.into_iter().map(|row| row.thread).collect())
 }
 pub fn project(request: Request) -> Result<Projection, String> {
     let query = request.query.to_lowercase();
@@ -64,10 +118,13 @@ pub fn project(request: Request) -> Result<Projection, String> {
     let mut rows = Vec::new();
     for row in request.rows.iter() {
         let thread = &row.thread;
-        if request.filter.hidden(&thread.cwd)
-            || (!query.is_empty()
-                && !thread.title.to_lowercase().contains(&query)
-                && !thread.cwd.to_lowercase().contains(&query))
+        if request.filter.hidden(&thread.cwd) {
+            continue;
+        }
+        result.counts.catalog += 1;
+        if !query.is_empty()
+            && !thread.title.to_lowercase().contains(&query)
+            && !thread.cwd.to_lowercase().contains(&query)
         {
             continue;
         }
@@ -79,7 +136,7 @@ pub fn project(request: Request) -> Result<Projection, String> {
         result.counts.active += usize::from(active);
         result.counts.attention += usize::from(row.loaded);
         let rank = ranks
-            .get(&format!("{}:{}", request.backend, thread.id))
+            .get(&format!("{}:{}", row.backend, thread.id))
             .copied();
         if (request.pinned_only && rank.is_none())
             || (request.scope == 3 && !active)
@@ -101,18 +158,26 @@ pub fn project(request: Request) -> Result<Projection, String> {
             }
             .into();
         }
-        rows.push((rank.unwrap_or(usize::MAX), thread));
+        rows.push((
+            rank.unwrap_or(usize::MAX),
+            Row {
+                thread,
+                ..row.clone()
+            },
+        ));
     }
-    rows.sort_by_key(|(rank, _)| *rank);
+    // Stable ordering preserves source order when timestamps are unavailable.
+    rows.sort_by_key(|(rank, row)| (*rank, std::cmp::Reverse(row.thread.updated_ms)));
     if request.scope == 4 {
         result.rows = rows.into_iter().map(|(_, thread)| thread).collect();
         return Ok(result);
     }
     // Preserve the backend catalog's activity order within groups. The first
     // matching occurrence determines project order; full paths are identities.
-    let mut groups: Vec<(bool, String, Vec<Thread>)> = Vec::new();
+    let mut groups: Vec<(bool, String, Vec<Row>)> = Vec::new();
     let mut indices = HashMap::new();
-    for (_, thread) in rows {
+    for (_, row) in rows {
+        let thread = &row.thread;
         let key = (
             thread.pinned,
             if thread.pinned {
@@ -125,7 +190,7 @@ pub fn project(request: Request) -> Result<Projection, String> {
             groups.push((key.0, key.1, Vec::new()));
             groups.len() - 1
         });
-        groups[index].2.push(thread);
+        groups[index].2.push(row);
     }
     for (pinned, path, threads) in groups {
         let start = result.rows.len() as u32;
@@ -189,6 +254,7 @@ mod tests {
     #[test]
     fn hidden_rules_precede_pins_search_and_status_without_losing_literal_spaces() {
         let row = |id: &str, cwd: &str| Row {
+            backend: "codex".into(),
             thread: Thread::from_value(&json!({"id":id,"name":format!("中文 {id}"),"cwd":cwd}))
                 .unwrap(),
             loaded: true,
@@ -200,7 +266,7 @@ mod tests {
         };
         let base = Request {
             serial: 1,
-            backend: "codex".into(),
+
             rows: Arc::new(vec![
                 row("hidden", "/private"),
                 row("a", "/visible"),
@@ -251,3 +317,54 @@ mod contract_tests;
 #[cfg(test)]
 #[path = "session_projection_tests.rs"]
 mod projection_tests;
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+    use crate::agents::{Page, MAX_PAGES};
+    use serde_json::json;
+
+    fn page(ids: &[&str], next: Option<&str>) -> Page {
+        let rows = ids
+            .iter()
+            .map(|id| json!({"id":id,"cwd":"/project"}))
+            .collect::<Vec<_>>();
+        Page::parse(&json!({"data":rows,"nextCursor":next})).unwrap()
+    }
+    #[test]
+    fn cycle_keeps_unique_rows_and_refresh_allows_the_same_cursors() {
+        let mut pages = Pagination::default();
+        let mut rows = vec![];
+        pages.merge(&mut rows, page(&["a", "a"], Some("one")), false);
+        pages.merge(&mut rows, page(&["a", "b"], Some("two")), true);
+        pages.merge(&mut rows, page(&["c"], Some("one")), true);
+        assert_eq!(
+            rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert!(pages.next.is_none() && pages.stopped.unwrap().contains("repeated"));
+        pages.merge(&mut rows, page(&["new"], Some("one")), false);
+        assert!(pages.stopped.is_none());
+        assert_eq!(pages.next.as_deref(), Some("one"));
+        pages.merge(&mut rows, page(&["new"], None), true);
+        assert_eq!(rows.len(), 1);
+        assert!(pages.next.is_none() && pages.stopped.is_none());
+    }
+    #[test]
+    fn even_empty_pages_are_bounded_but_exact_last_page_is_complete() {
+        for extra in [true, false] {
+            let mut pages = Pagination::default();
+            let mut rows = vec![];
+            for i in 1..=MAX_PAGES {
+                let cursor = i.to_string();
+                pages.merge(
+                    &mut rows,
+                    page(&[], (i < MAX_PAGES || extra).then_some(cursor.as_str())),
+                    i > 1,
+                );
+                assert_eq!(pages.next.is_some(), i < MAX_PAGES);
+            }
+            assert_eq!(pages.stopped.is_some(), extra);
+        }
+    }
+}

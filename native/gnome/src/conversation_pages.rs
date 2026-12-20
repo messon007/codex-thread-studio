@@ -243,12 +243,7 @@ fn project(
     for (turn, value) in values[..end].iter().rev().take(PAGE_ITEMS) {
         let mut item = Item::from_value(value);
         item.turn_id = turn.to_string();
-        if item.role == "Assistant" {
-            item.rich = crate::chat_content::Content::parse(&item.body).ok();
-            if item.rich.is_none() {
-                item.markup = Some(crate::markdown::markup(&item.body));
-            }
-        }
+        crate::chat_content::prepare(&mut item);
         if item.weight() > crate::model::MAX_VISIBLE_BYTES {
             item.rich = None;
             item.markup = None;

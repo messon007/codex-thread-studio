@@ -89,10 +89,7 @@ pub fn observe(
 ) -> bool {
     match method {
         "turn/started" => {
-            *active = params
-                .pointer("/turn/id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            *active = crate::activity::turn_id(params).map(str::to_owned);
             changes.lifecycle |= loading;
         }
         "turn/completed" => {

@@ -17,6 +17,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+#[path = "session_map_topics.rs"]
+mod topics;
+
 pub struct Capture {
     pub context: Context,
     pub effort: String,
@@ -44,6 +47,9 @@ pub struct Panel {
     trail: gtk::Label,
     status: gtk::Label,
     progress: gtk::Label,
+    revision: gtk::Label,
+    list: gtk::ListView,
+    empty: gtk::Label,
     create: gtk::Button,
     generate: gtk::Button,
     reload: gtk::Button,
@@ -65,23 +71,22 @@ impl Panel {
         crate::i18n_ui::bind(&title, "label", "Session Map");
         let create = gtk::Button::with_label("Create Map");
         crate::i18n_ui::bind(&create, "label", "Create Map");
-        let generate = gtk::Button::with_label("Generate with AI");
-        crate::i18n_ui::bind(&generate, "label", "Generate with AI");
-        let reload = crate::workspace_ui::button("view-refresh-symbolic", "Reload Map");
-        let undo = crate::workspace_ui::button("edit-undo-symbolic", "Undo Map change");
-        let delete = crate::workspace_ui::button("user-trash-symbolic", "Delete Map");
+        create.add_css_class("suggested-action");
+        create.set_halign(gtk::Align::Center);
+        let generate = topics::action("Generate with AI");
+        let reload = topics::action("Reload Map");
+        let undo = topics::action("Undo Map change");
+        let delete = topics::action("Delete Map");
+        delete.add_css_class("error");
         let cancel = crate::workspace_ui::button("process-stop-symbolic", "Cancel Map generation");
         let close = crate::workspace_ui::button("window-close-symbolic", "Close Session Map");
-        header.append(&reload);
+        header.append(&cancel);
+        header.append(&topics::menu(
+            "Map actions",
+            &[&[&generate, &undo, &reload], &[&delete]],
+        ));
         header.append(&close);
-        widget.append(&header);
-        let actions = crate::adaptive::toolbar(6);
-        actions.set_margin_start(12);
-        actions.set_margin_end(12);
-        for b in [&create, &generate, &undo, &delete, &cancel] {
-            actions.append(b);
-        }
-        widget.append(&actions);
+        widget.append(&crate::workspace_header::finish(&header));
         let summary = gtk::Box::new(gtk::Orientation::Vertical, 8);
         summary.set_margin_start(18);
         summary.set_margin_end(18);
@@ -103,36 +108,28 @@ impl Panel {
         summary.append(&goal);
         summary.append(&done);
         summary.append(&trail);
-        widget.append(&summary);
+        let overview = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(190)
+            .child(&summary)
+            .build();
+        widget.append(&overview);
+        widget.append(&create);
+        let empty = label();
+        empty.add_css_class("dim-label");
+        empty.set_halign(gtk::Align::Center);
+        empty.set_margin_top(16);
+        crate::i18n_ui::bind(&empty, "label", "This Map is empty");
+        widget.append(&empty);
         let rows = gtk::StringList::new(&[]);
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, object| {
-            let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.set_margin_top(6);
-            row.set_margin_bottom(6);
-            row.set_margin_end(12);
-            let title = gtk::Button::builder()
-                .has_frame(false)
-                .hexpand(true)
-                .halign(gtk::Align::Fill)
-                .build();
-            let text = gtk::Label::builder()
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .xalign(0.0)
-                .build();
-            title.set_child(Some(&text));
-            let done = crate::workspace_ui::button("object-select-symbolic", "Mark done");
-            row.append(&title);
-            row.append(&done);
-            item.set_child(Some(&row));
-        });
         let list = gtk::ListView::new(
             Some(gtk::NoSelection::new(Some(rows.clone()))),
             Some(factory.clone()),
         );
-        list.add_css_class("navigation-sidebar");
+        list.add_css_class("studio-map-list");
+        crate::i18n_ui::accessible_label(&list, "Map contents");
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -141,11 +138,28 @@ impl Panel {
         widget.append(&scroll);
         let status = crate::workspace_ui::footer();
         let progress = crate::workspace_ui::footer();
-        progress.add_css_class("dim-label");
-        widget.append(&progress);
+        let revision = crate::workspace_ui::footer();
+        revision.add_css_class("dim-label");
+        revision.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        progress.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        status.set_hexpand(true);
+        status.set_xalign(0.5);
+        status.set_margin_start(0);
+        status.set_margin_end(0);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        footer.append(&progress);
+        footer.append(&status);
+        footer.append(&revision);
+        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         status.set_wrap(true);
-        status.set_ellipsize(gtk::pango::EllipsizeMode::None);
-        widget.append(&status);
+        status.set_lines(3);
+        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        status.set_visible(false);
+        status.connect_label_notify(|s| {
+            s.set_visible(!s.text().is_empty());
+            s.set_tooltip_text(Some(&s.text()));
+        });
+        widget.append(&footer);
         let p = Rc::new(Self {
             widget,
             context: RefCell::new(None),
@@ -168,6 +182,9 @@ impl Panel {
             trail,
             status,
             progress,
+            revision,
+            list,
+            empty,
             create,
             generate,
             reload,
@@ -182,21 +199,9 @@ impl Panel {
                 p.bind_row(object);
             }
         });
-        // Resolve the current ListItem when clicked, never a recycled row's old index.
-        let weak = Rc::downgrade(&p);
-        factory.connect_setup(move |_, object| {
-            let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-            let row = item.child().unwrap();
-            let title = row.first_child().and_downcast::<gtk::Button>().unwrap();
-            let done = title.next_sibling().and_downcast::<gtk::Button>().unwrap();
-            for (button, complete) in [(title, false), (done, true)] {
-                let item = item.downgrade();
-                let weak = weak.clone();
-                button.connect_clicked(move |_| {
-                    if let (Some(p), Some(item)) = (weak.upgrade(), item.upgrade()) {
-                        p.change_item(&item, complete);
-                    }
-                });
+        factory.connect_unbind(|_, object| {
+            if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
+                item.set_child(None::<&gtk::Widget>);
             }
         });
         let weak = Rc::downgrade(&p);
@@ -440,9 +445,29 @@ impl Panel {
         let present = self.snapshot.borrow().is_some();
         let anchored = self.anchor.borrow().is_some();
         let writable = !busy && !self.uncertain.get();
-        self.create.set_visible(!present);
+        self.create.set_visible(!present && anchored && !busy);
+        self.empty.set_visible(
+            self.snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.rows.is_empty()),
+        );
+        self.list.set_sensitive(writable);
+        self.progress.set_visible(present);
+        self.revision.set_visible(present);
+        self.done.set_visible(!self.done.text().is_empty());
+        self.trail.set_visible(
+            self.snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.trail.len() > 1),
+        );
+        self.undo.set_visible(present);
+        self.delete.set_visible(present);
         self.create.set_sensitive(writable && anchored);
-        self.generate.set_visible(present);
+        let context = self.current();
+        self.generate
+            .set_visible(present && context.as_ref().is_some_and(|c| c.backend.kind == "codex"));
         self.generate.set_sensitive(
             writable
                 && self
@@ -487,24 +512,48 @@ impl Panel {
                     .collect::<Vec<_>>()
                     .join(" › "),
             );
-            literal(
+            crate::i18n_ui::bind_format(
                 &self.progress,
-                &format!("{} / {} · rev {}", s.done, s.rows.len(), s.map.revision),
+                "label",
+                "{done}/{total} completed",
+                &[
+                    ("done", &s.done.to_string()),
+                    ("total", &s.rows.len().to_string()),
+                ],
             );
-            literal(&self.status, "");
+            crate::i18n_ui::bind_format(
+                &self.revision,
+                "label",
+                "rev {revision}",
+                &[("revision", &s.map.revision.to_string())],
+            );
+            let context = self.current();
+            crate::i18n_ui::bind(
+                &self.status,
+                "label",
+                match context.as_ref() {
+                    Some(c) if c.backend.kind != "codex" => {
+                        "OpenCode sessions do not support AI Map generation yet"
+                    }
+                    Some(c) if c.ready => "Waiting for the next interaction",
+                    _ => "Disconnected",
+                },
+            );
         } else {
-            literal(
+            crate::i18n_ui::bind(
                 &self.goal,
-                &crate::language::tr(if self.anchor.borrow().is_some() {
+                "label",
+                if self.anchor.borrow().is_some() {
                     "Create a Session Map to track this conversation"
                 } else {
                     "Select a conversation to view its Map"
-                }),
+                },
             );
             literal(&self.done, "");
             literal(&self.trail, "");
             literal(&self.status, "");
             literal(&self.progress, "");
+            literal(&self.revision, "");
         }
         drop(snapshot);
         if let Some(feedback) = self.sync_feedback.borrow().as_ref() {
@@ -512,58 +561,24 @@ impl Panel {
         }
         self.controls();
     }
-    fn item_index(&self, item: &gtk::ListItem) -> Option<usize> {
-        item.item()
-            .and_downcast::<gtk::StringObject>()
-            .and_then(|v| v.string().parse().ok())
-    }
-    fn bind_row(&self, object: &glib::Object) {
-        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-        let snapshot = self.snapshot.borrow();
-        let Some(s) = snapshot.as_ref() else {
-            return;
-        };
-        let Some(row) = self.item_index(item).and_then(|i| s.rows.get(i)) else {
-            return;
-        };
-        let data = &s.map.items[row.index];
-        let container = item.child().unwrap();
-        container.set_margin_start(12 + (row.depth.min(8) * 14) as i32);
-        let button = container
-            .first_child()
-            .and_downcast::<gtk::Button>()
-            .unwrap();
-        let title = button.child().and_downcast::<gtk::Label>().unwrap();
-        literal(&title, &data.title);
-        button.set_tooltip_text(Some(&data.summary.replace('\0', "�")));
-        if s.map.current_item_id.as_deref() == Some(&data.id) {
-            title.add_css_class("accent");
-            title.add_css_class("heading");
-        } else {
-            title.remove_css_class("accent");
-            title.remove_css_class("heading");
-        }
-        let done = button.next_sibling().and_downcast::<gtk::Button>().unwrap();
-        done.set_sensitive(data.state != "done");
-        done.set_icon_name("object-select-symbolic");
-        done.set_tooltip_text(Some(&crate::language::tr(if data.state == "done" {
-            "Done"
-        } else {
-            "Mark done"
-        })));
-    }
-    fn change_item(&self, item: &gtk::ListItem, done: bool) {
-        if self.busy.get() || self.uncertain.get() {
+    fn change_item(&self, s: &Arc<Snapshot>, index: usize, done: bool) {
+        if self.busy.get()
+            || self.uncertain.get()
+            || !self
+                .snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, s))
+        {
             return;
         }
-        let snapshot = self.snapshot.borrow().clone();
-        let Some(s) = snapshot else {
+        let data = &s.map.items[index];
+        if (done && data.state == "done")
+            || (!done && s.map.current_item_id.as_ref() == Some(&data.id))
+        {
             return;
-        };
-        let Some(row) = self.item_index(item).and_then(|i| s.rows.get(i)) else {
-            return;
-        };
-        let id = s.map.items[row.index].id.clone();
+        }
+        let id = data.id.clone();
         let op = if done {
             MapOperation::SetState {
                 item_id: id,
@@ -588,6 +603,9 @@ impl Panel {
         );
     }
     fn mutate(&self, delete: bool) {
+        if self.busy.get() || self.uncertain.get() {
+            return;
+        }
         let snapshot = self.snapshot.borrow().clone();
         if let Some(s) = snapshot {
             let anchor = Anchor {
@@ -626,6 +644,10 @@ impl Panel {
             .body("The conversation will be kept.")
             .build();
         dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Map")]);
+        crate::i18n_ui::bind(&dialog, "heading", "Delete Map?");
+        crate::i18n_ui::bind(&dialog, "body", "The conversation will be kept.");
+        crate::i18n_ui::response(&dialog, "cancel", "Cancel");
+        crate::i18n_ui::response(&dialog, "delete", "Delete Map");
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("cancel"));
@@ -707,6 +729,44 @@ impl Panel {
             .xalign(0.0)
             .label("AI generation uses an isolated task and leaves this conversation unchanged.")
             .build();
+        let codex = context.backend.kind == "codex";
+        crate::i18n_ui::bind(&dialog, "title", "Create Session Map");
+        crate::i18n_ui::bind(
+            &goal,
+            "placeholder-text",
+            if codex {
+                "Goal (optional: infer from conversation)"
+            } else {
+                "Goal"
+            },
+        );
+        crate::i18n_ui::accessible_label(&goal, "Goal");
+        crate::i18n_ui::bind(
+            &done,
+            "placeholder-text",
+            "Completion definition (optional)",
+        );
+        crate::i18n_ui::accessible_label(&done, "Completion definition (optional)");
+        crate::i18n_ui::choices(&structure);
+        crate::i18n_ui::bind(&submit, "label", "Create Map");
+        crate::i18n_ui::bind(
+            &notice,
+            "label",
+            if codex {
+                "AI generation uses an isolated task and leaves this conversation unchanged."
+            } else {
+                "Enter a goal to create a Map without AI."
+            },
+        );
+        if !codex {
+            submit.set_sensitive(false);
+            let button = submit.downgrade();
+            goal.connect_changed(move |entry| {
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(!entry.text().trim().is_empty());
+                }
+            });
+        }
         for child in [
             goal.clone().upcast::<gtk::Widget>(),
             done.clone().upcast(),

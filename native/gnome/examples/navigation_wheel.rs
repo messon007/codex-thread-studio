@@ -41,7 +41,7 @@ fn main() -> gtk::glib::ExitCode {
         let view = gtk::ListView::new(Some(gtk::NoSelection::new(Some(rows))), Some(factory));
         let scroll = gtk::ScrolledWindow::builder().child(&view).build();
         let window = gtk::ApplicationWindow::builder().application(app).title("Native navigation wheel fixture").default_width(960).default_height(640).child(&scroll).build();
-        let navigation = list_navigation::Navigation::new(&scroll);
+        let navigation = list_navigation::Navigation::<()>::new(&scroll);
         let count = Rc::new(Cell::new(0u32));
         let armed = Rc::new(Cell::new(false));
         let case = Rc::new(Cell::new(0u32));

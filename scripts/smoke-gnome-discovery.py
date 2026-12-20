@@ -190,7 +190,7 @@ def main():
         (root/'launch-fault').write_text('exit' if args.mode=='launch-retry' else 'hold')
     elif not args.mode.startswith('runtime-'):(root/'discovery-fault').write_text('401' if args.mode=='permanent' else '503')
     code=runtime.CODEX.replace("    elif method=='thread/read':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,error='Method not found')\n    elif method=='thread/read':")
-    for name,body in [('fake-codex.py',code),('fake-opencode.py',runtime.OPENCODE)]:
+    for name,body in [('fake-codex.py',code),('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name;path.write_text(body);path.chmod(0o700)
     proxy=root/'gateway-proxy.py';proxy.write_text('#!/usr/bin/python3\nimport sys\nsys.dont_write_bytecode=True\nsys.path.insert(0,'+repr(str(Path(__file__).with_name('test-support').resolve()))+')\n'+('from private_gateway_launch import fault\nfault()\n' if args.mode.startswith('launch-') else '')+'from private_ollama_proxy import main\nraise SystemExit(main('+repr(gateway)+',sys.argv[1:],faults=True))\n');proxy.chmod(0o700)
     env={k:v for k,v in os.environ.items() if not k.startswith('STUDIO_GNOME_SMOKE_')}

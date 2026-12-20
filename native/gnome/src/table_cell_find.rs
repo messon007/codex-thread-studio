@@ -1,5 +1,6 @@
 //! Native full-cell Find. Matching stays on bounded workers, layout stays in GTK.
 use super::*;
+use crate::content_widgets::{reveal_point, reveal_view};
 use std::{
     cell::Cell,
     ops::Range,
@@ -23,6 +24,7 @@ pub struct Find {
     count: gtk::Label,
     source: Arc<studio_markdown_native::RichText>,
     formatted: glib::WeakRef<gtk::Widget>,
+    reading: Rc<ParagraphState>,
     navigate: Navigate,
     matches: RefCell<search::Matches>,
     index: Cell<Option<usize>>,
@@ -56,6 +58,7 @@ impl Find {
                 }
             }),
         );
+        let state = reading.clone();
         let navigate: Navigate = Rc::new(move |range| {
             if let Some(label) = label
                 .as_ref()
@@ -136,6 +139,7 @@ impl Find {
             count,
             source,
             formatted: formatted.downgrade(),
+            reading: state,
             navigate,
             matches: RefCell::new(search::Matches::default()),
             index: Cell::new(None),
@@ -153,7 +157,7 @@ impl Find {
                 } else {
                     find.cancel();
                     if let Some(formatted) = find.formatted.upgrade() {
-                        focus_selection(&formatted);
+                        selection_action(&formatted, true);
                     }
                 }
             }
@@ -244,6 +248,12 @@ impl Find {
         self.previous.set_sensitive(false);
         self.next.set_sensitive(false);
     }
+    fn clear_hit(&self) {
+        self.reading.clear_hit();
+        if let Some(widget) = self.formatted.upgrade() {
+            selection_action(&widget, false);
+        }
+    }
     fn schedule(self: &Rc<Self>) {
         self.cancel();
         self.count.set_tooltip_text(None);
@@ -252,6 +262,7 @@ impl Find {
         }
         let query = self.entry.text().to_string();
         if query.is_empty() {
+            self.clear_hit();
             crate::i18n_ui::literal(&self.count, "label", "");
             return;
         }
@@ -306,10 +317,12 @@ impl Find {
                     if any {
                         find.step(true);
                     } else {
+                        find.clear_hit();
                         crate::i18n_ui::bind(&find.count, "label", "No matches found");
                     }
                 }
                 Err(error) => {
+                    find.clear_hit();
                     crate::i18n_ui::bind(
                         &find.count,
                         "label",
@@ -366,17 +379,26 @@ impl Find {
         (self.navigate)(matches.ranges[index].clone());
     }
 }
-fn focus_selection(widget: &gtk::Widget) -> bool {
+fn selection_action(widget: &gtk::Widget, focus: bool) -> bool {
     if !widget.is_mapped() {
         return false;
     }
     if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
         if view.buffer().selection_bounds().is_some() {
-            return view.grab_focus();
+            if focus {
+                return view.grab_focus();
+            }
+            let buffer = view.buffer();
+            buffer.place_cursor(&buffer.iter_at_mark(&buffer.get_insert()));
+            return true;
         }
     }
     if let Some(label) = widget.downcast_ref::<gtk::Label>() {
         if let Some((a, b)) = label.selection_bounds() {
+            if !focus {
+                label.select_region(a, a);
+                return true;
+            }
             let focused = label.grab_focus();
             label.select_region(a, b);
             return focused;
@@ -385,7 +407,7 @@ fn focus_selection(widget: &gtk::Widget) -> bool {
     let mut child = widget.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
-        if focus_selection(&widget) {
+        if selection_action(&widget, focus) {
             return true;
         }
     }
@@ -397,7 +419,9 @@ pub(super) fn reveal(label: &gtk::Label, range: Range<usize>) {
     let character = range.start;
     let frames = Cell::new(0);
     label.add_tick_callback(move |label, _| {
-        if !label.is_mapped() {
+        if !label.is_mapped()
+            || label.selection_bounds() != Some((range.start as i32, range.end as i32))
+        {
             return glib::ControlFlow::Break;
         }
         let text = label.text();
@@ -420,43 +444,6 @@ pub(super) fn reveal(label: &gtk::Label, range: Range<usize>) {
         }
     });
 }
-fn reveal_view(view: &gtk::TextView) {
-    let frames = Cell::new(0);
-    view.add_tick_callback(move |view, _| {
-        if !view.is_mapped() {
-            return glib::ControlFlow::Break;
-        }
-        if let Some((start, _)) = view.buffer().selection_bounds() {
-            let glyph = view.iter_location(&start);
-            let (_, y) =
-                view.buffer_to_window_coords(gtk::TextWindowType::Widget, glyph.x(), glyph.y());
-            reveal_point(view.upcast_ref(), y as f32, glyph.height() as f32);
-        }
-        frames.set(frames.get() + 1);
-        if frames.get() < 2 {
-            glib::ControlFlow::Continue
-        } else {
-            glib::ControlFlow::Break
-        }
-    });
-}
-fn reveal_point(widget: &gtk::Widget, y: f32, height: f32) {
-    let mut parent = widget.parent();
-    while let Some(ancestor) = parent {
-        parent = ancestor.parent();
-        if let Some(scroll) = ancestor.downcast_ref::<gtk::ScrolledWindow>() {
-            if let Some(point) = widget.compute_point(scroll, &gtk::graphene::Point::new(0.0, y)) {
-                if point.y() < 0.0 || point.y() + height > scroll.height() as f32 {
-                    let adjustment = scroll.vadjustment();
-                    adjustment.set_value(
-                        adjustment.value() + point.y() as f64 - scroll.height() as f64 * 0.35,
-                    );
-                }
-            }
-        }
-    }
-}
-
 #[cfg(debug_assertions)]
 #[path = "table_cell_find_acceptance.rs"]
 mod acceptance;

@@ -93,12 +93,25 @@ pub async fn run(ui: &Rc<Ui>, root: &Path, capture: impl Fn(&str)) -> Result<Val
     {
         return Err("Initial page lost its live partial or active turn".into());
     }
-    until("mapped initial body", || {
+    let mapped = until("mapped initial body", || {
         ui.chat_visibility
             .visible_ends(ui.transcript_scroll.upcast_ref())
             .contains(&("agent-initial".to_owned(), "turn-initial".to_owned()))
     })
-    .await?;
+    .await;
+    if let Err(reason) = mapped {
+        capture("hydration-failed.png");
+        let a = ui.transcript_scroll.vadjustment();
+        return Err(format!(
+            "{reason}. offset={} page={} upper={} last={:?} visible={:?}",
+            a.value(),
+            a.page_size(),
+            a.upper(),
+            ui.state.borrow().items.last().map(|i| (&i.id, &i.turn_id)),
+            ui.chat_visibility
+                .visible_ends(ui.transcript_scroll.upcast_ref())
+        ));
+    }
     let first_open_ms = opening.elapsed().as_millis();
     let heartbeat = json!({"ticks":ticks.get(),"maximumGapMs":gap.get()});
     timer.0.take().unwrap().remove();

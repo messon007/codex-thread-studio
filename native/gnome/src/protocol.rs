@@ -538,8 +538,31 @@ async fn queue_settings(
     }
 }
 
+/// Keep the actor alive until it closes its parent pipe and waits for the
+/// gateway. Dropping a Tokio runtime cancels outstanding asynchronous tasks.
+pub struct Shutdown {
+    commands: mpsc::Sender<Command>,
+    control: tokio::sync::watch::Sender<crate::gateway_launch::Control>,
+    output: async_channel::Receiver<Event>,
+    actor: tokio::task::JoinHandle<()>,
+}
+
+impl Shutdown {
+    pub async fn finish(self) {
+        // GTK has stopped draining events. Unblock a producer even when the
+        // event queue is full. The final Shutdown follows pending preferences.
+        self.output.close();
+        self.control
+            .send_replace(crate::gateway_launch::Control::Close);
+        let _ = self.commands.send(Command::Shutdown).await;
+        if let Err(error) = self.actor.await {
+            eprintln!("Studio gateway actor failed during shutdown: {error}");
+        }
+    }
+}
+
 pub fn start(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
 ) -> (
     mpsc::Sender<Command>,
     mpsc::Sender<crate::document::Message>,
@@ -547,6 +570,7 @@ pub fn start(
     tokio::sync::watch::Sender<Option<crate::session_list::Request>>,
     tokio::sync::watch::Sender<crate::gateway_launch::Control>,
     tokio::sync::watch::Sender<Option<crate::turn_navigation::Request>>,
+    Shutdown,
 ) {
     let (commands, rx) = mpsc::channel(64);
     let (documents, document_rx) = mpsc::channel(256);
@@ -556,7 +580,7 @@ pub fn start(
     runtime.spawn(crate::turn_navigation::run(turn_requests, events.clone()));
     let (launch_control, launches) =
         tokio::sync::watch::channel(crate::gateway_launch::Control::Attempt(0));
-    runtime.spawn(async move {
+    let actor = runtime.spawn(async move {
         if let Err(error) = run(
             rx,
             document_rx,
@@ -569,6 +593,12 @@ pub fn start(
             let _ = events.send(Event::Error(error)).await;
         }
     });
+    let shutdown = Shutdown {
+        commands: commands.clone(),
+        control: launch_control.clone(),
+        output: output.clone(),
+        actor,
+    };
     (
         commands,
         documents,
@@ -576,6 +606,7 @@ pub fn start(
         session_rows,
         launch_control,
         turn_rows,
+        shutdown,
     )
 }
 
@@ -722,6 +753,41 @@ mod gateway_restart_tests {
         ));
     }
     #[tokio::test]
+    async fn exit_drains_final_command_and_joins_the_actor_with_full_queues() {
+        let (commands, mut rx) = mpsc::channel(1);
+        let (control, mut state) =
+            tokio::sync::watch::channel(crate::gateway_launch::Control::Attempt(0));
+        let (events, output) = async_channel::bounded(1);
+        commands
+            .try_send(Command::Preferences(json!({"windowWidth": 1280})))
+            .unwrap();
+        events.try_send(Event::Error("queued".into())).unwrap();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let actor = tokio::spawn(async move {
+            assert!(events.send(Event::Error("blocked".into())).await.is_err());
+            state.changed().await.unwrap();
+            assert!(matches!(
+                *state.borrow(),
+                crate::gateway_launch::Control::Close
+            ));
+            assert!(matches!(rx.recv().await, Some(Command::Preferences(_))));
+            assert!(matches!(rx.recv().await, Some(Command::Shutdown)));
+            tokio::task::yield_now().await;
+            done.send(()).unwrap();
+        });
+        let shutdown = Shutdown {
+            commands,
+            control,
+            output,
+            actor,
+        };
+        tokio::time::timeout(Duration::from_secs(2), shutdown.finish())
+            .await
+            .unwrap();
+        assert_eq!(finished.await, Ok(()));
+    }
+
+    #[tokio::test]
     async fn close_does_not_depend_on_space_in_the_offline_command_queue() {
         let (sender, mut commands) = mpsc::channel(1);
         sender.try_send(Command::Shutdown).unwrap();
@@ -824,9 +890,8 @@ async fn run_gateway(
     let result = async {
         let mut startup_task = tokio::spawn(crate::startup::run(gateway.api.clone(), events.clone(), startup_generation));
         let mut connections:HashMap<String,BackendConnection>=HashMap::new();
-        let mut terminal_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut terminals: HashMap<u64, (mpsc::Sender<crate::terminal::Control>, tokio::task::JoinHandle<()>)> = HashMap::new();
         let mut files_watch_task:Option<tokio::task::JoinHandle<()>>=None;
-        let mut terminal_sender: Option<mpsc::Sender<crate::terminal::Control>> = None;
         let mut jobs = tokio::task::JoinSet::new();
         let mut translations=tokio::task::JoinSet::new();
         let mut speech_jobs=tokio::task::JoinSet::new();
@@ -1121,20 +1186,21 @@ async fn run_gateway(
                 }
                 Command::Terminal(control) => match control {
                     crate::terminal::Control::Open {
+                        previous,
                         root,
                         generation,
                         cols,
                         rows,
                     } => {
-                        if let Some(task) = terminal_task.take() {
+                        terminals.retain(|_, (_, task)| !task.is_finished());
+                        if let Some((_, task)) = terminals.remove(&previous) {
                             task.abort();
                             let _ = task.await;
                         }
                         let (sender, receiver) = mpsc::channel(64);
-                        terminal_sender = Some(sender);
                         let api = gateway.api.clone();
                         let events = events.clone();
-                        terminal_task = Some(tokio::spawn(async move {
+                        let task = tokio::spawn(async move {
                             if let Err(error) = crate::terminal::connect(
                                 api,
                                 root,
@@ -1153,24 +1219,18 @@ async fn run_gateway(
                                     })
                                     .await;
                             }
-                        }));
+                        });
+                        terminals.insert(generation, (sender, task));
                     }
-                    crate::terminal::Control::Close => {
-                        terminal_sender = None;
-                        if let Some(task) = terminal_task.take() {
+                    crate::terminal::Control::Close { generation } => {
+                        if let Some((_, task)) = terminals.remove(&generation) {
                             task.abort();
                             let _ = task.await;
                         }
                     }
-                    control => {
-                        if let Some(sender) = &terminal_sender {
-                            let generation = match &control {
-                                crate::terminal::Control::Input { generation, .. }
-                                | crate::terminal::Control::Resize { generation, .. } => {
-                                    *generation
-                                }
-                                _ => 0,
-                            };
+                    control @ (crate::terminal::Control::Input { generation, .. }
+                             | crate::terminal::Control::Resize { generation, .. }) => {
+                        if let Some((sender,_)) = terminals.get(&generation) {
                             if let Err(error) = sender.try_send(control) {
                                 let update = match error {
                                     mpsc::error::TrySendError::Full(_) => {
@@ -1332,7 +1392,7 @@ async fn run_gateway(
             while jobs.join_next().await.is_some() {}
         } else { jobs.abort_all(); }
         if let Some(task)=files_watch_task {task.abort();let _=task.await;}
-        if let Some(task) = terminal_task {
+        for (_,task) in terminals.into_values() {
             task.abort();
             let _ = task.await;
         }
@@ -1652,14 +1712,7 @@ pub(crate) fn prepare_presentation(payload: &mut Value) -> Prepared {
             result.remove("initialTurnsPage");
         }
     }
-    fn prepare(item: &mut crate::model::Item) {
-        if item.role == "Assistant" {
-            item.rich = crate::chat_content::Content::parse(&item.body).ok();
-            if item.rich.is_none() {
-                item.markup = Some(crate::markdown::markup(&item.body));
-            }
-        }
-    }
+    use crate::chat_content::prepare;
     let mut prepared = Prepared::default();
     prepared.command_data = crate::command_data::prepare(payload);
     prepared.mcp_page = crate::mcp::prepare(payload);

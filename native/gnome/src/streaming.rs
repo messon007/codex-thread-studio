@@ -43,6 +43,15 @@ pub fn candidate(
         .or_else(|| items.iter().rev().find(eligible))
         .cloned()
 }
+/// Give the parser one UI tick to replace a large raw TextView with the
+/// first rich snapshot. Only a newly accepted request can use this grace
+/// period. Never hold up other turns, small deltas or existing rich blocks.
+pub fn defer_first_layout(source: &Item, active: Option<&str>) -> bool {
+    Some(source.turn_id.as_str()) == active
+        && source.rich.is_none()
+        && source.body.len() > studio_markdown_native::inline::SCROLLABLE_TEXT_BYTES
+}
+
 pub fn prepare(request: Request) -> Response {
     let result = (|| {
         if request.source.role != "Assistant" || request.source.body.len() > 129 * 1024 {
@@ -157,6 +166,20 @@ mod tests {
             )),
         }
     }
+    #[test]
+    fn only_the_first_large_active_preview_can_skip_a_raw_layout() {
+        let mut request = make_request("small");
+        let item = Arc::make_mut(&mut request.source);
+        assert!(!defer_first_layout(item, Some("turn")));
+        item.body = "a".repeat(studio_markdown_native::inline::SCROLLABLE_TEXT_BYTES + 1);
+        assert!(defer_first_layout(item, Some("turn")));
+        assert!(!defer_first_layout(item, Some("other")));
+        assert!(!defer_first_layout(item, None));
+        item.rich = Some(crate::chat_content::Content::parse(&item.body).unwrap());
+        item.append(" more");
+        assert!(!defer_first_layout(item, Some("turn")));
+    }
+
     #[test]
     fn snapshots_keep_newer_deltas_and_reject_replacements_and_completed_items() {
         let request = make_request("# Heading\n\nFirst 中文😀");

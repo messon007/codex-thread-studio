@@ -69,7 +69,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--private-root');args=parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));native,gateway=str(Path(args.native).resolve()),str(Path(args.gateway).resolve())
     if args.private_root:return gui(native,gateway,Path(args.private_root))
-    base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(parents=True,exist_ok=True);root=Path(tempfile.mkdtemp(prefix='session-map-',dir=base));runtime.create_profile(root)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke').resolve()
+    base.mkdir(parents=True,exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix='session-map-',dir=base));runtime.create_profile(root)
     (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target')))
     turns={'target':[{'id':'source-turn','status':'completed','items':[{'id':'source-user','type':'userMessage','content':[{'type':'text','text':'Native source question 中文😀'}]},{'id':'source-answer','type':'agentMessage','text':'Native source answer 中文😀'}]}]}
     for name in ['codex-turns.json','original-turns.json']:(root/name).write_text(json.dumps(turns))

@@ -33,7 +33,7 @@ impl Viewer {
             &project.join("animated.gif").to_string_lossy(),
         );
         until("GIF timeline and reduced-motion control", || {
-            self.title.title() == "animated.gif"
+            self.title.name.text() == "animated.gif"
                 && self
                     .player
                     .borrow()
@@ -84,6 +84,18 @@ impl Viewer {
         }
         let window = self.parent.upgrade().ok_or("Image test window closed")?;
         crate::window_capture::capture(&window, &output.join("animation-gif-paused.png")).await?;
+        let visit = self.session_visit().ok_or("Missing GIF visit")?;
+        self.close();
+        settings.set_gtk_enable_animations(true);
+        self.resume_visit(visit);
+        until("reopened GIF", || {
+            player(self)["frames"] == 2 && player(self)["visible"] == true
+        })
+        .await?;
+        if player(self)["wanted"] != false || player(self)["timer"] != false {
+            return Err("Explicit pause lost across a session switch".into());
+        }
+        settings.set_gtk_enable_animations(false);
         self.motion.emit_clicked();
         until("finite GIF completion", || player(self)["finished"] == true).await?;
         if player(self)["completed"] != 3
@@ -113,7 +125,7 @@ impl Viewer {
                 &project.join(&name).to_string_lossy(),
             );
             until("new animation file", || {
-                self.title.title() == name
+                self.title.name.text() == name
                     && self
                         .player
                         .borrow()
@@ -144,7 +156,7 @@ impl Viewer {
             &project.join("infinite.gif").to_string_lossy(),
         );
         until("infinite GIF playback", || {
-            self.title.title() == "infinite.gif"
+            self.title.name.text() == "infinite.gif"
                 && player(self)["frames"] == 2
                 && player(self)["index"] == 1
                 && player(self)["timer"] == true
@@ -172,7 +184,7 @@ impl Viewer {
             &project.join("over-budget.gif").to_string_lossy(),
         );
         until("over-budget animation retains a still preview", || {
-            self.title.title() == "over-budget.gif"
+            self.title.name.text() == "over-budget.gif"
                 && player(self)["limited"] == true
                 && self.picture.paintable().is_some()
         })
@@ -343,6 +355,7 @@ impl Renderer {
             .map_err(|_| "Chat animation parser stopped")??;
         let item = std::sync::Arc::new(crate::model::Item {
             output: None,
+            activity_kind: Default::default(),
             details: None,
             status: None,
             truncated: false,

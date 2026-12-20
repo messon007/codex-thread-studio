@@ -3,19 +3,31 @@ use crate::workspace::{ChangedFile, Commit};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
+    All,
     Unstaged,
     Staged,
     History,
 }
 impl Mode {
-    pub fn from_selected(selected: u32) -> Self {
-        match selected {
-            1 => Self::Staged,
-            2 => Self::History,
-            _ => Self::Unstaged,
+    /// History uses commit identity and never authorizes an index operation.
+    /// Mixed paths default to the working copy, as in Web Review.
+    pub fn diff(self, file: &ChangedFile) -> Option<Diff> {
+        match self {
+            Self::History => None,
+            Self::Staged => file.staged.then_some(Diff::Index),
+            Self::Unstaged | Self::All if file.unstaged || file.untracked => Some(Diff::Working),
+            Self::All if file.staged => Some(Diff::Index),
+            _ => None,
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diff {
+    Working,
+    Index,
+}
+
 #[derive(Debug)]
 pub struct Rows {
     pub files: Vec<usize>,
@@ -41,7 +53,7 @@ pub fn project(
             if !match mode {
                 Mode::Staged => file.staged,
                 Mode::Unstaged => file.unstaged || file.untracked,
-                Mode::History => true,
+                Mode::History | Mode::All => true,
             } {
                 return None;
             }
@@ -83,6 +95,28 @@ pub fn project(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn all_files_are_unique_and_mutation_follows_the_diff() {
+        let files: Vec<ChangedFile> = serde_json::from_value(json!([
+            {"path":"index","staged":true},
+            {"path":"mixed","staged":true,"unstaged":true},
+            {"path":"new","untracked":true},
+            {"path":"historical","status":"M"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            project(&files, &[], Mode::All, "").unwrap().files,
+            [0, 1, 2, 3]
+        );
+        assert_eq!(Mode::All.diff(&files[0]), Some(Diff::Index));
+        assert_eq!(Mode::All.diff(&files[1]), Some(Diff::Working));
+        assert_eq!(Mode::Staged.diff(&files[1]), Some(Diff::Index));
+        assert_eq!(Mode::All.diff(&files[2]), Some(Diff::Working));
+        assert_eq!(Mode::Staged.diff(&files[2]), None);
+        assert_eq!(Mode::Unstaged.diff(&files[0]), None);
+        assert_eq!(Mode::All.diff(&files[3]), None);
+        assert!(files.iter().all(|f| Mode::History.diff(f).is_none()));
+    }
     #[test]
     fn file_scope_and_rename_search_preserve_original_indices_and_literal_paths() {
         let files: Vec<ChangedFile> = serde_json::from_value(json!([

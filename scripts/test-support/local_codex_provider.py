@@ -64,7 +64,18 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.wfile.write(first)
         self.wfile.flush()
         time.sleep(getattr(self.server, 'stream_delay', 0))
-        self.wfile.write(last)
+        if ledger:
+            # Only installed native tests hold a partial reply open. A lost
+            # test driver must not leave the HTTP handler waiting forever.
+            gate = Path(ledger).with_name(f'hold-reply-{sequence}')
+            deadline = time.monotonic() + 40
+            while gate.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+        try:
+            self.wfile.write(last)
+        except (BrokenPipeError, ConnectionResetError):
+            # A real interrupt can close this connection before the tail.
+            pass
 
 
 def prepare_profile(directory, port, workspace=None):

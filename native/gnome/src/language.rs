@@ -77,6 +77,13 @@ pub fn set(preference: &str, system: &str) -> Result<(), String> {
     CHINESE.store(language == "zh-CN", Ordering::Relaxed);
     Ok(())
 }
+pub fn current_locale() -> &'static str {
+    if CHINESE.load(Ordering::Relaxed) {
+        "zh-CN"
+    } else {
+        "en-US"
+    }
+}
 pub fn tr(source: &str) -> String {
     format(source, &[])
 }

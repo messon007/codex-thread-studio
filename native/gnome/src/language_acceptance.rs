@@ -169,7 +169,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
         .ok_or("Settings did not open")?;
     let controls = settings.smoke_language();
     let appearance = settings.smoke_appearance();
-    until(|| appearance.may_close() && appearance.dialog.is_mapped()).await?;
+    until(|| appearance.may_close() && appearance.controls_page.is_mapped()).await?;
     controls.smoke_select(1);
     if settings.may_close() {
         return Err("Unapplied language choice can be discarded without a close guard".into());
@@ -214,19 +214,20 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     {
         return Err("Language switching translated queued-message content as a UI label".into());
     }
-    let has_row = |dialog: &adw::PreferencesDialog, title: &str| {
-        find(dialog.upcast_ref(), &|w| {
+    let has_row = |dialog: &gtk::Widget, title: &str| {
+        find(dialog, &|w| {
             w.clone()
                 .downcast::<adw::PreferencesRow>()
                 .is_ok_and(|row| row.title() == title)
         })
         .is_some()
     };
-    if appearance.dialog.title() != "字体与阅读布局" || !has_row(&appearance.dialog, "阅读宽度")
+    if appearance.controls_page.title() != "字体排版"
+        || !has_row(appearance.controls_page.upcast_ref(), "阅读宽度")
     {
         return Err("Existing appearance controls did not follow the language change".into());
     }
-    let markdown = find(appearance.dialog.upcast_ref(), &|w| {
+    let markdown = find(appearance.controls_page.upcast_ref(), &|w| {
         w.clone()
             .downcast::<adw::ComboRow>()
             .is_ok_and(|row| row.title() == "Markdown 布局")
@@ -250,11 +251,10 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     }
     glib::timeout_future(Duration::from_millis(350)).await;
     crate::window_capture::capture(&ui.window, &directory.join("language-appearance.png")).await?;
-    appearance.dialog.close();
-    until(|| !appearance.dialog.is_mapped()).await?;
     let browser = settings.smoke_browser();
     until(|| browser.may_close() && browser.dialog.is_mapped()).await?;
-    if browser.dialog.title() != "浏览器导航" || !has_row(&browser.dialog, "允许本机地址")
+    if browser.dialog.title() != "浏览器导航"
+        || !has_row(browser.dialog.upcast_ref(), "允许本机地址")
     {
         return Err("New browser permission controls did not use the selected language".into());
     }
@@ -269,7 +269,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     until(|| !visibility.dialog.is_mapped()).await?;
     let shared = settings.smoke_shared();
     until(|| shared.may_close() && shared.dialog.is_mapped()).await?;
-    if shared.dialog.title() != "共享目录" || !has_row(&shared.dialog, "文件夹绝对路径")
+    if shared.dialog.title() != "共享目录" || !has_row(shared.dialog.upcast_ref(), "文件夹绝对路径")
     {
         return Err("Shared directory controls did not use the selected language".into());
     }
@@ -279,7 +279,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
     if notifications.group.title() != "通知" || notifications.row.title() != "桌面通知" {
         return Err("Notification controls did not follow the selected language".into());
     }
-    settings.dialog.set_visible_page_name("appearance");
+    settings.stack.set_visible_child_name("appearance");
     until(|| settings.dialog.is_mapped()).await?;
     glib::timeout_future(Duration::from_millis(350)).await;
     crate::window_capture::capture(&ui.window, &directory.join("language-chinese.png")).await?;
@@ -325,7 +325,7 @@ pub(super) async fn run(ui: &Rc<Ui>, directory: &Path) -> Result<Value, String> 
             "Language switching changed or implicitly saved the queued-message draft".into(),
         );
     }
-    if appearance.dialog.title() != "Fonts and reading layout"
+    if appearance.controls_page.title() != "Typography"
         || browser.dialog.title() != "Browser navigation"
         || visibility.dialog.title() != "Session visibility"
         || shared.dialog.title() != "Shared folders"

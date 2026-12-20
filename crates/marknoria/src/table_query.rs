@@ -205,7 +205,7 @@ fn build_input(
                 "SQL input preparation cancelled or exceeded 15 seconds",
             ));
         }
-        let html = crate::read_page(parent, index, page)?;
+        let html = crate::read_cached_page(parent, index, page, crate::NATIVE_TABLE_BYTES)?;
         let dom = kuchikiki::parse_html().one(html);
         for row in dom.select("tbody tr").map_err(|_| error("Invalid table"))? {
             number += 1;

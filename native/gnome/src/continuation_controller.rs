@@ -20,9 +20,6 @@ impl Ui {
         let state = self.state.borrow();
         let thread = state.selected.as_ref()?;
         let key = format!("{}:{}", state.backend, thread.id);
-        if state.releases.blocked(&key) {
-            return None;
-        }
         let queue = state.queues.entries.get(&key)?;
         if !state.ready
             || !state.history_verified
@@ -56,10 +53,7 @@ impl Ui {
         } else {
             state.default_model.clone()
         };
-        let mut options = state.options.clone();
-        if options.service_tier.is_empty() {
-            options.service_tier = state.session_tier.clone();
-        }
+        let options = state.options.clone();
         Some(crate::continuation::Request {
             context: crate::translation::Context {
                 backend,

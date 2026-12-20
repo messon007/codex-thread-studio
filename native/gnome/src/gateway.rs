@@ -19,6 +19,25 @@ use url::Url;
 
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
+/// Reserve once for sized local responses. Streaming and chunked replies
+/// still enforce the same cap independently of the declared length.
+async fn bounded_body(response: reqwest::Response, limit_error: &str) -> Result<Vec<u8>, String> {
+    let length = response.content_length().unwrap_or(0);
+    if length > MAX_RESPONSE_BYTES as u64 {
+        return Err(limit_error.into());
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.without_url().to_string())?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(limit_error.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone)]
 pub struct Api {
     retired: Arc<AtomicBool>,
@@ -281,21 +300,8 @@ impl Api {
             .map_err(|e| format!("Gateway request failed: {}", e.without_url()))?;
         let status = response.status();
         let headers = response.headers().clone();
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
-        {
-            return Err("Gateway response exceeds the native view limit".into());
-        }
-        let mut bytes = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| e.without_url().to_string())?;
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                return Err("Gateway response exceeds the native view limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes =
+            bounded_body(response, "Gateway response exceeds the native view limit").await?;
         Ok((status, bytes, headers))
     }
 
@@ -343,15 +349,7 @@ impl Api {
             .map_err(|e| e.without_url().to_string())?;
         let status = response.status();
         let headers = response.headers().clone();
-        let mut stream = response.bytes_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| e.without_url().to_string())?;
-            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err("Image response exceeds its budget".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = bounded_body(response, "Image response exceeds its budget").await?;
         if !status.is_success() {
             return Err(response_error(
                 status,

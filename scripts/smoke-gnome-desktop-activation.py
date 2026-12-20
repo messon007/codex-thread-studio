@@ -148,10 +148,13 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
             raise RuntimeError('Notification center entry was not keyboard reachable')
         keys([0xff0d])
 
-    def assistive_controls(client, composer):
+    def assistive_controls(client, composer, offset):
         # Ordinary GTK focus and keyboard actions, observed by actual Orca.
         def announced(value):
-            return any('SPEECH OUTPUT:' in line and value in line for line in orca_debug.read_text().splitlines())
+            # Only accept speech from this step, never earlier focus changes.
+            with orca_debug.open('rb') as log:
+                log.seek(offset)
+                return any(b'SPEECH OUTPUT:' in line and value.encode() in line for line in log)
         leave_overview();owned.focus_only_window()
         for _ in range(100):
             composer.clear_cache()
@@ -159,8 +162,9 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
             current=client.find(lambda n:n.get_state_set().contains(client.api.StateType.FOCUSED))
             keys([0xffe3,0xff09] if current and current.get_role_name()=='text' else [0xff09])
         else:raise RuntimeError('Composer is not keyboard reachable with Orca')
-        until('Orca announces native composer',lambda:announced('Write a message'))
+        until('Orca announces native composer',lambda:announced(composer.get_name()))
         assert client.contents(composer)==DRAFT
+        offset=orca_debug.stat().st_size
         client.click('Main menu')
         target=client.wait('named Settings action',lambda:client.find(lambda n:n.get_name()=='Settings…' and n.get_role_name()=='menu item' and client.showing(n)))
         assert not client.find(lambda n:n.get_role_name()=='menu item' and client.showing(n) and not n.get_name())
@@ -170,11 +174,11 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
             if target.get_state_set().contains(client.api.StateType.FOCUSED):break
             keys([0xff54])
         else:raise RuntimeError('Settings action is not keyboard reachable with Orca')
-        until('Orca announces Settings menu item',lambda:announced('Settings'))
+        until('Orca announces Settings menu item',lambda:announced(target.get_name()))
         keys([0xff0d])
         client.wait('Settings opened through keyboard',lambda:client.contains_text('Appearance'))
         keys([0xff1b])
-        client.wait('Settings closed through keyboard',lambda:client.text('Launcher response'))
+        client.wait('Settings closed through keyboard',lambda:not client.contains_text('Appearance') and client.text('Launcher response'))
         assert client.contents(composer)==DRAFT
         shell_results.update(realOrca=True,silentSpeechModule=True,orcaComposerAnnouncement=True,
             orcaNamedMenuAnnouncement=True,keyboardSettingsActivation=True,keyboardSettingsDismissal=True)
@@ -263,6 +267,7 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         client.wait('open forwarded document', lambda: client.contains_text('Desktop activation document 中文😀'))
         assert peer().pid == first.pid, 'File activation created another application'
         assert client.contents(composer) == DRAFT
+        speech_offset=orca_debug.stat().st_size if orca_debug is not None else 0
         client.click('Close document')
         client.wait('forwarded document actually closed',lambda:not client.find(lambda n:n.get_name()=='Close document' and client.showing(n)))
         client.wait('conversation restored', lambda: client.text('Launcher response'))
@@ -274,7 +279,7 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
                 lambda path:desktop.launch([Gio.File.new_for_path(str(path))],None))
             shell_results['displayScaling']=dict(samples=len(display_result['samples']),sourceUnchanged=True,draftRetained=True)
         if orca_debug is not None:
-            assistive_controls(client,composer)
+            assistive_controls(client,composer,speech_offset)
         if interactions:
             notification_controls(client,composer)
         phases.append(dict(coldActivate=True, serviceMode=True, readyMs=ready_ms, liveOpenSameProcess=True,
@@ -303,10 +308,10 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         client = Client(second)
         client.wait('cold opened document', lambda: client.contains_text('Desktop activation document 中文😀'))
         ready_ms = round((time.monotonic()-start)*1000)
-        client.click('Source')
+        client.reading_mode('Source')
         client.wait('exact original Source', lambda: client.find(lambda n:
             client.showing(n) and n.get_role_name() == 'text' and client.contents(n) == SOURCE))
-        client.click('Preview')
+        client.reading_mode('Preview')
         client.wait('Preview restored', lambda: client.contains_text('Desktop activation document 中文😀'))
         phases.append(dict(coldOpen=True, serviceMode=True, readyMs=ready_ms, exactSource=True,
             previewSourceSwitch=True, pid=second.pid))

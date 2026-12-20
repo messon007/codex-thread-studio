@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Check a separately delivered, fixed MarkNoria GTK SDK against Studio on Wayland."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS / "test-support"))
+from private_wayland import isolated_environment
+import long_cell
+
+VERIFIER = "dd7ce51f9e514a379974a0819cdb92e69c05bc119c7ecf3e6e36149e9787fe3b"
+SOURCE = "685fb8a694f5b4e198d730b161f8e0eb032b5fc5aed203f78cc4071abcc9ec8e"
+REVISION = "667e3ec0beee0a3c0a64269a5173fd7908ac8284"
+
+
+# Reviewed experiment, applied only to the verified temporary extraction.
+# No patch is distributed with Studio or used by the default check.
+EXPERIMENT = "066fe829c3b79402677f2cbb1f3113603a09995114ccac9336a0c1aa7ad662f0"
+
+
+def prepare(delivery, root, experiment=None):
+    verifier = root / "verify-reader-package.py"
+    shutil.copyfile(delivery / verifier.name, verifier)
+    if hashlib.sha256(verifier.read_bytes()).hexdigest() != VERIFIER:
+        raise RuntimeError("Unexpected verifier")
+    archive = delivery / "gtk-source-667e3ec.tar.gz"
+    result = subprocess.check_output([
+        sys.executable, "-I", str(verifier), "--archive", str(archive),
+        "--sha256", SOURCE, "--kind", "gtk-reader", "--extract", str(root / "package")
+    ])
+    report = json.loads(result)
+    if not report["ok"] or report["revision"] != REVISION or report["archiveSha256"] != SOURCE:
+        raise RuntimeError("Unexpected SDK revision")
+    if experiment:
+        patch = experiment.read_bytes()
+        if hashlib.sha256(patch).hexdigest() != EXPERIMENT:
+            raise RuntimeError("Unexpected SDK experiment")
+        subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                       input=patch, cwd=root / "package/marknoria-gtk", check=True)
+    # Keep Studio's binding versions in a separate manifest.
+    bindings = root / "bindings"
+    bindings.mkdir()
+    (bindings / "Cargo.toml").write_text("""[package]
+name = "studio-gtk-compatible"
+version = "0.0.0"
+edition = "2024"
+[features]
+standalone = []
+ui-checks = []
+[lib]
+path = "../package/marknoria-gtk/native/linux/src/lib.rs"
+[dependencies]
+marknoria = { path = "../package/marknoria-gtk", default-features = false, features = ["syntax-full", "diagram-png"] }
+serde_json = "1.0.151"
+regex = "=1.13.1"
+gtk4 = { version = "=0.11.5", features = ["v4_14"] }
+libadwaita = { version = "=0.9.2", features = ["v1_7"] }
+sourceview5 = { version = "=0.11.2", features = ["v5_6"] }
+""")
+    host = root / "combined"
+    (host / "src").mkdir(parents=True)
+    studio = json.dumps(str(SCRIPTS.parent / "native/gnome"), ensure_ascii=False)
+    (host / "Cargo.toml").write_text(f"""[package]
+name = "studio-consumer-probe"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+codex-thread-studio-gnome = {{ path = {studio} }}
+marknoria-gtk = {{ package = "studio-gtk-compatible", path = "../bindings" }}
+""")
+    shutil.copyfile(SCRIPTS / "test-support/marknoria-host.rs", host / "src/main.rs")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("delivery", type=Path, help="Verified M4 handoff directory")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--long-table", action="store_true", help="Generate a large UTF-8 table row and check its neighbors")
+    source.add_argument("--document", type=Path, help="Test a private copy of a Markdown file with headings")
+    parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
+    parser.add_argument("--verify-table-line", type=int, action="append", default=[], metavar="LINE",
+                        help="Compare a plain pipe row, including <br>, with both SDK projections (repeatable)")
+    parser.add_argument("--snapshots", type=Path, help="New private output directory for four reader widths")
+    parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
+    parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
+    args = parser.parse_args()
+    if args.cell_dialog and (not args.long_table or args.line not in (None, 6)):
+        parser.error("--cell-dialog requires --long-table targeting line 6")
+    if args.line is None:
+        args.line = 6 if args.long_table else 7
+    if args.long_table:
+        args.verify_table_line.extend((5, 6, 7))
+    checks = sorted(set(args.verify_table_line))
+    if args.line < 1 or any(line < 1 for line in checks) or len(checks) > 32:
+        parser.error("Expected positive lines and at most 32 table checks")
+    if args.snapshots and args.snapshots.exists():
+        parser.error("Use a new output directory")
+    if args.document and (not args.document.is_file() or args.document.stat().st_size > 64 * 1024**2):
+        parser.error("Expected a regular file up to 64 MiB")
+    with tempfile.TemporaryDirectory(prefix="studio-sdk-") as scratch:
+        root = Path(scratch).resolve()
+        prepare(args.delivery.resolve(), root, args.experiment)
+        target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
+        build = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_PROFILE_DEV_DEBUG="0")
+        cargo = ["cargo", "build", "--offline", "--locked", "-j", "2"]
+        subprocess.run([*cargo, "--features", "gnome", "--bin", "marknoria-native-worker"],
+                       cwd=root / "package/marknoria-gtk", env=build, check=True)
+        host = root / "combined"
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=host, env=build, check=True)
+        subprocess.run(cargo, cwd=host, env=build, check=True)
+        home = root / "home"
+        home.mkdir()
+        fixture = home / "review.md"
+        if args.document:
+            shutil.copyfile(args.document, fixture)
+        elif args.long_table:
+            fixture.write_bytes(long_cell.document())
+        else:
+            fixture.write_text("# Project review\n\n| Stage | State |\n| --- | --- |\n| GTK | Ready |\n\n## Details\n\nSource anchor\n")
+        fixture.chmod(0o400)
+        with fixture.open("rb") as source:
+            original = hashlib.file_digest(source, "sha256").digest()
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+                   XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
+                   GDK_BACKEND="wayland", GIO_USE_VFS="local", GIO_USE_VOLUME_MONITOR="unix")
+        env.pop("STUDIO_SDK_CAPTURE", None)
+        env.pop("STUDIO_SDK_CELL_DIALOG", None)
+        driver = [sys.executable, str(Path(long_cell.__file__).resolve())] if args.cell_dialog else []
+        if args.snapshots:
+            env["STUDIO_SDK_CAPTURE"] = "1"
+        with isolated_environment(env, headless=True) as private:
+            subprocess.run([
+                "dbus-run-session", "--", "mutter", "--headless", "--wayland", "--no-x11",
+                "--wayland-display", "studio-sdk", "--virtual-monitor", "1600x1000", "--",
+                "env", "G_DEBUG=fatal-criticals", *driver, str(target / "debug/studio-consumer-probe"),
+                str(target / "debug/marknoria-native-worker"), str(args.line), *map(str, checks)
+            ], cwd=home, env=private, timeout=60, check=True)
+        if args.cell_dialog and (home / "dialog-verified").read_text() != str(len(long_cell.value().encode())):
+            raise RuntimeError("Incomplete clipboard check")
+        if (home / "probe-completed").read_text() != str(args.line):
+            raise RuntimeError("Incomplete host run")
+        with fixture.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").digest() != original:
+                raise RuntimeError("Fixture changed")
+        if args.snapshots:
+            args.snapshots.mkdir(mode=0o700)
+            for width in (700, 500, 420, 920):
+                name = f"review-{width}.png"
+                shutil.copyfile(home / name, args.snapshots / name)
+        print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
+                          "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
+                          "sourceLine": args.line, "bytes": fixture.stat().st_size}))
+
+
+if __name__ == "__main__":
+    main()

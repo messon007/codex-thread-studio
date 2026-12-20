@@ -60,32 +60,20 @@ async fn navigation_updates(ui: &Rc<Ui>, root: &Path, phase: &str) -> Result<Str
 }
 async fn open(ui: &Rc<Ui>, id: &str, root: &Path) -> Result<(), String> {
     until("header row", || {
-        (0..ui.transcript.n_items()).any(|n| {
-            ui.transcript
-                .item(n)
-                .and_downcast::<glib::BoxedAnyObject>()
-                .is_some_and(|v| {
-                    let r = v.borrow::<crate::chat_ui::Row>();
-                    r.item.id == id && r.part == crate::chat_ui::Part::Header
-                })
-        })
+        crate::chat_ui::reveal_item(&ui.transcript, id, None).is_some()
     })
     .await?;
-    let mut header = None;
-    let mut token = None;
-    for n in 0..ui.transcript.n_items() {
-        let v = ui
-            .transcript
-            .item(n)
-            .and_downcast::<glib::BoxedAnyObject>()
-            .unwrap();
-        let r = v.borrow::<crate::chat_ui::Row>();
-        if r.item.id == id && r.part == crate::chat_ui::Part::Header {
-            header = Some(n);
-            token = r.item.output.as_ref().map(|s| s.token.clone());
-            break;
-        }
-    }
+    let header = crate::chat_ui::reveal_item(&ui.transcript, id, None);
+    let token = header
+        .and_then(|index| ui.transcript.item(index))
+        .and_downcast::<glib::BoxedAnyObject>()
+        .and_then(|obj| {
+            obj.borrow::<crate::chat_ui::Row>()
+                .item
+                .output
+                .as_ref()
+                .map(|s| s.token.clone())
+        });
     let token = token.ok_or_else(|| format!("No complete source retained for {id}"))?;
     if id == "oc-user" {
         // A live/history reconciliation can queue a follow-tail idle just
@@ -288,7 +276,7 @@ pub async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         .iter()
         .position(|b| b.id == backend.id)
         .ok_or("Backend selector target missing")?;
-    ui.backend.set_selected(index as u32);
+    ui.switch_registered(index);
     until("OpenCode catalog", || {
         ui.state.borrow().ready
             && ui

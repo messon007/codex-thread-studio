@@ -14,6 +14,7 @@ pub struct Metrics {
     pub height: f64,
     pub baseline: f64,
     pub em: f64,
+    pub inherit_ink: bool,
 }
 impl Metrics {
     pub fn from_svg(svg: &str) -> Result<Self, String> {
@@ -43,6 +44,7 @@ impl Metrics {
             height: *height,
             baseline: *baseline,
             em: *em,
+            inherit_ink: false,
         })
     }
 }

@@ -59,7 +59,12 @@ impl Ui {
         self.mcp_disconnected(&backend, generation);
         self.agents_disconnected(&backend, generation);
         self.state.borrow_mut().backend_ready.remove(&backend);
-        self.state.borrow_mut().releases.lost(Some(&backend));
+        self.provider_available(&backend, false);
+        self.state.borrow_mut().other_catalogs.remove(&backend);
+        if self.state.borrow().backend == backend {
+            self.state.borrow_mut().create_after_connect = None;
+        }
+        self.state.borrow_mut().tiers.clear_backend(&backend);
         self.state.borrow_mut().shells.disconnected(Some(&backend));
         self.state.borrow_mut().images.disconnected(Some(&backend));
         self.state.borrow_mut().queues.pause_backend(
@@ -90,6 +95,7 @@ impl Ui {
             self.error(&error);
             self.update_composer();
         } else {
+            self.render_sessions();
             self.toast_error(&format!("{backend}: {error}"));
         }
     }

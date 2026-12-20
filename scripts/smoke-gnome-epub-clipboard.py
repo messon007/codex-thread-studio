@@ -27,7 +27,7 @@ def main():
                     content=content.replace(b'<p id="copy">Needle and native text selection.</p>', '<pre id="copy">Needle <em>中文😀</em> trailing </pre>'.encode())
                 new.writestr(item,content)
         backend=runtime.CODEX.replace("    elif method=='thread/read':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,{'data':[],'nextCursor':None})\n    elif method=='thread/read':")
-        for name,code in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:file=root/name;file.write_text(code);file.chmod(0o700)
+        for name,code in [('fake-codex.py',backend),('fake-opencode.py',runtime.IDLE_OPENCODE)]:file=root/name;file.write_text(code);file.chmod(0o700)
         env=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_EPUB_CLIPBOARD='1',STUDIO_OWNED_MUTTER_INPUT='1')
         command=[shutil.which('mutter') or 'mutter','--headless','--wayland','--no-x11','--wayland-display','studio-test','--virtual-monitor','1600x1000','--']
         with isolated_environment(env,headless=True) as private:subprocess.run(['dbus-run-session','--',*command,sys.executable,str(Path(__file__).resolve()),native,gateway,'--private-root',str(root)],cwd=root,env=private,check=True,timeout=150)

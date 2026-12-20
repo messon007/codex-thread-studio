@@ -115,10 +115,45 @@ impl Ui {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            weak.upgrade()
-                .map(|ui| ui.composer_tools.key(key, state))
-                .unwrap_or(glib::Propagation::Proceed)
+        keys.connect_key_pressed(move |controller, key, _, state| {
+            use gtk::gdk::{Key, ModifierType};
+            let Some(ui) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter) {
+                return ui.composer_tools.key(key, state);
+            }
+            let ctrl = state.contains(ModifierType::CONTROL_MASK);
+            let shift = state.contains(ModifierType::SHIFT_MASK);
+            if state.intersects(
+                ModifierType::ALT_MASK | ModifierType::SUPER_MASK | ModifierType::META_MASK,
+            ) || (shift && !ctrl)
+            {
+                return glib::Propagation::Proceed;
+            }
+            // GtkTextView inserts a newline in its own key handler. Offer
+            // consumed keys to its IM context first, including candidate
+            // acceptance that synchronously ends preedit in the filter.
+            let composing = ui.composer_tools.preedit.get();
+            if controller
+                .current_event()
+                .is_some_and(|event| ui.composer.im_context_filter_keypress(event))
+                || composing
+                || ui.composer_tools.preedit.get()
+            {
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift {
+                ui.start_continuation();
+            } else if ui
+                .composer_tools
+                .key(key, state - ModifierType::CONTROL_MASK)
+                == glib::Propagation::Proceed
+                && ui.send.is_sensitive()
+            {
+                ui.submit();
+            }
+            glib::Propagation::Stop
         });
         self.composer.add_controller(keys);
         let weak = Rc::downgrade(self);

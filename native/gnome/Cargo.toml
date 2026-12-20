@@ -13,6 +13,7 @@ description = "Native GTK4/libadwaita frontend for Codex Thread Studio"
 ammonia = "=4.2.4"
 html5gum = "=0.8.4"
 base64 = "0.23.1"
+bytes = "1.12.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 getrandom = "0.4.3"
 libc = "0.2"

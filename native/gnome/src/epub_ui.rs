@@ -24,13 +24,49 @@ const MAX_COPY_BYTES: usize = 2 * 1024 * 1024;
 #[path = "epub_copy_smoke.rs"]
 mod copy_smoke;
 const CSP:&str="default-src 'none'; script-src 'none'; style-src 'unsafe-inline' studio-epub:; img-src studio-epub: data:; font-src studio-epub: data:; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+// A chat owns the location it last showed, even when another chat is
+// reading the same edition. The shared per-book bookmark remains the
+// starting point for a new visit. Never cache a WebView or a book lease.
+#[derive(Clone)]
+pub(crate) struct Visit {
+    root: String,
+    path: String,
+    location: Option<Location>,
+}
+
+#[derive(Clone)]
+struct Location {
+    reading: epub::Reading,
+    chapter: usize,
+    href: String,
+    end: bool,
+    outline_offset: f64,
+    query: String,
+    search_open: bool,
+    case: bool,
+}
+
+impl Location {
+    fn matches(&self, book: &epub::Book) -> bool {
+        !book.hash.is_empty()
+            && self.reading.book_hash == book.hash
+            && self.reading.root == book.root
+            && self.reading.path == book.path
+            && self.chapter < book.spine.len()
+            && !self.href.is_empty()
+            && self.href.len() <= 8192
+    }
+}
+
 struct OpenTarget {
+    visit: Option<Box<Visit>>,
     root: String,
     path: String,
     comment: Option<(crate::annotations::EpubAnchor, String)>,
 }
 #[derive(Default)]
 struct State {
+    visit: Option<Box<Visit>>,
     generation: u64,
     serial: u64,
     document_epoch: u64,
@@ -60,12 +96,16 @@ pub struct Epub {
     pub widget: adw::ToolbarView,
     parent: glib::WeakRef<adw::ApplicationWindow>,
     sender: mpsc::Sender<Command>,
-    title: adw::WindowTitle,
+    title: crate::workspace_header::FileHeading,
     content: gtk::Stack,
     placeholder: adw::StatusPage,
     sidebar: gtk::Revealer,
     toc: gtk::StringList,
     toc_view: gtk::ListView,
+    outline_offset: crate::viewport::ListPosition,
+    // WebKit find jumps to the first hit. Preserve the CFI on restore
+    // until the user edits the query or explicitly asks to find a match.
+    find_pending: Cell<bool>,
     position: gtk::Entry,
     position_display: RefCell<String>,
     total: gtk::Label,
@@ -255,6 +295,7 @@ impl Epub {
             )
             .await;
         capture("epub-reader.png");
+        self.search_toggle.set_active(true);
         self.search.set_text("Needle");
         let found = Rc::new(Cell::new(false));
         let check = found.clone();
@@ -267,6 +308,7 @@ impl Epub {
         until(|| found.get()).await?;
         self.search.set_text("");
         self.find();
+        self.search_toggle.set_active(false);
         glib::timeout_future(std::time::Duration::from_millis(300)).await;
         self.copy.clipboard().set_text("native-epub-copy-sentinel");
         let sentinel = self
@@ -416,6 +458,25 @@ impl Epub {
             (state.root.clone(), state.path.clone())
         };
         drop(web);
+        let page = "({page:Math.round(scrollX/innerWidth)})";
+        let prior = inspect(self, page).await?;
+        self.resume_visit(self.session_visit());
+        until(|| {
+            let state = self.state.borrow();
+            state.ready
+                && state.current == 1
+                && state.reading.as_ref().is_some_and(|r| {
+                    r.theme == "dark" && (r.font_scale - 1.2).abs() < 0.001 && r.flow == "paginated"
+                })
+        })
+        .await?;
+        glib::timeout_future(std::time::Duration::from_millis(300)).await;
+        let resumed = inspect(self, page).await?;
+        if prior["page"].as_i64().unwrap_or(0) < 1 || prior != resumed {
+            return Err(format!(
+                "Paginated visit changed page: {prior} -> {resumed}"
+            ));
+        }
         self.open(&root, &path);
         self.open(&root, &path);
         self.open(&root, &path);
@@ -430,7 +491,7 @@ impl Epub {
         })
         .await?;
         Ok(
-            json!({"ok":copy_error.is_none(),"clipboardError":copy_error,"openMs":open_ms,"styles":true,"unicode":true,"scriptIsolation":true,"copy":copied,"chapterEntry":true,"contents":true,"hiddenAnchor":true,"rapidReplacement":true,"paged":true,"theme":true,"font":true,"search":true}),
+            json!({"ok":copy_error.is_none(),"clipboardError":copy_error,"openMs":open_ms,"styles":true,"unicode":true,"scriptIsolation":true,"copy":copied,"chapterEntry":true,"contents":true,"hiddenAnchor":true,"sessionVisit":true,"rapidReplacement":true,"paged":true,"theme":true,"font":true,"search":true}),
         )
     }
     #[cfg(debug_assertions)]
@@ -517,43 +578,34 @@ impl Epub {
     }
     pub fn new(parent: &adw::ApplicationWindow, sender: mpsc::Sender<Command>) -> Rc<Self> {
         let widget = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        let title = adw::WindowTitle::new("EPUB", "");
-        header.set_title_widget(Some(&title));
+        let header = crate::workspace_header::row();
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let title = crate::workspace_header::FileHeading::new("EPUB");
         let open = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .tooltip_text("Open EPUB")
             .build()
             .ui_text("tooltip-text", "Open EPUB");
-        header.pack_start(&open);
-        let close = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Close EPUB")
-            .build()
-            .ui_text("tooltip-text", "Close EPUB");
-        header.pack_end(&close);
+        header.append(&open);
+        header.append(&title.widget);
+        let close = crate::workspace_header::close_button().ui_text("tooltip-text", "Close EPUB");
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Reload EPUB")
             .build()
             .ui_text("tooltip-text", "Reload EPUB");
-        header.pack_end(&reload);
         let comment = gtk::Button::builder()
             .icon_name("insert-text-symbolic")
             .tooltip_text("Comment on selected passage")
             .focus_on_click(false)
             .build()
             .ui_text("tooltip-text", "Comment on selected passage");
-        header.pack_end(&comment);
         let translate = gtk::Button::builder()
             .icon_name("preferences-desktop-locale-symbolic")
             .tooltip_text("Translate selected text")
             .focus_on_click(false)
             .build();
         crate::i18n_ui::bind(&translate, "tooltip-text", "Translate selected text");
-        header.pack_end(&translate);
         let settings = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text("Reading settings")
@@ -562,27 +614,32 @@ impl Epub {
         // A menu button otherwise derives its accessible name from the open
         // popover's contents, changing its identity as options are selected.
         i18n_ui::accessible_label(&settings, "Reading settings");
-        header.pack_end(&settings);
         let contents = gtk::ToggleButton::builder()
             .icon_name("view-list-symbolic")
             .tooltip_text("Contents")
             .build()
             .ui_text("tooltip-text", "Contents");
-        header.pack_end(&contents);
         let find = gtk::ToggleButton::builder()
             .icon_name("edit-find-symbolic")
             .tooltip_text("Search this section (Ctrl+F)")
             .build()
             .ui_text("tooltip-text", "Search this section (Ctrl+F)");
-        header.pack_end(&find);
         let copy = gtk::Button::builder()
             .icon_name("edit-copy-symbolic")
             .tooltip_text("Copy selected text")
             .build()
             .ui_text("tooltip-text", "Copy selected text");
         copy.set_focus_on_click(false);
-        header.pack_end(&copy);
-        widget.add_top_bar(&header);
+        actions.append(&copy);
+        actions.append(&find);
+        actions.append(&contents);
+        header.append(&settings);
+        actions.append(&translate);
+        actions.append(&comment);
+        actions.append(&reload);
+        header.append(&crate::workspace_header::actions(&actions));
+        header.append(&close);
+        widget.add_top_bar(&crate::workspace_header::finish(&header));
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search this section")
             .hexpand(true)
@@ -670,14 +727,13 @@ impl Epub {
             .sync_create()
             .build();
         sidebar.set_transition_type(gtk::RevealerTransitionType::SlideRight);
-        sidebar.set_child(Some(
-            &gtk::ScrolledWindow::builder()
-                .width_request(240)
-                .max_content_width(320)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&toc_view)
-                .build(),
-        ));
+        let outline = gtk::ScrolledWindow::builder()
+            .width_request(240)
+            .max_content_width(320)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&toc_view)
+            .build();
+        sidebar.set_child(Some(&outline));
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&sidebar);
         content.set_hexpand(true);
@@ -764,6 +820,8 @@ impl Epub {
             sidebar,
             toc,
             toc_view,
+            outline_offset: crate::viewport::ListPosition::new(&outline),
+            find_pending: Cell::new(false),
             position,
             position_display: RefCell::new(String::new()),
             total,
@@ -849,8 +907,12 @@ impl Epub {
         find.connect_toggled(move |button| {
             if let Some(reader) = weak.upgrade() {
                 search_reveal.set_reveal_child(button.is_active());
+                if reader.updating.get() {
+                    return;
+                }
                 if button.is_active() {
                     reader.search.grab_focus();
+                    reader.find();
                 } else if let Some(web) = reader.surface.borrow().as_ref() {
                     if let Some(find) = web.find_controller() {
                         find.search_finish();
@@ -935,9 +997,31 @@ impl Epub {
             }
         });
         let weak = Rc::downgrade(&reader);
+        reader.search.connect_stop_search(move |_| {
+            if let Some(reader) = weak.upgrade() {
+                reader.search_toggle.set_active(false);
+            }
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.search.connect_changed(move |_| {
+            if let Some(reader) = weak.upgrade() {
+                if !reader.updating.get() {
+                    reader.find_pending.set(false);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&reader);
         reader.search.connect_search_changed(move |_| {
             if let Some(reader) = weak.upgrade() {
-                reader.find();
+                if !reader.find_pending.get() {
+                    reader.find();
+                }
+            }
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.search.connect_activate(move |_| {
+            if let Some(reader) = weak.upgrade() {
+                reader.find_step(true);
             }
         });
         let weak = Rc::downgrade(&reader);
@@ -950,16 +1034,7 @@ impl Epub {
             let weak = Rc::downgrade(&reader);
             button.connect_clicked(move |_| {
                 if let Some(reader) = weak.upgrade() {
-                    if let Some(web) = reader.surface.borrow().as_ref() {
-                        let Some(find) = web.find_controller() else {
-                            return;
-                        };
-                        if forward {
-                            find.search_next();
-                        } else {
-                            find.search_previous();
-                        }
-                    }
+                    reader.find_step(forward);
                 }
             });
         }
@@ -1027,6 +1102,7 @@ impl Epub {
     }
     pub fn open(self: &Rc<Self>, root: &str, path: &str) {
         self.open_target(OpenTarget {
+            visit: None,
             root: root.into(),
             path: path.into(),
             comment: None,
@@ -1034,6 +1110,7 @@ impl Epub {
     }
     pub fn open_comment(self: &Rc<Self>, anchor: crate::annotations::EpubAnchor, excerpt: &str) {
         self.open_target(OpenTarget {
+            visit: None,
             root: anchor.root.clone(),
             path: anchor.file_path.clone(),
             comment: Some((anchor, excerpt.into())),
@@ -1066,19 +1143,12 @@ impl Epub {
                 root: target.root.clone(),
                 path: target.path.clone(),
                 comment: target.comment,
+                visit: target.visit,
                 ..State::default()
             };
         }
         self.reset_position();
-        i18n_ui::literal(
-            &self.title,
-            "title",
-            std::path::Path::new(&target.path)
-                .file_name()
-                .and_then(|v| v.to_str())
-                .unwrap_or("EPUB"),
-        );
-        i18n_ui::literal(&self.title, "subtitle", &target.path);
+        self.title.file(Some(&target.root), &target.path, None);
         i18n_ui::bind(&self.placeholder, "title", "Opening EPUB…");
         self.placeholder.set_description(None);
         self.content.set_visible_child_name("placeholder");
@@ -1106,6 +1176,7 @@ impl Epub {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.ready = false;
+            state.visit = None;
             state.recovering = false;
             state.resume_pending = false;
             state.id.take()
@@ -1128,6 +1199,15 @@ impl Epub {
         self.cancel_assets();
         self.state.borrow_mut().book = None;
         self.state.borrow_mut().reading = None;
+        self.updating.set(true);
+        self.search_toggle.set_active(false);
+        self.search.set_text("");
+        self.case.set_active(false);
+        self.find_pending.set(false);
+        self.sidebar.set_reveal_child(false);
+        self.outline_offset.reset();
+        self.toc.splice(0, self.toc.n_items(), &[]);
+        self.updating.set(false);
         self.content.set_visible_child_name("placeholder");
         self.controls();
     }
@@ -1135,6 +1215,66 @@ impl Epub {
     pub fn smoke_ready(&self) -> bool {
         self.state.borrow().ready
     }
+    pub(crate) fn session_visit(&self) -> Box<Visit> {
+        if let Some(next) = self.pending_open.borrow().as_ref() {
+            return next.visit.clone().unwrap_or_else(|| {
+                Box::new(Visit {
+                    root: next.root.clone(),
+                    path: next.path.clone(),
+                    location: None,
+                })
+            });
+        }
+        let state = self.state.borrow();
+        if let Some(pending) = &state.visit {
+            return pending.clone();
+        }
+        let location = state
+            .reading
+            .as_ref()
+            .zip(state.book.as_ref())
+            .map(|(reading, book)| {
+                let mut reading = reading.clone();
+                // The shared bookmark may have been created under another authorized root.
+                reading.root.clone_from(&book.root);
+                reading.path.clone_from(&book.path);
+                let mut href = state.resource.clone();
+                if !state.fragment.is_empty() {
+                    href.push('#');
+                    href.push_str(&state.fragment);
+                }
+                let query = self.search.text();
+                Location {
+                    reading,
+                    chapter: state.current,
+                    href,
+                    end: !state.ready && state.end,
+                    outline_offset: self.outline_offset.value(),
+                    query: if query.len() <= 512 {
+                        query.to_string()
+                    } else {
+                        String::new()
+                    },
+                    case: self.case.is_active(),
+                    search_open: self.search_toggle.is_active(),
+                }
+            });
+        Box::new(Visit {
+            root: state.root.clone(),
+            path: state.path.clone(),
+            location,
+        })
+    }
+
+    pub(crate) fn resume_visit(self: &Rc<Self>, visit: Box<Visit>) {
+        self.open_target(OpenTarget {
+            root: visit.root.clone(),
+            path: visit.path.clone(),
+            comment: None,
+            visit: Some(visit),
+        });
+    }
+
     pub fn has_document(&self) -> bool {
         let state = self.state.borrow();
         state.id.is_some() || state.recovering || self.pending_open.borrow().is_some()
@@ -1586,7 +1726,9 @@ impl Epub {
             epub::Message::LaidOut { .. } => {
                 self.state.borrow_mut().ready = true;
                 self.section_label();
-                self.find();
+                if !self.find_pending.get() {
+                    self.find();
+                }
                 self.controls();
             }
             epub::Message::Position { cfi, fraction, .. } => {
@@ -1684,7 +1826,37 @@ impl Epub {
             });
         }
     }
+    fn find_step(&self, forward: bool) {
+        if !self.search_toggle.is_active()
+            || !self.state.borrow().ready
+            || self.search.text().is_empty()
+        {
+            return;
+        }
+        if self.find_pending.get() {
+            self.start_find(!forward);
+            return;
+        }
+        if let Some(web) = self.surface.borrow().as_ref() {
+            if let Some(find) = web.find_controller() {
+                if forward {
+                    find.search_next();
+                } else {
+                    find.search_previous();
+                }
+            }
+        }
+    }
+
     fn find(&self) {
+        self.start_find(false);
+    }
+
+    fn start_find(&self, backwards: bool) {
+        if self.updating.get() || !self.search_toggle.is_active() || !self.state.borrow().ready {
+            return;
+        }
+        self.find_pending.set(false);
         if let Some(web) = self.surface.borrow().as_ref() {
             let Some(find) = web.find_controller() else {
                 return;
@@ -1694,6 +1866,9 @@ impl Epub {
                 find.search_finish();
             } else {
                 let mut options = webkit6::FindOptions::WRAP_AROUND;
+                if backwards {
+                    options |= webkit6::FindOptions::BACKWARDS;
+                }
                 if !self.case.is_active() {
                     options |= webkit6::FindOptions::CASE_INSENSITIVE;
                 }
@@ -1762,6 +1937,7 @@ impl Epub {
                                 .is_some_and(|c| c.href == section.href)
                     };
                     if valid {
+                        reader.find_pending.set(false);
                         reader.search.set_text(query);
                         reader.case.set_active(case_sensitive);
                         reader.search_toggle.set_active(true);
@@ -2160,12 +2336,35 @@ impl Epub {
                 if self.state.borrow().id.as_deref() != Some(&book.document_id) {
                     return;
                 }
-                let reading = book.reading(adw::StyleManager::default().is_dark());
+                let location = self
+                    .state
+                    .borrow_mut()
+                    .visit
+                    .take()
+                    .and_then(|v| v.location)
+                    .filter(|location| location.matches(&book));
+                let reading = location
+                    .as_ref()
+                    .map(|l| l.reading.clone())
+                    .unwrap_or_else(|| book.reading(adw::StyleManager::default().is_dark()));
                 let index = epub::cfi_chapter(&reading.cfi)
                     .filter(|i| *i < book.spine.len())
                     .unwrap_or(0);
                 let mut href = book.spine[index].href.clone();
                 let mut cfi = reading.cfi.clone();
+                let mut end = false;
+                if let Some(location) = &location {
+                    self.state.borrow_mut().current = location.chapter;
+                    href.clone_from(&location.href);
+                    // A supplement is outside the spine. Its fragment and
+                    // the last linear reading CFI have different owners.
+                    if href.split('#').next() != Some(book.spine[index].href.as_str())
+                        || location.end
+                    {
+                        cfi.clear();
+                    }
+                    end = location.end;
+                }
                 if response.kind == "resume" {
                     let mut state = self.state.borrow_mut();
                     state.resume_pending = false;
@@ -2223,9 +2422,14 @@ impl Epub {
                     .set_selected(u32::from(reading.flow == "paginated"));
                 self.flow.set_sensitive(book.layout != "pre-paginated");
                 self.sidebar.set_reveal_child(reading.toc_open);
+                if let Some(location) = &location {
+                    self.search.set_text(&location.query);
+                    self.case.set_active(location.case);
+                    self.search_toggle.set_active(location.search_open);
+                    self.find_pending.set(!location.query.is_empty());
+                }
                 self.updating.set(false);
-                i18n_ui::literal(&self.title, "title", &book.title);
-                i18n_ui::literal(&self.title, "subtitle", &book.author);
+                self.title.metadata(&book.title, &book.author, None, None);
                 let labels = book
                     .toc
                     .iter()
@@ -2233,6 +2437,9 @@ impl Epub {
                     .collect::<Vec<_>>();
                 let refs = labels.iter().map(String::as_str).collect::<Vec<_>>();
                 self.toc.splice(0, self.toc.n_items(), &refs);
+                if let Some(location) = &location {
+                    self.outline_offset.restore(location.outline_offset);
+                }
                 if book.toc_limited {
                     self.status_message("Contents limited to 2,000 entries");
                 }
@@ -2246,7 +2453,7 @@ impl Epub {
                 state.reading = Some(reading);
                 drop(state);
                 self.surface();
-                self.navigate(&href, &cfi, false);
+                self.navigate(&href, &cfi, end);
             }
             Ok(Reply::Saved) => {
                 let mut state = self.state.borrow_mut();
@@ -2321,7 +2528,7 @@ impl Epub {
     pub async fn smoke_book_search(
         self: &Rc<Self>,
         project: &std::path::Path,
-        capture: impl Fn(&adw::Dialog, &str) -> Result<(), String>,
+        capture: impl AsyncFn(&adw::Dialog, &str) -> Result<(), String>,
     ) -> Result<Value, String> {
         async fn until(test: impl Fn() -> bool) -> Result<(), String> {
             let start = std::time::Instant::now();
@@ -2381,7 +2588,7 @@ impl Epub {
             .unwrap()
             .connect_found_text(move |_, count| observed.set(count));
         let (chapter, first_page_ms) = panel
-            .smoke_test(|name| capture(&panel.dialog, name))
+            .smoke_test(async |name| capture(&panel.dialog, name).await)
             .await?;
         until(|| {
             self.state.borrow().ready && self.state.borrow().current == chapter && found.get() > 0
@@ -2429,5 +2636,43 @@ impl Epub {
         Ok(
             json!({"ok":true,"wholeBook":true,"adaptiveSearchLayout":true,"unopenedSections":true,"boundedResults":true,"previousContinue":true,"caseSensitive":true,"skippedSectionNotice":true,"stopRejectsLateReply":true,"renderedMatchNavigation":true,"bookReplacementIsolation":true,"firstResultPageMs":first_page_ms,"mainLoopTicks":ticks.get(),"maximumMainLoopGapIncludingSnapshotMs":gap.get()}),
         )
+    }
+}
+
+#[cfg(test)]
+mod visit_tests {
+    use super::*;
+    #[test]
+    fn resume_requires_same_authorized_book_edition_and_valid_section() {
+        let mut book: epub::Book = serde_json::from_value(serde_json::json!({
+            "documentId":"id","root":"root","path":"a.epub","hash":"edition","title":"Title",
+            "author":"","language":"en","direction":"ltr","layout":"reflowable","spineNodeIndex":2,
+            "spine":[{"id":"id","href":"c1.xhtml","label":"Chapter","linear":true}],
+            "toc":[],"tocLimited":false
+        }))
+        .unwrap();
+        let mut loc = Location {
+            reading: book.reading(false),
+            chapter: 0,
+            href: "appendix.xhtml#example".into(),
+            end: false,
+            outline_offset: 0.0,
+            query: String::new(),
+            search_open: false,
+            case: false,
+        };
+        assert!(loc.matches(&book));
+        loc.chapter = 1;
+        assert!(!loc.matches(&book));
+        loc.chapter = 0;
+        book.hash.push('2');
+        assert!(!loc.matches(&book));
+        book.hash.pop();
+        assert!(loc.matches(&book));
+        loc.reading.root.push('2');
+        assert!(!loc.matches(&book));
+        loc.reading.root.pop();
+        loc.reading.path.push('2');
+        assert!(!loc.matches(&book));
     }
 }

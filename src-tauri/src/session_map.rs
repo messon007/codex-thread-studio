@@ -600,15 +600,17 @@ fn connection(path: &Path) -> Result<Connection, String> {
         .parent()
         .ok_or_else(|| "session map database path has no parent directory".to_string())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let connection = Connection::open(path).map_err(sql_error)?;
+    let mut connection = Connection::open(path).map_err(sql_error)?;
     connection
         .busy_timeout(Duration::from_secs(3))
         .map_err(sql_error)?;
     connection
+        .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        .map_err(sql_error)?;
+    let schema = connection.transaction().map_err(sql_error)?;
+    schema
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS session_maps (
+            "CREATE TABLE IF NOT EXISTS session_maps (
                id TEXT PRIMARY KEY,
                backend TEXT NOT NULL,
                thread_id TEXT NOT NULL,
@@ -663,6 +665,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
                ON session_map_changes(map_id, id DESC);",
         )
         .map_err(sql_error)?;
+    schema.commit().map_err(sql_error)?;
     Ok(connection)
 }
 

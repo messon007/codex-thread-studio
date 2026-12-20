@@ -55,7 +55,31 @@ pub(super) async fn run(ui: &Rc<Ui>, root: &Path) -> Result<Value, String> {
         if started {
             return Err("Configured backend started before selection".into());
         }
-        ui.switch_backend(backend);
+        let connect = ui
+            .scope
+            .providers
+            .last_child()
+            .and_downcast::<gtk::Button>()
+            .ok_or("Missing on-demand connection")?;
+        if connect.widget_name() != format!("connect:{}", backend.id) {
+            return Err("Unexpected connection target".into());
+        }
+        connect.emit_clicked();
+        until("configured background catalog", || {
+            let s = ui.state.borrow();
+            s.backend == "codex"
+                && s.other_catalogs
+                    .get("native-extra")
+                    .is_some_and(|c| c.rows.iter().any(|t| t.id == "target"))
+        })
+        .await?;
+        let target = ui.state.borrow().other_catalogs["native-extra"]
+            .rows
+            .iter()
+            .find(|t| t.id == "target")
+            .cloned()
+            .unwrap();
+        ui.choose_entry(&backend.id, target);
         until("new backend catalog", || {
             let state = ui.state.borrow();
             state.backend == "native-extra"

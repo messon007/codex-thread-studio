@@ -2,6 +2,29 @@
 use std::sync::Arc;
 use studio_markdown_native::{display_rows, parse_text_readable, DisplayBlock};
 
+/// Shared worker path for live snapshots, restored turns and older pages.
+/// Keep the exact source for copy, search, comments and the activity inspector.
+pub(crate) fn prepare(item: &mut crate::model::Item) {
+    if item.role == "Assistant" {
+        item.rich = Content::parse(&item.body).ok();
+        if item.rich.is_none() {
+            item.markup = Some(crate::markdown::markup(&item.body));
+        }
+    } else if item.activity_kind == crate::activity_details::Kind::Reasoning
+        && !item.truncated
+        && item.body.len() <= studio_markdown_native::inline::SCROLLABLE_TEXT_BYTES
+    {
+        // A disclosure has a single body. Large excerpts retain their scrollable
+        // text view instead of turning into an unbounded wrapping label.
+        let markup = crate::markdown::markup(&item.body);
+        if !markup.is_empty()
+            && markup.len() <= studio_markdown_native::inline::SCROLLABLE_TEXT_BYTES
+        {
+            item.markup = Some(markup);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Content {
     pub rows: Vec<Arc<DisplayBlock>>,

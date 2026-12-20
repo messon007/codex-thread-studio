@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn row(id: &str, cwd: &str, loaded: bool, status: Option<Status>) -> Row {
     Row {
+        backend: "codex".into(),
         thread: Thread::from_value(&json!({
             "id": id,
             "parentThreadId": format!("parent-{id}"),
@@ -26,7 +27,7 @@ fn status(active: bool, attention: bool, stale: bool) -> Option<Status> {
 fn request(rows: Vec<Row>) -> Request {
     Request {
         serial: 1,
-        backend: "codex".into(),
+
         rows: Arc::new(rows),
         pins: vec![],
         pinned_only: false,
@@ -40,7 +41,7 @@ fn ids(projection: &Projection) -> Vec<&str> {
     projection
         .rows
         .iter()
-        .map(|thread| thread.id.as_str())
+        .map(|row| row.thread.id.as_str())
         .collect()
 }
 
@@ -59,9 +60,9 @@ fn assert_section_coverage(projection: &Projection) {
         assert!(section.end > section.start, "sections must not be empty");
         assert!(section.end as usize <= projection.rows.len());
         let rows = &projection.rows[section.start as usize..section.end as usize];
-        assert!(rows.iter().all(|thread| thread.pinned == section.pinned));
+        assert!(rows.iter().all(|row| row.thread.pinned == section.pinned));
         if !section.pinned {
-            assert!(rows.iter().all(|thread| thread.cwd == section.path));
+            assert!(rows.iter().all(|row| row.thread.cwd == section.path));
         }
         next = section.end as usize;
     }
@@ -134,7 +135,8 @@ fn projects_follow_first_occurrence_and_preserve_thread_identity_and_input_order
             (2, 4, "alpha", "/work/alpha", false),
         ]
     );
-    for thread in &projection.rows {
+    for projected in &projection.rows {
+        let thread = &projected.thread;
         assert_eq!(
             thread,
             &originals
@@ -319,8 +321,8 @@ fn attention_is_flat_with_pin_rank_and_loaded_input_order_across_projects() {
     );
     assert!(projection.sections.is_empty());
     assert_eq!(counts(&projection), (6, 0, 5));
-    assert!(projection.rows[..2].iter().all(|thread| thread.pinned));
-    assert!(projection.rows[2..].iter().all(|thread| !thread.pinned));
+    assert!(projection.rows[..2].iter().all(|row| row.thread.pinned));
+    assert!(projection.rows[2..].iter().all(|row| !row.thread.pinned));
     let pinned = project(Request {
         pinned_only: true,
         ..base
@@ -355,5 +357,25 @@ fn all_active_pinned_and_archive_scopes_have_covering_sections() {
         }
         assert!(projection.sections[0].pinned);
         assert_section_coverage(&projection);
+    }
+}
+
+#[test]
+fn identical_ids_across_backends_keep_separate_status_pin_and_history() {
+    let mut oc = row("same", "/project", true, status(true, false, false));
+    oc.backend = "opencode".into();
+    let cx = row("same", "/project", false, None);
+    let mut all = request(vec![cx, oc]);
+    all.pins = vec!["opencode:same".into()];
+    let view = project(all.clone()).unwrap();
+    assert_eq!(counts(&view), (2, 1, 1));
+    assert_eq!(view.rows[0].backend, "opencode");
+    assert!(view.rows[0].thread.pinned);
+    assert!(!view.rows[1].thread.pinned);
+    for scope in [3, 4] {
+        all.scope = scope;
+        let view = project(all.clone()).unwrap();
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].backend, "opencode");
     }
 }

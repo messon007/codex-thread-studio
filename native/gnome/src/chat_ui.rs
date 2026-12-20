@@ -46,7 +46,17 @@ impl StreamProbe {
             || b.cursor_position() != self.selection.0
             || b.iter_at_mark(&b.selection_bound()).offset() != self.selection.1
         {
-            return Err("Streaming recreated or scrolled an unchanged paragraph".into());
+            return Err(format!(
+                "Streaming paragraph mapped={}, offset {} -> {}, selection {:?} -> {:?}",
+                self.paragraph.is_mapped(),
+                self.offset,
+                self.paragraph.visible_rect().y(),
+                self.selection,
+                (
+                    b.cursor_position(),
+                    b.iter_at_mark(&b.selection_bound()).offset()
+                )
+            ));
         }
         Ok(())
     }
@@ -54,7 +64,7 @@ impl StreamProbe {
 #[cfg(debug_assertions)]
 pub async fn stream_probe(
     store: &gio::ListStore,
-    view: &gtk::ListView,
+    jump: impl Fn(u32),
 ) -> Result<StreamProbe, String> {
     let mut rows = Vec::new();
     let mut table = None;
@@ -74,7 +84,7 @@ pub async fn stream_probe(
                     &row.item.rich.as_ref().unwrap().rows[index].block.kind,
                     BlockKind::Table { .. }
                 ) {
-                    view.scroll_to(i, gtk::ListScrollFlags::NONE, None);
+                    jump(i);
                     table = Some(row.table.clone());
                 }
                 if index == 1 {
@@ -102,7 +112,7 @@ pub async fn stream_probe(
         .unwrap()
         .set_fixed_width(315);
     let (index, paragraph) = paragraph.ok_or("Streaming paragraph missing")?;
-    view.scroll_to(index, gtk::ListScrollFlags::NONE, None);
+    jump(index);
     let start = std::time::Instant::now();
     while paragraph.smoke_view().is_none_or(|p| !p.is_mapped()) {
         if start.elapsed() > std::time::Duration::from_secs(5) {
@@ -128,10 +138,12 @@ pub async fn stream_probe(
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
+    Summary,
     Header,
     Plain,
     Block(usize),
     Attachment(usize),
+    Actions,
 }
 #[derive(Default)]
 struct TableState {
@@ -142,7 +154,46 @@ struct TableState {
     pending_row: Option<usize>,
     live: std::rc::Weak<Table>,
 }
+// Keep disclosure state in the model across recycling and streamed updates.
+// Only the mounted summary owns a button. Search can expand offscreen items.
+#[derive(Default)]
+struct Disclosure {
+    open: std::cell::Cell<bool>,
+    button: RefCell<glib::WeakRef<gtk::ToggleButton>>,
+}
+impl Disclosure {
+    fn reveal(&self) {
+        self.open.set(true);
+        if let Some(button) = self.button.borrow().upgrade() {
+            button.set_active(true);
+        }
+    }
+}
+#[path = "chat_activity.rs"]
+mod groups;
+use groups::Group;
+
+fn activity(item: &Item) -> bool {
+    item.details.is_some()
+        && item.rich.is_none()
+        && item.images.is_empty()
+        && !matches!(
+            item.activity_kind,
+            crate::activity_details::Kind::UserShell | crate::activity_details::Kind::Plan
+        )
+}
+fn ordinary(item: &Item) -> bool {
+    matches!(item.role.as_str(), "You" | "Assistant")
+        && item.origin.is_none()
+        && item.details.is_none()
+        && item.status.is_none()
+        && item.output.is_none()
+        && !item.truncated
+        && (!item.body.is_empty() || !item.images.is_empty())
+}
 pub struct Row {
+    group: Option<Rc<Group>>,
+    disclosure: Option<Rc<Disclosure>>,
     pub item: Arc<Item>,
     latest: Rc<RefCell<Arc<Item>>>,
     pub part: Part,
@@ -152,6 +203,9 @@ pub struct Row {
 impl Row {
     fn new(item: Arc<Item>, part: Part) -> Self {
         Self {
+            group: None,
+            disclosure: (part == Part::Header && activity(&item))
+                .then(|| Rc::new(Disclosure::default())),
             latest: Rc::new(RefCell::new(item.clone())),
             item,
             part,
@@ -166,32 +220,46 @@ impl Row {
 pub fn parts(item: &Item) -> impl Iterator<Item = Part> {
     let rows = item.rich.as_ref().map_or(0, |content| content.rows.len());
     std::iter::once(Part::Header)
-        .chain((rows == 0 && !item.body.is_empty()).then_some(Part::Plain))
+        .chain((rows == 0 && !item.body.is_empty() && !activity(item)).then_some(Part::Plain))
         .chain((0..rows).map(Part::Block))
         .chain((0..item.images.len()).map(Part::Attachment))
+        .chain((ordinary(item) && item.role == "Assistant").then_some(Part::Actions))
 }
 pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
+    reconcile_turns(store, items, None);
+}
+
+pub fn reconcile_turns(store: &gio::ListStore, items: &[Arc<Item>], active_turn: Option<&str>) {
     // Stable immutable blocks keep widgets alive and refresh their action's
     // current-message handle. Independently parsed history can instead rebind
     // value-equal blocks while retaining the table/paragraph reading state.
     let old = store.n_items() as usize;
     let mut first = 0;
     let mut prefix = 0;
-    for item in items {
-        let count = parts(item).count();
+    for run in groups::runs(items) {
+        let Some(object) = store
+            .item(first as u32)
+            .and_downcast::<glib::BoxedAnyObject>()
+        else {
+            break;
+        };
+        let row = object.borrow::<Row>();
+        let count = if let Some(group) = &row.group {
+            if !group.matches(run, active_turn) {
+                break;
+            }
+            group.len()
+        } else {
+            if run.len() != 1 || row.part != Part::Header || !Arc::ptr_eq(&row.item, &run[0]) {
+                break;
+            }
+            parts(&run[0]).count()
+        };
         if first + count > old {
             break;
         }
-        let object = store
-            .item(first as u32)
-            .and_downcast::<glib::BoxedAnyObject>()
-            .unwrap();
-        let row = object.borrow::<Row>();
-        if row.part != Part::Header || !Arc::ptr_eq(&row.item, item) {
-            break;
-        }
         first += count;
-        prefix += 1;
+        prefix += run.len();
     }
     if prefix == items.len() {
         if first < old {
@@ -205,9 +273,15 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
     }
     // Only inspect the changed suffix. Streaming/appending a new reply keeps
     // the unchanged prefix and its widgets entirely out of reconciliation.
+    let mut summaries = std::collections::HashMap::new();
     let mut groups =
         std::collections::HashMap::<(String, String, String), Vec<glib::BoxedAnyObject>>::new();
+    let mut skip = 0;
     for index in first..old {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         let object = store
             .item(index as u32)
             .and_downcast::<glib::BoxedAnyObject>()
@@ -220,11 +294,42 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
                 row.item.role.clone(),
             )
         };
-        groups.entry(key).or_default().push(object);
+        let grouped = object.borrow::<Row>().group.clone();
+        if let Some(group) = grouped {
+            skip = group.len() - 1;
+            summaries.insert(key, object);
+        } else {
+            groups.entry(key).or_default().push(object);
+        }
     }
     let mut tail = Vec::new();
-    for item in &items[prefix..] {
+    for run in groups::runs(&items[prefix..]) {
+        let item = &run[0];
         let key = (item.id.clone(), item.turn_id.clone(), item.role.clone());
+        let summary = summaries.remove(&key);
+        if run.len() > 1 {
+            let previous = summary
+                .as_ref()
+                .and_then(|o| o.borrow::<Row>().group.clone());
+            if let Some(group) = previous.as_ref().filter(|g| g.matches(run, active_turn)) {
+                tail.push(summary.unwrap());
+                group.append_visible(&mut tail);
+                continue;
+            }
+            let expanded = previous.as_ref().is_some_and(|g| g.is_open())
+                || groups.get(&key).into_iter().flatten().any(|o| {
+                    o.borrow::<Row>()
+                        .disclosure
+                        .as_ref()
+                        .is_some_and(|d| d.open.get())
+                });
+            let group = Group::new(store, run, active_turn, expanded, previous.as_deref());
+            let mut row = Row::new(item.clone(), Part::Summary);
+            row.group = Some(group.clone());
+            tail.push(glib::BoxedAnyObject::new(row));
+            group.append_visible(&mut tail);
+            continue;
+        }
         let previous = groups.remove(&key).unwrap_or_default();
         let equal = previous
             .first()
@@ -239,9 +344,17 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
         for part in parts(item) {
             if let Some(object) = previous.remove(&part) {
                 let row = object.borrow::<Row>();
-                if Arc::ptr_eq(&row.item, item) {
+                if Arc::ptr_eq(&row.item, item)
+                    && row.disclosure.is_some() == (part == Part::Header && activity(item))
+                {
                     drop(row);
                     tail.push(object);
+                    continue;
+                }
+                if part == Part::Header && activity(item) && row.disclosure.is_some() {
+                    let mut fresh = Row::new(item.clone(), part);
+                    fresh.disclosure = row.disclosure.clone();
+                    tail.push(glib::BoxedAnyObject::new(fresh));
                     continue;
                 }
                 let retained = equal
@@ -278,6 +391,8 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
                 }
                 if retained {
                     tail.push(glib::BoxedAnyObject::new(Row {
+                        group: None,
+                        disclosure: None,
                         latest: Rc::new(RefCell::new(item.clone())),
                         item: item.clone(),
                         part,
@@ -287,7 +402,18 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
                     continue;
                 }
             }
-            tail.push(glib::BoxedAnyObject::new(Row::new(item.clone(), part)));
+            let row = Row::new(item.clone(), part);
+            if let Some(disclosure) = &row.disclosure {
+                if summary.as_ref().is_some_and(|s| {
+                    s.borrow::<Row>()
+                        .group
+                        .as_ref()
+                        .is_some_and(|g| g.is_open())
+                }) {
+                    disclosure.open.set(true);
+                }
+            }
+            tail.push(glib::BoxedAnyObject::new(row));
         }
     }
     // Retained block objects are anchors. Splice only changed gaps so GTK keeps
@@ -325,20 +451,53 @@ pub fn reconcile(store: &gio::ListStore, items: &[Arc<Item>]) {
     }
 }
 
-pub fn locate(store: &gio::ListStore, hit: &crate::session_search::Occurrence) -> Option<u32> {
-    let mut header = None;
+/// Open a collapsed run before resolving row indices. Original items remain
+/// separate rows so the native list can virtualize even a long tool sequence.
+pub fn reveal_item(store: &gio::ListStore, id: &str, turn: Option<&str>) -> Option<u32> {
+    reveal_matching(store, |item| {
+        item.id == id && turn.is_none_or(|t| t == item.turn_id)
+    })
+}
+fn reveal_matching(store: &gio::ListStore, matches: impl Fn(&Item) -> bool) -> Option<u32> {
     for index in 0..store.n_items() {
         let object = store.item(index).and_downcast::<glib::BoxedAnyObject>()?;
         let row = object.borrow::<Row>();
-        if row.item.id != hit.item_id || row.item.turn_id != hit.turn_id {
-            continue;
-        }
-        if let Some(source) = &hit.source {
-            if row.item.body.get(source.clone()) != hit.snippet.get(hit.highlight.clone()) {
-                return None;
+        if let Some(group) = &row.group {
+            if let Some(offset) = group.header_offset(&matches) {
+                let group = group.clone();
+                drop(row);
+                group.set_open(true);
+                return Some(index + 1 + offset);
             }
+        } else if row.part == Part::Header && matches(&row.item) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+pub fn locate(store: &gio::ListStore, hit: &crate::session_search::Occurrence) -> Option<u32> {
+    // Validate source before expanding, even when a reload reused the IDs.
+    let first = reveal_matching(store, |item| {
+        item.id == hit.item_id
+            && item.turn_id == hit.turn_id
+            && hit.source.as_ref().is_none_or(|range| {
+                item.body
+                    .get(range.clone())
+                    .is_some_and(|s| Some(s) == hit.snippet.get(hit.highlight.clone()))
+            })
+    })?;
+    let mut header = None;
+    for index in first..store.n_items() {
+        let object = store.item(index).and_downcast::<glib::BoxedAnyObject>()?;
+        let row = object.borrow::<Row>();
+        if row.item.id != hit.item_id || row.item.turn_id != hit.turn_id {
+            break;
         }
         if row.part == Part::Header {
+            if let Some(disclosure) = &row.disclosure {
+                disclosure.reveal();
+            }
             header = Some(index);
         }
         if row.part == Part::Plain
@@ -445,6 +604,7 @@ pub enum ImageContent<'a> {
 }
 pub type ImageAction = Rc<dyn Fn(&Arc<Item>, ImageContent<'_>, OpenLink) -> gtk::Widget>;
 pub type MessageLink = Rc<dyn Fn(&Arc<Item>, &str)>;
+pub type ActivityAnchor = Rc<dyn Fn(u32, Box<dyn Fn() -> Option<gtk::Widget>>)>;
 pub type SourceAction = Rc<dyn Fn(Arc<Item>)>;
 pub fn factory(
     open: OpenLink,
@@ -463,8 +623,106 @@ pub fn factory(
         None,
         None,
         images,
+        None,
+        None,
     )
 }
+fn message_marker(question: bool, content: &gtk::Widget) -> gtk::DrawingArea {
+    let name = if question {
+        "conversation-question-arrow"
+    } else {
+        "conversation-response-circle"
+    };
+    // Plain messages are labels. Markdown text may be inside an image wrapper
+    // and a block wrapper. Avoid inspecting table rows, code or diagram controls.
+    let mut text = Some(content.clone());
+    for _ in 0..3 {
+        let Some(widget) = text else { break };
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            if widget.has_css_class("studio-content") {
+                return crate::studio_icons::message_glyph(name, label);
+            }
+            break;
+        }
+        text = widget.first_child();
+    }
+    let marker = crate::studio_icons::glyph(name);
+    marker.set_valign(gtk::Align::Start);
+    marker.set_margin_top(if question { 12 } else { 5 });
+    marker
+}
+
+fn message_button(icon: &'static str, label: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(&crate::studio_icons::glyph(icon))
+        .css_classes(["flat", "studio-icon"])
+        .build();
+    i18n_ui::bind(&button, "tooltip-text", label);
+    i18n_ui::accessible_label(&button, label);
+    button
+}
+fn copy_message(data: &Row) -> gtk::Button {
+    let label = if data.item.truncated {
+        "Copy displayed excerpt"
+    } else if data.item.output.is_some() {
+        "Copy displayed text"
+    } else {
+        "Copy message Markdown"
+    };
+    let button = message_button("message-copy", label);
+    button.set_widget_name(if data.item.role == "Assistant" {
+        "copy-response"
+    } else {
+        "copy-message"
+    });
+    let message = data.latest.clone();
+    button.connect_clicked(move |b| {
+        let message = message.borrow();
+        if let Some(phase) = message.status.as_ref().filter(|s| {
+            message.role == "Router" && s.translated && !crate::router::can_retry_preview(&message)
+        }) {
+            let (first, rest) = message
+                .body
+                .split_at(message.body.find('\n').unwrap_or(message.body.len()));
+            let mut text = format!("{first} · {}", crate::language::tr(&phase.text));
+            text.push_str(rest);
+            b.clipboard().set_text(&text);
+        } else {
+            b.clipboard().set_text(&message.body);
+        }
+    });
+    button
+}
+fn message_body(item: &Item, open: OpenLink) -> gtk::Widget {
+    if let Some(markup) = &item.markup {
+        content_widgets::rich(markup, open).upcast()
+    } else {
+        content_widgets::plain(
+            &item.body,
+            matches!(item.role.as_str(), "Command" | "Tool" | "Files"),
+        )
+    }
+}
+
+fn activity_summary(
+    data: &Row,
+    disclosure: &Rc<Disclosure>,
+    actions: &gtk::Box,
+    comment: Option<&CommentAction>,
+    open: OpenLink,
+) -> gtk::Widget {
+    let stack = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let body = message_body(&data.item, open);
+    body.set_margin_start(26);
+    body.set_visible(disclosure.open.get());
+    if let Some(comment) = comment {
+        comment_selection::bind(&body, &data.item, comment);
+    }
+    stack.append(&groups::single(data, disclosure, actions, &body));
+    stack.append(&body);
+    stack.upcast()
+}
+
 pub fn factory_observed(
     message_link: MessageLink,
     styles: Rc<Styles>,
@@ -475,6 +733,8 @@ pub fn factory_observed(
     visibility: Option<Rc<crate::chat_visibility::Visibility>>,
     target: Option<SourceAction>,
     images: Option<ImageAction>,
+    fork: Option<(SourceAction, gio::SimpleAction)>,
+    activity_anchor: Option<ActivityAnchor>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, object| {
@@ -525,23 +785,31 @@ pub fn factory_observed(
         while let Some(child) = row.first_child() {
             row.remove(&child);
         }
-        row.remove_css_class("studio-user-message");
-        row.remove_css_class("studio-assistant-message");
-        if data.item.role == "You" {
-            row.add_css_class("studio-user-message");
-        } else if data.item.role == "Assistant" {
-            row.add_css_class("studio-assistant-message");
+        let simple=ordinary(&data.item);
+        let question=data.item.role=="You";
+        let spacer=simple && data.part==Part::Header;
+        row.set_margin_top(if spacer {if question {14}else{2}} else if data.part==Part::Header {6} else {2});
+        row.set_margin_bottom(if spacer {0}else{4});
+        if spacer {
+            // Keep the header as the scroll/navigation anchor, independent of
+            // the first block's size or streaming replacements.
+            row.append(&gtk::Box::builder().height_request(1).build());
+            return;
         }
-        row.set_margin_top(if data.part == Part::Header { 18 } else { 4 });
-        row.set_margin_bottom(6);
         let content: gtk::Widget = match data.part {
-            Part::Header => {
-                let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            Part::Summary => {
+                row.append(&data.group.as_ref().unwrap().widget(activity_anchor.clone()));
+                return;
+            }
+            Part::Header|Part::Actions => {
+                let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
                 header.add_css_class("studio-message-meta");
+                if data.part == Part::Header {
                 let name = gtk::Label::builder()
                     .label(&data.item.role)
                     .xalign(0.0)
-                    .hexpand(true)
+                    .hexpand(data.disclosure.is_none())
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
                     .build();
                 name.add_css_class("heading");
                 if matches!(data.item.role.as_str(),"You"|"Assistant"|"Reasoning"|"Command"|"Files"|"Tool"|"Activity"|"Plan"|"Favorite") {
@@ -554,18 +822,16 @@ pub fn factory_observed(
                     label.add_css_class(if status.failed{"error"}else{"dim-label"});
                     label.add_css_class("caption");header.append(&label);
                 }
-                let copy = gtk::Button::builder()
-                    .icon_name("edit-copy-symbolic")
-                    .build();
-                let copy_label = if data.item.truncated {"Copy displayed excerpt"}
-                    else if data.item.output.is_some() {"Copy displayed text"}
-                    else {"Copy message Markdown"};
-                i18n_ui::bind(&copy,"tooltip-text",copy_label);
-                i18n_ui::accessible_label(&copy,copy_label);
-                copy.add_css_class("flat");
-                let message = data.item.clone();
-                copy.connect_clicked(move |button| button.clipboard().set_text(&message.body));
-                header.append(&copy);
+                if crate::router::can_retry_preview(&data.item) {
+                    let retry=gtk::Button::builder().icon_name("view-refresh-symbolic")
+                        .css_classes(["flat"]).build().ui_text("tooltip-text","Retry preview");
+                    i18n_ui::accessible_label(&retry,"Retry preview");
+                    retry.set_action_target_value(Some(&data.item.turn_id.to_variant()));
+                    retry.set_action_name(Some("win.retry-router-preview"));
+                    header.append(&retry);
+                }
+                }
+                header.append(&copy_message(&data));
                 if let Some(source)=data.item.details.clone() {
                     let details=gtk::Button::builder().icon_name("view-list-symbolic").build();
                     crate::i18n_ui::bind(&details,"tooltip-text","Inspect activity snapshot");
@@ -616,11 +882,7 @@ pub fn factory_observed(
                 }
                 if data.item.role == "Assistant" {
                     if let Some(favorite) = &favorite {
-                        let button = gtk::Button::builder()
-                            .icon_name("non-starred-symbolic")
-                            .build()
-                            .ui_text("tooltip-text","Save displayed response to favorites");
-                        button.add_css_class("flat");
+                        let button=message_button("message-favorite","Save displayed response to favorites");
                         if let Some(origin) = &data.item.origin {
                             i18n_ui::bind_format(&button,"tooltip-text","Save response from {title} ({backend}) to favorites", &[("title",&origin.title),("backend",&origin.backend)]);
                         }
@@ -630,16 +892,28 @@ pub fn factory_observed(
                         header.append(&button);
                     }
                 }
-                header.upcast()
-            }
-            Part::Plain => {
-                if let Some(markup) = &data.item.markup {
-                    content_widgets::rich(markup, open.clone())
-                        .upcast()
-                } else {
-                    content_widgets::plain(&data.item.body,matches!(data.item.role.as_str(), "Command" | "Tool" | "Files"))
+                if data.part==Part::Actions && !data.item.turn_id.is_empty() {
+                    if let Some((fork,enabled))=fork.clone() {
+                        let button=message_button("message-fork","Fork from here");
+                        enabled.bind_property("enabled",&button,"sensitive").sync_create().build();
+                        let latest=data.latest.clone();
+                        button.connect_clicked(move |_|fork(latest.borrow().clone()));
+                        header.append(&button);
+                    }
                 }
+                if let Some(disclosure)=&data.disclosure {
+                    activity_summary(&data,disclosure,&header,comment.as_ref(),open.clone())
+                } else if data.part==Part::Header && activity(&data.item) {
+                    // Group entries retain the regular per-item actions and exact source.
+                    let entry=gtk::Box::new(gtk::Orientation::Vertical,2);
+                    entry.append(&header);
+                    let body=message_body(&data.item,open.clone());
+                    entry.append(&body);
+                    entry.set_margin_start(28);
+                    entry.upcast()
+                } else {header.upcast()}
             }
+            Part::Plain => message_body(&data.item,open.clone()),
             Part::Attachment(index) => {
                 if let Some(images) = &images {
                     images(
@@ -708,10 +982,35 @@ pub fn factory_observed(
                 favorite_selection(&content, &data.item, favorite);
             }
         }
-        if let Some(comment) = &comment {
+        if let Some(comment) = comment.as_ref().filter(|_|data.disclosure.is_none()) {
             comment_selection::bind(&content, &data.item, comment);
         }
-        row.append(&content);
+        if simple {
+            let line=gtk::Box::new(gtk::Orientation::Horizontal,0);
+            let first=matches!(data.part,Part::Plain|Part::Block(0)) ||
+                (data.item.body.is_empty() && data.part==Part::Attachment(0));
+            let track=gtk::Box::builder().width_request(18).build();
+            if first {
+                let marker = message_marker(question, &content);
+                marker.add_css_class(if question {"accent"}else{"dim-label"});
+                track.append(&marker);
+                i18n_ui::accessible_label(&line,&data.item.role);
+            }
+            line.append(&track);
+            let inset=gtk::Box::new(gtk::Orientation::Vertical,0);
+            inset.set_hexpand(true);
+            if question {
+                inset.add_css_class("studio-question");
+            } else if data.part!=Part::Actions {
+                inset.set_margin_start(10);
+                inset.set_margin_end(10);
+            } else {
+                inset.add_css_class("studio-response-actions");
+            }
+            inset.append(&content);
+            line.append(&inset);
+            row.append(&line);
+        } else {row.append(&content);}
     });
     factory.connect_unbind(|_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().unwrap();
@@ -853,13 +1152,27 @@ impl Table {
         let start = requested.min(self.total.saturating_sub(1));
         let end = (start + size).min(self.total);
         self.state.borrow_mut().row = start;
-        self.rows.splice(
-            0,
-            self.rows.n_items(),
-            &(start..end)
-                .map(glib::BoxedAnyObject::new)
-                .collect::<Vec<_>>(),
-        );
+        // Construction and map both synchronize this page. Replacing
+        // identical indices destroys every bound cell, including selections.
+        // The state may already contain a new search target, so inspect the
+        // actual list instead. Each Table owns its immutable source snapshot.
+        let len = self.rows.n_items();
+        let same_page = len as usize == end - start
+            && (len == 0
+                || self
+                    .rows
+                    .item(0)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|row| *row.borrow::<usize>() == start));
+        if !same_page {
+            self.rows.splice(
+                0,
+                len,
+                &(start..end)
+                    .map(glib::BoxedAnyObject::new)
+                    .collect::<Vec<_>>(),
+            );
+        }
         crate::table_columns_ui::row_status(
             &self.label,
             if self.total == 0 { 0 } else { start + 1 },
@@ -1004,7 +1317,7 @@ fn table(
 ) -> gtk::Box {
     let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
     widget.add_css_class("card");
-    let toolbar = crate::adaptive::toolbar(6);
+    let toolbar = crate::table_columns_ui::toolbar();
     toolbar.set_margin_start(10);
     toolbar.set_margin_end(6);
     toolbar.set_margin_top(6);
@@ -1334,12 +1647,37 @@ mod tests {
         Arc::new(item)
     }
     #[test]
+    fn activity_disclosure_survives_stream_updates_without_extra_body_rows() {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let command = |status| {
+            Arc::new(Item::from_value(&serde_json::json!({
+                "id":"command","type":"commandExecution","command":"pwd","status":status
+            })))
+        };
+        reconcile(&store, &[command("inProgress")]);
+        let disclosure = || {
+            store
+                .item(0)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .unwrap()
+                .borrow::<Row>()
+                .disclosure
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(store.n_items(), 1);
+        disclosure().reveal();
+        reconcile(&store, &[command("completed")]);
+        assert!(disclosure().open.get());
+        assert_eq!(store.n_items(), 1);
+    }
+    #[test]
     fn flat_rows_keep_unchanged_table_state_and_replace_completed_streams() {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let source = "# Heading\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
         let item = message("first", source, true);
         reconcile(&store, &[item.clone()]);
-        assert_eq!(store.n_items(), 3);
+        assert_eq!(store.n_items(), 4);
         let old = store
             .item(2)
             .and_downcast::<glib::BoxedAnyObject>()
@@ -1374,10 +1712,10 @@ mod tests {
             kept.borrow::<Row>().table.borrow().widths.get(&1),
             Some(&345)
         );
-        assert_eq!(store.n_items(), 5);
+        assert_eq!(store.n_items(), 7);
         reconcile(&store, &[item, message("second", "waiting", true)]);
         let completed = store
-            .item(4)
+            .item(5)
             .and_downcast::<glib::BoxedAnyObject>()
             .unwrap();
         assert!(matches!(completed.borrow::<Row>().part, Part::Block(0)));

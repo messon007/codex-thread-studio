@@ -88,7 +88,8 @@ def run(native,gateway,root):
         try:
             deadline=time.monotonic()+75
             while app.poll() is None:
-                if not accessibility(root,app):owned.respond(root)
+                if not accessibility(root,app):
+                    owned.respond(root)
                 if time.monotonic()>deadline:raise TimeoutError(('Native reader input timed out',root))
                 time.sleep(.01)
         finally:
@@ -96,7 +97,11 @@ def run(native,gateway,root):
             measured=memory.close();owned.close()
     result=json.loads((root/'flow-input.json').read_text())
     assert app.returncode==0 and result['ok'],(root,result,(root/'app.log').read_text()[-2000:])
-    assert all(result[k] for k in ['keyboardCrossBlockSelection','clickClearsSelection','doubleClickWord','tripleClickFormula','pointerCrossBlockSelection','foreignPrimaryRetained','changedSelectionRejected','replacedBufferRejected','retiredViewRejected','indexedTableOffscreenRows','accessibleFormula','accessibleOffsets','accessibleSelection','accessibleTable','selectedObjects','clearedObjects','retiredOutlinesCleared','replacedOutlinesCleared','inlineMathUnboxed'])
+    assert all(result[k] for k in ['keyboardCrossBlockSelection','clickClearsSelection','doubleClickWord','tripleClickFormula','pointerCrossBlockSelection','foreignPrimaryRetained','changedSelectionRejected','replacedBufferRejected','retiredViewRejected','indexedTableOffscreenRows','indexedTableMarginDrag','accessibleFormula','accessibleOffsets','accessibleSelection','accessibleTable','selectedObjects','clearedObjects','retiredOutlinesCleared','replacedOutlinesCleared','inlineMathUnboxed'])
+    if (root/'expect-error').exists():
+        selected = json.loads((root/'flow-accessibility-selected.json').read_text())
+        assert any(n['showing'] and 'OpenCode events HTTP 502' in n['name'] for n in selected['nodes']), root
+        result['backgroundError'] = True
     assert len(result['selectionPixels'])==2 and all(p['unchangedSize'] for p in result['selectionPixels'])
     assert digest()==before,'Input acceptance changed the document'
     assert runtime.starts(root)==[],'Input acceptance sent a provider prompt'
@@ -110,13 +115,20 @@ def run(native,gateway,root):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--private-root',type=Path)
+    parser.add_argument('--background-error', action='store_true',
+                        help='Exercise the same drags while the other provider is offline')
     args=parser.parse_args();resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     native,gateway=[str(Path(p).resolve()) for p in [args.native,args.gateway]]
     if args.private_root:return run(native,gateway,args.private_root)
-    base=REPO/'target/gnome-native-smoke';base.mkdir(exist_ok=True,parents=True)
+    base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or REPO/'target/gnome-native-smoke');base.mkdir(exist_ok=True,parents=True)
     root=Path(tempfile.mkdtemp(prefix='flow-input-',dir=base));runtime.create_profile(root)
     code=runtime.CODEX.replace("    elif method=='thread/read':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='thread/items/list':answer(identity,error='Method not found')\n    elif method=='thread/read':")
-    for name,body in [('fake-codex.py',code),('fake-opencode.py',runtime.OPENCODE)]:
+    opencode = runtime.IDLE_OPENCODE
+    if args.background_error:
+        opencode = runtime.OPENCODE.replace("        if path=='/global/health':",
+            "        if path=='/global/event':return self.response({}, 502)\n        if path=='/global/health':")
+        (root/'expect-error').touch()
+    for name,body in [('fake-codex.py',code),('fake-opencode.py',opencode)]:
         path=root/name;path.write_text(body);path.chmod(0o700)
     (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps(dict(selectedBackend='codex',selectedSession='target')))
     (root/'project/input.md').write_text('# Cross blocks\n\nFirst **bold 中文😀** $x^2$ tail.\n\nSecond paragraph.\n\n```text\nplain code\n```\n')

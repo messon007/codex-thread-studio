@@ -30,11 +30,22 @@ def png(width,height,alpha=255):
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>2I5B',width,height,8,6,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+row)*height))+chunk(b'IEND',b'')
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--api-only',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('native');parser.add_argument('gateway');parser.add_argument('--api-only',action='store_true')
+    parser.add_argument('--inside-private-display', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--after-shell', action='store_true', help='wait for a GTK frame before opening the first image')
+    parser.add_argument('--graphics-cache-from', type=Path, help='seed GPU caches from a successful image fixture')
+    args=parser.parse_args()
+    if not args.api_only and not args.inside_private_display:
+        from private_wayland import run_private_fixture
+        return run_private_fixture(sys.argv)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     native,gateway=map(lambda value:str(Path(value).resolve()),[args.native,args.gateway])
     base=Path(__file__).resolve().parents[1]/'target/gnome-native-smoke';base.mkdir(parents=True,exist_ok=True)
-    root=Path(tempfile.mkdtemp(prefix='images-ui-',dir=base));runtime.create_profile(root);project=root/'project';(project/'nested').mkdir(exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix='images-ui-',dir=base))
+    if args.graphics_cache_from:
+        from graphics_cache import seed_graphics_cache
+        seed_graphics_cache(args.graphics_cache_from, root, 'images-ui-')
+    runtime.create_profile(root);project=root/'project';(project/'nested').mkdir(exist_ok=True)
     (project/'sample.png').write_bytes(png(3000,1000));(project/'broken.png').write_bytes(b'\x89PNG\r\n\x1a\ninvalid')
     (project/'alpha.png').write_bytes(png(2,1,128))
     (project/'fresh.png').write_bytes(png(3000,1000,240))
@@ -183,9 +194,16 @@ def main():
     finally:service.close();canary.shutdown();canary.server_close();thread.join(timeout=2)
     if args.api_only:print(json.dumps({'ok':True,'artifacts':str(root),'imageApi':True,'animationTransport':animation_formats,'documentAnimationTransport':True,'originalIdentity':True,'originalBytes':True,'changedSourceRejected':True,'svgBitmaps':True,'svgResourceBounds':True,'noSvgResourceFetch':True,'svgApiMs':svg_api_ms}));return
     backend=runtime.CODEX.replace("assert params['excludeTurns'] is True","pass").replace("    elif method=='turn/start':","    elif method=='model/list':answer(identity,{'data':[]})\n    elif method=='turn/start':")
-    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:
+    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.IDLE_OPENCODE)]:
         path=root/name;path.write_text(source);path.chmod(0o700)
     environment=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_GNOME_SMOKE_IMAGE_VIEWER='1')
+    environment.pop('STUDIO_GNOME_SMOKE_AFTER_FRAME', None)
+    if args.after_shell:
+        environment['STUDIO_GNOME_SMOKE_AFTER_FRAME']='1'
+    def fixture_hashes():
+        return {name:hashlib.sha256((project/name).read_bytes()).hexdigest()
+                for name in ('sample.png','fresh.png','vector.svg')}
+    original_hashes=fixture_hashes()
     environment.pop('DISPLAY',None);environment.pop('XAUTHORITY',None)
     with (root/'app.log').open('w') as log:
         child=subprocess.Popen([native],cwd=root,env=environment,stdout=log,stderr=log)
@@ -198,6 +216,8 @@ def main():
     assert (root/'images-ui.json').is_file(),(root,'Native image fixture did not publish a result',(root/'app.log').read_text()[-2000:])
     result=json.loads((root/'images-ui.json').read_text());assert result['ok'],(root,result)
     assert result['animation']['ok'] and result['animation']['currentFrameCopy'] and result['animation']['finitePlays']
+    assert result['chat']['responsiveHeight'] and result['viewer']['rapidReopenPan']
+    assert 'reported min height' not in (root/'app.log').read_text()
     assert result['animation']['hiddenWindowSuspends'] and result['animation']['nativeTranslation']
     assert result['snapshotAnimation']['saveAfterSnapshotReplacement'] and result['animatedChat']['offscreenSuspends']
     assert not runtime.starts(root),'Image viewing triggered a model prompt'
@@ -208,5 +228,18 @@ def main():
             if not Path('/proc',identity).exists():break
             time.sleep(.05)
         assert not Path('/proc',identity).exists(),f'Owned backend {identity} survived image fixture'
+    assert fixture_hashes()==original_hashes
+    assert (result['shellFirstFrameMs'] is not None)==args.after_shell
+    transfers=[]
+    for row in (root/'app.log').read_text().splitlines():
+        if row.startswith('image-timing '):
+            size,request,validation=map(int,row.split()[1:])
+            transfers.append(dict(bytes=size,requestUs=request,validationUs=validation))
+    assert len(transfers)>=3 and result['renderer']
+    report=dict(ok=True, sourcesUnchanged=True, ownedCleanup=True, fixtures=original_hashes,
+                renderer=result['renderer'], shellFirstFrameMs=result['shellFirstFrameMs'],
+                seeded=bool(args.graphics_cache_from),viewer=result['viewer'],
+                transfers=transfers, observedMemory=memory)
+    (root/'measurement.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({'ok':True,'artifacts':str(root),'imageApi':True,'svgBitmaps':True,'svgResourceBounds':True,'noSvgResourceFetch':True,'svgApiMs':svg_api_ms,'nativeControls':result,'backendCleanup':True,'observedMemory':memory}))
 if __name__=='__main__':main()

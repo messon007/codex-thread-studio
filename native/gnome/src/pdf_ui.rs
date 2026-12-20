@@ -27,6 +27,7 @@ fn link_text(
         }
     }
 }
+use crate::viewport::ListPosition;
 use crate::{
     pdf::{Reply, Response},
     protocol::Command,
@@ -39,8 +40,60 @@ use std::{
     rc::Rc,
 };
 use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    Hidden,
+    Contents,
+    Results,
+    Links,
+}
+
+// Only small display preferences survive a session switch. Opening the file
+// again requires fresh authorization, including any password challenge.
+#[derive(Clone, Default)]
+pub(crate) struct Visit {
+    root: String,
+    path: String,
+    hash: String,
+    page: usize,
+    text: bool,
+    fit: bool,
+    zoom: f64,
+    offsets: [f64; 3],
+    panel: Panel,
+    search_open: bool,
+    query: String,
+    case: bool,
+    from: usize,
+}
+impl Visit {
+    fn matches(&self, path: &str, hash: &str, pages: usize) -> bool {
+        !self.hash.is_empty() && self.hash == hash && self.path == path && self.page < pages
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pdf_visit_requires_matching_path_content_and_page() {
+    let visit = Visit {
+        path: "report.pdf".into(),
+        hash: "old".into(),
+        page: 2,
+        ..Default::default()
+    };
+    assert!(visit.matches("report.pdf", "old", 3));
+    assert!(!visit.matches("other.pdf", "old", 3));
+    assert!(!visit.matches("report.pdf", "new", 3));
+    assert!(!visit.matches("report.pdf", "old", 2));
+    assert!(!Visit::default().matches("", "", 1));
+}
+
 #[derive(Default)]
 struct State {
+    visit: Option<Box<Visit>>,
+    result_start: usize,
     generation: u64,
     serial: u64,
     view: u64,
@@ -75,11 +128,14 @@ pub struct Pdf {
     pub widget: adw::ToolbarView,
     parent: glib::WeakRef<adw::ApplicationWindow>,
     sender: mpsc::Sender<Command>,
-    title: adw::WindowTitle,
+    title: crate::workspace_header::FileHeading,
     picture: crate::scaled_picture::ScaledPicture,
     highlights: gtk::DrawingArea,
     drag: Cell<Option<[[f64; 2]; 2]>>,
     drag_origin: Cell<Option<[f64; 2]>>,
+    offsets: [ListPosition; 3],
+    contents: gtk::ToggleButton,
+    search_toggle: gtk::ToggleButton,
     canvas: gtk::ScrolledWindow,
     text: gtk::TextView,
     views: gtk::Stack,
@@ -341,7 +397,7 @@ impl Pdf {
             .unwrap()
             .emit_clicked();
         until(|| self.state.borrow().page == 0 && !self.state.borrow().busy).await?;
-        self.search_reveal.set_reveal_child(true);
+        self.search_toggle.set_active(true);
         self.search_bar.set_text("Needle");
         until(|| self.hits.row_at_index(2).is_some() && self.state.borrow().next.is_none()).await?;
         let hit = self
@@ -420,12 +476,36 @@ impl Pdf {
             0,
         );
         until(|| self.state.borrow().pages == 70 && !self.state.borrow().busy).await?;
+        self.search_toggle.set_active(true);
         self.search_bar.set_text("Searchable");
         until(|| self.state.borrow().next == Some(32) && self.more.is_sensitive()).await?;
         self.more.emit_clicked();
         until(|| self.state.borrow().next == Some(64) && self.more.is_sensitive()).await?;
         if self.hits.row_at_index(31).is_none() || self.hits.row_at_index(32).is_some() {
             return Err("PDF search did not keep its bounded result window".into());
+        }
+        self.fit.set_active(false);
+        self.zoom.set(1.35);
+        self.layout();
+        until(|| self.canvas.vadjustment().upper() > self.canvas.vadjustment().page_size() + 60.0)
+            .await?;
+        self.canvas.vadjustment().set_value(60.0);
+        let visit = self.session_visit();
+        self.close();
+        self.reopen(visit);
+        until(|| self.state.borrow().next == Some(64) && self.more.is_sensitive()).await?;
+        crate::window_capture::next_frame(&self.widget).await?;
+        if self.fit.is_active()
+            || self.zoom.get() != 1.35
+            || (self.canvas.vadjustment().value() - 60.0).abs() > 1.0
+            || self.state.borrow().result_start != 32
+            || self.hits.row_at_index(31).is_none()
+            || self.panel() != Panel::Results
+        {
+            return Err(format!(
+                "PDF visit lost zoom, scroll or search window: {}",
+                self.canvas.vadjustment().value()
+            ));
         }
         self.more.emit_clicked();
         until(|| self.state.borrow().next.is_none() && self.more.is_sensitive()).await?;
@@ -445,46 +525,37 @@ impl Pdf {
         until(|| self.hits.row_at_index(2).is_some()).await?;
         capture("pdf-final.png");
         Ok(
-            json!({"ok":true,"openMs":elapsed,"mainLoopTicks":ticks.get(),"pageMs":page_elapsed,"pageMainLoopTicks":page_ticks.get(),"pageMainLoopMaxGapMs":page_gap.get(),"raster":true,"paging":true,"coalescedPaging":true,"outline":true,"search":true,"highlight":true,"selectedCopy":true,"textComment":true,"password":true,"searchWindows":true,"pageHint":true,"deferredSearch":true,"liveLanguage":true,"literalDataRetained":true,"passwordLiveLanguage":true}),
+            json!({"ok":true,"openMs":elapsed,"mainLoopTicks":ticks.get(),"pageMs":page_elapsed,"pageMainLoopTicks":page_ticks.get(),"pageMainLoopMaxGapMs":page_gap.get(),"raster":true,"paging":true,"coalescedPaging":true,"outline":true,"search":true,"highlight":true,"selectedCopy":true,"textComment":true,"password":true,"searchWindows":true,"visitZoomScrollAndWindow":true,"pageHint":true,"deferredSearch":true,"liveLanguage":true,"literalDataRetained":true,"passwordLiveLanguage":true}),
         )
     }
     pub fn new(parent: &adw::ApplicationWindow, sender: mpsc::Sender<Command>) -> Rc<Self> {
         let widget = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        let title = adw::WindowTitle::new("PDF", "");
-        header.set_title_widget(Some(&title));
+        let header = crate::workspace_header::row();
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let title = crate::workspace_header::FileHeading::new("PDF");
         let open = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .tooltip_text("Open PDF")
             .build()
             .ui_text("tooltip-text", "Open PDF");
-        header.pack_start(&open);
-        let close = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Close PDF")
-            .build()
-            .ui_text("tooltip-text", "Close PDF");
-        header.pack_end(&close);
+        header.append(&open);
+        header.append(&title.widget);
+        let close = crate::workspace_header::close_button().ui_text("tooltip-text", "Close PDF");
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Reload PDF")
             .build()
             .ui_text("tooltip-text", "Reload PDF");
-        header.pack_end(&reload);
         let contents = gtk::ToggleButton::builder()
             .icon_name("view-list-symbolic")
             .tooltip_text("Contents")
             .build()
             .ui_text("tooltip-text", "Contents");
-        header.pack_end(&contents);
         let search_toggle = gtk::ToggleButton::builder()
             .icon_name("edit-find-symbolic")
             .tooltip_text("Search PDF")
             .build()
             .ui_text("tooltip-text", "Search PDF");
-        header.pack_end(&search_toggle);
         let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         modes.add_css_class("linked");
         let preview = gtk::ToggleButton::with_label("Preview").ui_text("label", "Preview");
@@ -493,13 +564,10 @@ impl Pdf {
         preview.set_active(true);
         modes.append(&preview);
         modes.append(&text_mode);
-        header.pack_end(&modes);
-        widget.add_top_bar(&header);
-        let controls = crate::adaptive::toolbar(6);
-        controls.set_margin_start(12);
-        controls.set_margin_end(12);
-        controls.set_margin_bottom(8);
-        controls.append(&gtk::Box::builder().hexpand(true).build());
+        modes.set_homogeneous(true);
+        header.append(&crate::workspace_header::mode_selector(&modes));
+        header.append(&search_toggle);
+        header.append(&contents);
         let minus = gtk::Button::builder()
             .icon_name("zoom-out-symbolic")
             .tooltip_text("Zoom out")
@@ -517,17 +585,17 @@ impl Pdf {
             .tooltip_text("Copy selected or page text")
             .build()
             .ui_text("tooltip-text", "Copy selected or page text");
-        controls.append(&minus);
-        controls.append(&plus);
-        controls.append(&fit);
-        controls.append(&copy);
+        actions.append(&minus);
+        actions.append(&plus);
+        actions.append(&fit);
+        actions.append(&copy);
         let comment = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
             .tooltip_text("Comment on selected text")
             .focus_on_click(false)
             .build()
             .ui_text("tooltip-text", "Comment on selected text");
-        controls.append(&comment);
+        actions.append(&comment);
         let translate = gtk::Button::builder()
             .icon_name("preferences-desktop-locale-symbolic")
             .tooltip_text("Translate selected text")
@@ -538,15 +606,18 @@ impl Pdf {
             .bind_property("sensitive", &translate, "sensitive")
             .sync_create()
             .build();
-        controls.append(&translate);
+        actions.append(&translate);
         let link_button = gtk::ToggleButton::builder()
             .icon_name("insert-link-symbolic")
             .tooltip_text("Links on this page")
             .build()
             .ui_text("tooltip-text", "Links on this page");
         link_button.set_group(Some(&contents));
-        controls.append(&link_button);
-        widget.add_top_bar(&controls);
+        actions.append(&link_button);
+        header.append(&crate::workspace_header::actions(&actions));
+        header.append(&reload);
+        header.append(&close);
+        widget.add_top_bar(&crate::workspace_header::finish(&header));
         let search_bar = gtk::SearchEntry::builder()
             .placeholder_text("Search PDF…")
             .hexpand(true)
@@ -594,14 +665,12 @@ impl Pdf {
         crate::translation_ui::bind(&text);
         let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         views.add_named(&canvas, Some("preview"));
-        views.add_named(
-            &gtk::ScrolledWindow::builder()
-                .child(&text)
-                .hexpand(true)
-                .vexpand(true)
-                .build(),
-            Some("text"),
-        );
+        let text_scroll = gtk::ScrolledWindow::builder()
+            .child(&text)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        views.add_named(&text_scroll, Some("text"));
         let outline = gtk::ListBox::new();
         outline.add_css_class("navigation-sidebar");
         let hits = gtk::ListBox::new();
@@ -706,6 +775,13 @@ impl Pdf {
             highlights,
             drag: Cell::new(None),
             drag_origin: Cell::new(None),
+            offsets: [
+                ListPosition::horizontal(&canvas),
+                ListPosition::new(&canvas),
+                ListPosition::new(&text_scroll),
+            ],
+            contents,
+            search_toggle,
             canvas,
             text,
             views,
@@ -794,10 +870,7 @@ impl Pdf {
         let weak = Rc::downgrade(&pdf);
         pdf.link_button.connect_toggled(move |button| {
             if let Some(pdf) = weak.upgrade() {
-                if button.is_active() {
-                    pdf.panels.set_visible_child_name("links");
-                }
-                pdf.sidebar.set_reveal_child(button.is_active());
+                pdf.toggle_panel(Panel::Links, button.is_active());
             }
         });
         let weak = Rc::downgrade(&pdf);
@@ -945,19 +1018,33 @@ impl Pdf {
             }
         });
         let weak = Rc::downgrade(&pdf);
-        contents.connect_toggled(move |button| {
+        pdf.contents.connect_toggled(move |button| {
             if let Some(pdf) = weak.upgrade() {
-                pdf.panels.set_visible_child_name("outline");
-                pdf.sidebar.set_reveal_child(button.is_active());
+                pdf.toggle_panel(Panel::Contents, button.is_active());
             }
         });
         let weak = Rc::downgrade(&pdf);
-        search_toggle.connect_toggled(move |button| {
+        pdf.search_toggle.connect_toggled(move |button| {
             if let Some(pdf) = weak.upgrade() {
                 pdf.search_reveal.set_reveal_child(button.is_active());
+                if pdf.updating.get() {
+                    return;
+                }
                 if button.is_active() {
                     pdf.search_bar.grab_focus();
+                    if !pdf.search_bar.text().is_empty() {
+                        pdf.search(false);
+                    }
+                } else {
+                    pdf.hide_results();
+                    pdf.highlight(false);
                 }
+            }
+        });
+        let weak = Rc::downgrade(&pdf);
+        pdf.search_bar.connect_stop_search(move |_| {
+            if let Some(pdf) = weak.upgrade() {
+                pdf.search_toggle.set_active(false);
             }
         });
         for (button, name) in [(&pdf.preview, "preview"), (&pdf.text_mode, "text")] {
@@ -1040,9 +1127,12 @@ impl Pdf {
             }
         });
         let weak = Rc::downgrade(&pdf);
-        pdf.search_bar.connect_search_changed(move |_| {
+        pdf.search_bar.connect_search_changed(move |entry| {
             if let Some(pdf) = weak.upgrade() {
-                pdf.search(false);
+                // A delayed signal can outlive a case toggle, restore or dismissal.
+                if pdf.state.borrow().query != entry.text().as_str() {
+                    pdf.search(false);
+                }
             }
         });
         let weak = Rc::downgrade(&pdf);
@@ -1444,7 +1534,81 @@ impl Pdf {
         }
         self.controls();
     }
+    fn panel(&self) -> Panel {
+        if !self.sidebar.reveals_child() {
+            return Panel::Hidden;
+        }
+        match self.panels.visible_child_name().as_deref() {
+            Some("outline") => Panel::Contents,
+            Some("links") => Panel::Links,
+            Some("search") => Panel::Results,
+            _ => Panel::Hidden,
+        }
+    }
+
+    fn toggle_panel(&self, panel: Panel, active: bool) {
+        if !self.updating.get() {
+            if active {
+                self.show_panel(panel);
+            } else if self.panel() == panel {
+                self.show_panel(Panel::Hidden);
+            }
+        }
+    }
+
+    fn hide_results(&self) {
+        if self.panel() == Panel::Results {
+            self.show_panel(Panel::Hidden);
+        }
+    }
+
+    fn show_panel(&self, panel: Panel) {
+        let updating = self.updating.replace(true);
+        self.contents.set_active(panel == Panel::Contents);
+        self.link_button.set_active(panel == Panel::Links);
+        self.updating.set(updating);
+        match panel {
+            Panel::Contents => self.panels.set_visible_child_name("outline"),
+            Panel::Results => self.panels.set_visible_child_name("search"),
+            Panel::Links => self.panels.set_visible_child_name("links"),
+            Panel::Hidden => {}
+        }
+        self.sidebar.set_reveal_child(panel != Panel::Hidden);
+    }
+
+    fn reset_view(&self) {
+        self.preview.set_active(true);
+        self.updating.set(true);
+        self.search_toggle.set_active(false);
+        self.search_reveal.set_reveal_child(false);
+        self.case.set_active(false);
+        self.search_bar.set_text("");
+        self.updating.set(false);
+        self.zoom.set(1.0);
+        self.fit.set_active(true);
+        self.show_panel(Panel::Hidden);
+        for position in &self.offsets {
+            position.reset();
+        }
+    }
+
     pub fn open(self: &Rc<Self>, root: &str, path: &str, initial_page: usize) {
+        self.open_view(root, path, initial_page, None);
+    }
+
+    pub(crate) fn reopen(self: &Rc<Self>, visit: Box<Visit>) {
+        let root = visit.root.clone();
+        let path = visit.path.clone();
+        self.open_view(&root, &path, 0, Some(visit));
+    }
+
+    fn open_view(
+        self: &Rc<Self>,
+        root: &str,
+        path: &str,
+        initial_page: usize,
+        visit: Option<Box<Visit>>,
+    ) {
         self.retire_password();
         self.clear_links();
         let old = {
@@ -1457,6 +1621,7 @@ impl Pdf {
                 root: root.into(),
                 path: path.into(),
                 initial_page,
+                visit,
                 ..Default::default()
             };
             old
@@ -1468,21 +1633,10 @@ impl Pdf {
         self.drag.set(None);
         self.highlights.queue_draw();
         self.text.buffer().set_text("");
-        self.title.set_title(
-            std::path::Path::new(path)
-                .file_name()
-                .and_then(|v| v.to_str())
-                .unwrap_or("PDF"),
-        );
-        self.title.set_subtitle(path);
+        self.title.file(Some(root), path, None);
         self.notice("Opening PDF…");
         self.clear_lists();
-        self.updating.set(true);
-        self.search_bar.set_text("");
-        self.updating.set(false);
-        self.zoom.set(1.0);
-        self.fit.set_active(true);
-        self.sidebar.set_reveal_child(false);
+        self.reset_view();
         let id = self.state.borrow().id.clone().unwrap();
         self.request(
             "open",
@@ -1493,6 +1647,69 @@ impl Pdf {
             open();
         }
     }
+    pub(crate) fn session_visit(&self) -> Box<Visit> {
+        let state = self.state.borrow();
+        if let Some(pending) = &state.visit {
+            return pending.clone();
+        }
+        let query = self.search_bar.text();
+        let query = if query.len() <= 256 {
+            query.to_string()
+        } else {
+            String::new()
+        };
+        Box::new(Visit {
+            root: state.root.clone(),
+            path: state.path.clone(),
+            hash: state.hash.clone(),
+            page: state.page,
+            text: self.text_mode.is_active(),
+            fit: self.fit.is_active(),
+            zoom: self.zoom.get(),
+            offsets: self.offsets.each_ref().map(ListPosition::value),
+            panel: self.panel(),
+            search_open: self.search_toggle.is_active(),
+            case: self.case.is_active(),
+            from: if query == state.query {
+                state.result_start
+            } else {
+                0
+            },
+            query,
+        })
+    }
+
+    fn apply_visit(&self, visit: &Visit) {
+        self.zoom.set(visit.zoom);
+        self.fit.set_active(visit.fit);
+        self.layout();
+        if visit.text {
+            self.text_mode.set_active(true);
+        }
+        self.updating.set(true);
+        self.search_toggle.set_active(visit.search_open);
+        self.case.set_active(visit.case);
+        self.search_bar.set_text(&visit.query);
+        self.updating.set(false);
+        {
+            let mut state = self.state.borrow_mut();
+            state.query.clone_from(&visit.query);
+            state.next = Some(visit.from.min(state.pages.saturating_sub(1)));
+        }
+        let panel = match visit.panel {
+            Panel::Results if visit.query.is_empty() || !visit.search_open => Panel::Hidden,
+            Panel::Links if self.state.borrow().links.is_empty() => Panel::Hidden,
+            panel => panel,
+        };
+        if visit.search_open && !visit.query.is_empty() {
+            self.search(true);
+        }
+        self.show_panel(panel);
+        for (position, offset) in self.offsets.iter().zip(visit.offsets) {
+            position.restore(offset);
+        }
+    }
+
     pub fn has_document(&self) -> bool {
         let state = self.state.borrow();
         state.id.is_some() || state.recovering
@@ -1546,6 +1763,8 @@ impl Pdf {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.recovering = false;
+            state.visit = None;
+            state.query.clear();
             state.id.take()
         };
         if let Some(id) = id {
@@ -1554,6 +1773,7 @@ impl Pdf {
         self.picture.clear_texture();
         self.text.buffer().set_text("");
         self.clear_lists();
+        self.reset_view();
         self.controls();
     }
     fn clear_lists(&self) {
@@ -1621,11 +1841,13 @@ impl Pdf {
                     self.hits.remove(&child);
                 }
                 self.more.set_visible(false);
+                self.hide_results();
                 self.notice("Read only");
-                self.highlight();
+                self.highlight(false);
                 return;
             }
             let Some(from) = state.next else { return };
+            state.result_start = from;
             json!({"operation":"search","id":id,"query":query,"from":from,"case_sensitive":self.case.is_active()})
         };
         {
@@ -1634,8 +1856,12 @@ impl Pdf {
             }
         }
         self.more.set_sensitive(false);
-        self.panels.set_visible_child_name("search");
-        self.sidebar.set_reveal_child(true);
+        if self.search_reveal.reveals_child() {
+            self.show_panel(Panel::Results);
+        }
+        if !more {
+            self.highlight(true);
+        }
         self.request("search", body);
     }
     pub fn event(self: &Rc<Self>, response: Response) {
@@ -1667,6 +1893,7 @@ impl Pdf {
         } else if response.kind != "search" {
             self.state.borrow_mut().busy = false;
         }
+        let mut reveal_hit = matches!(response.kind, "page" | "open");
         match response.result {
             Err(error) => {
                 if response.kind == "resume" {
@@ -1761,15 +1988,7 @@ impl Pdf {
                 });
             }
             Ok(Reply::Page { meta, image }) => {
-                let sidebar = if response.kind == "resume" {
-                    Some((
-                        self.sidebar.reveals_child(),
-                        self.panels.visible_child_name(),
-                        self.link_button.is_active(),
-                    ))
-                } else {
-                    None
-                };
+                let sidebar = (response.kind == "resume").then(|| self.panel());
                 if response.kind == "page"
                     && self.state.borrow().id.as_deref() != Some(&meta.document_id)
                 {
@@ -1789,6 +2008,13 @@ impl Pdf {
                     if opening {
                         state.hash = meta.hash.clone();
                         state.path = meta.path.clone();
+                        if let Some(visit) = &state.visit {
+                            if visit.matches(&meta.path, &meta.hash, meta.pages) {
+                                state.initial_page = visit.page;
+                            } else {
+                                state.visit = None;
+                            }
+                        }
                     }
                 }
                 self.size.set((image.width as i32, image.height as i32));
@@ -1872,13 +2098,18 @@ impl Pdf {
                     if search_pending {
                         self.search(false);
                     }
-                    if let Some((visible, panel, links)) = sidebar {
-                        self.link_button.set_active(links);
-                        if let Some(panel) = panel {
-                            self.panels.set_visible_child_name(&panel);
-                        }
-                        self.sidebar.set_reveal_child(visible);
+                    if let Some(panel) = sidebar {
+                        self.show_panel(panel);
                     }
+                }
+                let visit = self
+                    .state
+                    .borrow_mut()
+                    .visit
+                    .take_if(|visit| visit.page == meta.page);
+                if let Some(visit) = visit {
+                    self.apply_visit(&visit);
+                    reveal_hit = false;
                 }
                 if !opening {
                     self.restore_comment();
@@ -1886,7 +2117,7 @@ impl Pdf {
                 self.controls();
             }
         }
-        self.highlight();
+        self.highlight(reveal_hit);
         self.controls();
         if !matches!(response.kind, "search" | "select") {
             let pending = self.state.borrow_mut().pending_page.take();
@@ -1898,7 +2129,7 @@ impl Pdf {
             }
         }
     }
-    fn highlight(&self) {
+    fn highlight(&self, reveal_hit: bool) {
         let buffer = self.text.buffer();
         let start = buffer.start_iter();
         let end = buffer.end_iter();
@@ -1913,7 +2144,7 @@ impl Pdf {
         });
         buffer.remove_tag(&tag, &start, &end);
         let query = self.state.borrow().query.clone();
-        if query.is_empty() {
+        if query.is_empty() || !self.search_reveal.reveals_child() {
             return;
         }
         let flags = gtk::TextSearchFlags::TEXT_ONLY
@@ -1928,7 +2159,7 @@ impl Pdf {
                 break;
             };
             buffer.apply_tag(&tag, &a, &b);
-            if index == 0 {
+            if reveal_hit && index == 0 {
                 self.text.scroll_to_iter(&mut a, 0.1, false, 0.0, 0.0);
             }
             iter = b;

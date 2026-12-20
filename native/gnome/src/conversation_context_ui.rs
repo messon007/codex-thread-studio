@@ -109,15 +109,7 @@ impl View {
                 ));
                 crate::chat_ui::reconcile(&self.model, &window.items);
                 self.stack.set_visible_child_name("context");
-                let target = (0..self.model.n_items()).find(|index| {
-                    self.model
-                        .item(*index)
-                        .and_downcast::<glib::BoxedAnyObject>()
-                        .is_some_and(|object| {
-                            let row = object.borrow::<crate::chat_ui::Row>();
-                            row.item.id == window.target
-                        })
-                });
+                let target = crate::chat_ui::reveal_item(&self.model, &window.target, None);
                 if let Some(target) = target {
                     self.list
                         .scroll_to(target, gtk::ListScrollFlags::NONE, None);

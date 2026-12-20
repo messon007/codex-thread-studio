@@ -228,7 +228,7 @@ impl Panel {
         let dialog = adw::PreferencesDialog::builder()
             .title("Browser navigation")
             .content_width(660)
-            .content_height(640)
+            .content_height(710)
             .build()
             .ui_text("title", "Browser navigation");
         let page = adw::PreferencesPage::new();
@@ -415,16 +415,21 @@ impl Panel {
         self.dialog.set_can_close(self.may_close());
     }
     fn changed(&self) {
-        self.status.set_text(if self.dirty() {
-            "Unsaved changes"
-        } else {
-            "Saved"
-        });
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            if self.dirty() {
+                "Unsaved changes"
+            } else {
+                "Saved"
+            },
+        );
         self.controls();
     }
     fn notice(&self, message: &str) {
-        self.status.set_text(message);
-        self.dialog.add_toast(adw::Toast::new(message));
+        let message = crate::language::tr(message);
+        crate::i18n_ui::literal(&self.status, "label", &message);
+        self.dialog.add_toast(adw::Toast::new(&message));
     }
     fn confirm(self: &Rc<Self>, title: &str, body: &str, action: impl Fn() + 'static) {
         if let Some(dialog) = self.confirmation.borrow().as_ref() {
@@ -432,10 +437,13 @@ impl Panel {
             return;
         }
         let dialog = adw::AlertDialog::builder()
-            .heading(title)
-            .body(body)
+            .heading(crate::language::tr(title))
+            .body(crate::language::tr(body))
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("discard", "Discard")]);
+        dialog.add_responses(&[
+            ("cancel", &crate::language::tr("Cancel")),
+            ("discard", &crate::language::tr("Discard")),
+        ]);
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
@@ -456,8 +464,11 @@ impl Panel {
         let serial = self.serial.get().wrapping_add(1);
         self.serial.set(serial);
         self.busy.set(true);
-        self.status
-            .set_text(if saving { "Saving…" } else { "Loading…" });
+        crate::i18n_ui::bind(
+            &self.status,
+            "label",
+            if saving { "Saving…" } else { "Loading…" },
+        );
         self.controls();
         if self
             .sender

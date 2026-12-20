@@ -33,8 +33,7 @@ def run(native,gateway,root):
     if not paged:assert all(result['richParagraph'].get(key) for key in ['outsideBreak','sourceSearch','dynamicCapture','themes','foreignPrimaryPreserved','nativeDragExact','clickSelection','fontSizing','unmapRemap']),(root,result['richParagraph'])
     assert not outputs.runtime.starts(root),'Viewing formulas started a model turn'
     assert {name:hashlib.sha256((root/'project'/name).read_bytes()).hexdigest() for name in original}==original,'Inline viewing changed the Markdown file'
-    for name in ['backend.pid','opencode.pid']:
-        if (root/name).exists():assert not Path('/proc',(root/name).read_text().strip()).exists(),'Owned provider survived'
+    outputs.runtime.wait_for_provider_exit(root)
     text=(root/'app.log').read_text();assert not any(s in text for s in ['CRITICAL','panicked','Theme parser error','Gtk-WARNING']),(root,text[-2000:])
     print(json.dumps(dict(result,sourceUnchanged=True,backendCleanup=True,memory=measured,artifacts=str(root))))
 
@@ -67,7 +66,10 @@ def main():
     crlf_plain='Before bold 中文😀 $\\frac{\r\na}{b}$ safe link after.'
     (root/'project/crlf-math.md').write_bytes(('# CRLF source\r\n\r\n'+crlf_source+'\r\n').encode())
     (root/'inline-fixture.json').write_text(json.dumps(dict(plain=plain,currency=currency,unsupported=unsupported,excerpt=excerpt(long_plain),clipped=excerpt(clipped_plain),completeCell=long_plain,crlfPlain=crlf_plain)))
-    (root/'raw-items.json').write_text(json.dumps([{'id':'inline-assistant','type':'agentMessage','text':source+'\r\n'+crlf_source+'\r\n'}]))
+    # Keep the two chat targets together in the initial viewport. The full
+    # oversized table is exercised separately in the reader via inline.md.
+    chat = source.partition('| Expression |')[0] + crlf_source + '\r\n'
+    (root/'raw-items.json').write_text(json.dumps([{'id':'inline-assistant','type':'agentMessage','text':chat}]))
     if args.paged_math:
         large='Long page begin **'+('word '*1632)+'字😀 '+r'$\frac{'+'\r\n'+r'a}{b}$ [after-link](nested/note.md) '+('context '*2500)+r' $x^2$ long-page-tail**'
         (root/'project/paged-math.md').write_bytes(('# Paged math\r\n\r\n'+large+'\r\n').encode())
@@ -75,7 +77,7 @@ def main():
         (root/'project/oversize-math.md').write_bytes(('# Oversized formula\r\n\r\nstart '+oversized+' end\r\n').encode())
         (root/'project/dense-math.md').write_text('# Dense styles\n\n'+('**word** '*1200)+r'$x^2$'+'\n')
         (root/'raw-items.json').write_text(json.dumps([{'id':'paged-assistant','type':'agentMessage','text':large}]))
-    (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps({'selectedBackend':'codex','selectedSession':'target'}))
+    (root/'config/codex-thread-studio/gnome.json').write_text(json.dumps({'selectedBackend':'codex','selectedSession':'target','maximized':True}))
     for name,source in zip(['fake-codex.py','fake-opencode.py'],outputs.providers()):path=root/name;path.write_text(source);path.chmod(0o700)
     env=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root),STUDIO_OWNED_MUTTER_INPUT='1',STUDIO_GNOME_SMOKE_INLINE_LABELS='1')
     if args.paged_math:env['STUDIO_GNOME_SMOKE_PAGED_MATH']='1'

@@ -484,38 +484,48 @@ impl Reader {
         table.scroll_to_iter(&mut first, 0.0, true, 0.0, 0.0);
         crate::window_capture::ready(&table).await?;
         let rect = table.iter_location(&table_buffer.start_iter());
-        let (x, y) = table.buffer_to_window_coords(
-            gtk::TextWindowType::Widget,
-            rect.x() + 2,
-            rect.y() + rect.height() / 2,
-        );
-        let at = table
-            .compute_point(&self.window, &gtk::graphene::Point::new(x as f32, y as f32))
-            .ok_or("Table drag text point missing")?;
-        let target = sink
-            .compute_bounds(&self.window)
-            .ok_or("Table drag destination missing")?;
-        crate::smoke_input::request(
-            root,
-            serde_json::json!({"action":"pointer","x":at.x(),"y":at.y(),
-            "dx":target.x()+20.0-at.x(),"dy":target.y()+20.0-at.y(),"hold_ms":160}),
-        )
-        .await?;
-        until("indexed-table native drop", || {
-            sink.buffer().char_count() > 0
-        })
-        .await?;
-        let table_text =
-            sink.buffer()
-                .text(&sink.buffer().start_iter(), &sink.buffer().end_iter(), true);
         let mut expected_table = String::from("Table drag\n\nName\tValue");
         for i in 0..70 {
             expected_table.push_str(&format!("\nROW-{i}\tVALUE-{i}"));
         }
-        if table_text != expected_table {
-            return Err(format!(
-                "Indexed-table drag omitted hidden rows or changed text: {table_text:?}"
-            ));
+        // GTK can start a drag just outside the first glyph too. The raw
+        // TextBuffer fallback would silently omit the child table there.
+        for dx in [2, -1] {
+            sink.buffer().set_text("");
+            table_buffer.select_range(&table_buffer.start_iter(), &table_buffer.end_iter());
+            crate::window_capture::ready(&table).await?;
+            let (x, y) = table.buffer_to_window_coords(
+                gtk::TextWindowType::Widget,
+                rect.x() + dx,
+                rect.y() + rect.height() / 2,
+            );
+            let at = table
+                .compute_point(&self.window, &gtk::graphene::Point::new(x as f32, y as f32))
+                .ok_or("Table drag text point missing")?;
+            let target = sink
+                .compute_bounds(&self.window)
+                .ok_or("Table drag destination missing")?;
+            crate::smoke_input::request(
+                root,
+                serde_json::json!({
+                    "action": "pointer", "x": at.x(), "y": at.y(),
+                    "dx": target.x()+20.0-at.x(), "dy": target.y()+20.0-at.y(),
+                    "hold_ms": 160,
+                }),
+            )
+            .await?;
+            until("indexed-table native drop", || {
+                sink.buffer().char_count() > 0
+            })
+            .await?;
+            let table_text =
+                sink.buffer()
+                    .text(&sink.buffer().start_iter(), &sink.buffer().end_iter(), true);
+            if table_text != expected_table {
+                return Err(format!(
+                    "Indexed-table drag at {dx} omitted hidden rows or changed text: {table_text:?}"
+                ));
+            }
         }
         crate::window_capture::capture(&self.window, &root.join("flow-input-table-drop.png"))
             .await?;
@@ -532,23 +542,22 @@ impl Reader {
         {
             return Err("Native table header/first row are not accessible".into());
         }
+        // Selection decorates the child anchored in GtkTextView. The indexed
+        // table is inside that natural-height wrapper, not itself the anchor.
         let table_object = self
-            .flow_preview
+            .flow_tables
             .borrow()
-            .as_ref()
-            .unwrap()
-            .objects
-            .iter()
-            .find(|w| w.widget_name() == "studio-indexed-table")
-            .cloned()
-            .or_else(|| {
-                self.flow_tables
+            .values()
+            .next()
+            .and_then(|t| t.widget.parent())
+            .filter(|w| w.is::<crate::anchored_text_view::NaturalHeightChild>())
+            .filter(|w| {
+                self.flow_preview
                     .borrow()
-                    .values()
-                    .next()
-                    .map(|t| t.widget.clone().upcast())
+                    .as_ref()
+                    .is_some_and(|v| v.objects.contains(w))
             })
-            .ok_or("Selected table object missing")?;
+            .ok_or("Selected table anchor missing")?;
         let style = adw::StyleManager::default();
         let scheme = style.color_scheme();
         let mut selection_pixels = Vec::new();
@@ -601,7 +610,7 @@ impl Reader {
             "projectedPrimary":true,"nativeProjectedDrop":true,"keyboardCrossBlockSelection":true,
             "clickClearsSelection":true,"doubleClickWord":true,"tripleClickFormula":true,
             "pointerCrossBlockSelection":true,"foreignPrimaryRetained":true,
-            "changedSelectionRejected":true,"replacedBufferRejected":true,"retiredViewRejected":true,"selectionPixels":selection_pixels,"accessibleTable":true,"retiredOutlinesCleared":true,"replacedOutlinesCleared":true,"inlineMathUnboxed":true,"accessibleFormula":true,"accessibleOffsets":true,"accessibleSelection":true,"selectedObjects":true,"clearedObjects":true,"indexedTableOffscreenRows":true,"visibleTableRows":visible_rows,"exportedTableRows":70}),
+            "changedSelectionRejected":true,"replacedBufferRejected":true,"retiredViewRejected":true,"selectionPixels":selection_pixels,"accessibleTable":true,"retiredOutlinesCleared":true,"replacedOutlinesCleared":true,"inlineMathUnboxed":true,"accessibleFormula":true,"accessibleOffsets":true,"accessibleSelection":true,"selectedObjects":true,"clearedObjects":true,"indexedTableMarginDrag":true,"indexedTableOffscreenRows":true,"visibleTableRows":visible_rows,"exportedTableRows":70}),
         )
     }
 }

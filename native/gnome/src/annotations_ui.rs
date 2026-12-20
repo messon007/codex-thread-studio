@@ -22,12 +22,14 @@ pub struct CaptureTarget {
     pub capture: Box<dyn Fn(String, Capture) -> Result<(), String>>,
 }
 pub struct Panel {
-    pub dialog: adw::Dialog,
+    pub panel: crate::workspace_header::Panel,
     pub id: u64,
     pub key: String,
     parent: glib::WeakRef<adw::ApplicationWindow>,
     sender: mpsc::Sender<Command>,
     rows: gtk::ListBox,
+    pages: gtk::Stack,
+    toggle: gtk::Button,
     note: gtk::TextView,
     additional: gtk::TextView,
     excerpt: gtk::Label,
@@ -44,6 +46,8 @@ pub struct Panel {
     conflict: Cell<bool>,
     reload: gtk::Button,
     snapshot: RefCell<Option<Snapshot>>,
+    split: adw::OverlaySplitView,
+    pending_edit: RefCell<Option<annotations::Passage>>,
     pending_capture: RefCell<Vec<Capture>>,
     selected: Cell<Option<usize>>,
     dirty: Cell<bool>,
@@ -155,7 +159,7 @@ impl Panel {
         self: &Rc<Self>,
         restore: bool,
         directory: &std::path::Path,
-        capture: impl Fn(&adw::Dialog),
+        capture: impl Fn(&adw::BreakpointBin),
     ) -> Result<Value, String> {
         async fn ready(p: &Panel) -> Result<(), String> {
             let start = std::time::Instant::now();
@@ -195,7 +199,7 @@ impl Panel {
                 return Err("Comment removal did not save".into());
             }
             self.rows.select_row(self.rows.row_at_index(1).as_ref());
-            capture(&self.dialog);
+            capture(&self.panel.widget);
             self.source.emit_clicked();
             return Ok(
                 json!({"ok":true,"restored":true,"sourceSelection":true,"sourceLines":true,"remove":true,"reopenSource":true}),
@@ -208,7 +212,7 @@ impl Panel {
         if self.dirty.get() {
             return Err(format!("Comment save failed: {}", self.status.text()));
         }
-        capture(&self.dialog);
+        capture(&self.panel.widget);
         self.insert.emit_clicked();
         ready(self).await?;
         self.insert.emit_clicked();
@@ -264,7 +268,7 @@ impl Panel {
             return Err("Comment reload did not recover the newer shared data".into());
         }
         self.note.buffer().set_text("Unsaved comment edit");
-        self.dialog.close();
+        self.panel.close();
         let prompt = gtk::Window::list_toplevels()
             .into_iter()
             .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
@@ -274,7 +278,7 @@ impl Panel {
         if !self.dirty.get() || text(&self.note.buffer()) != "Unsaved comment edit" {
             return Err("Cancelling comment close lost edits".into());
         }
-        self.dialog.close();
+        self.panel.close();
         let prompt = gtk::Window::list_toplevels()
             .into_iter()
             .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
@@ -290,7 +294,7 @@ impl Panel {
         self: &Rc<Self>,
         provider: &str,
         restore: bool,
-        capture: impl Fn(&adw::Dialog),
+        capture: impl Fn(&adw::BreakpointBin),
     ) -> Result<(Value, String), String> {
         async fn ready(panel: &Panel) -> Result<(), String> {
             let start = std::time::Instant::now();
@@ -353,7 +357,7 @@ impl Panel {
         } else if annotations::note(record) != "Explain this passage 中文😀" {
             return Err("Provider comment did not survive restart".into());
         }
-        capture(&self.dialog);
+        capture(&self.panel.widget);
         self.source.emit_clicked();
         Ok((source, quote))
     }
@@ -365,27 +369,18 @@ impl Panel {
         sender: mpsc::Sender<Command>,
         capture: Option<Capture>,
     ) -> Rc<Self> {
-        let dialog = adw::Dialog::builder()
-            .title("Comments")
-            .content_width(880)
-            .content_height(650)
-            .build()
-            .ui_text("title", "Comments");
-        dialog.set_size_request(320, 240);
         let toolbar = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
+        let header = crate::workspace_header::row();
         let heading = adw::WindowTitle::new("", title).ui_text("title", "Comments");
-        header.set_title_widget(Some(&heading));
+        let panel = crate::workspace_header::Panel::new(&heading);
         let save = gtk::Button::new().ui_text("label", "Save");
-        save.add_css_class("suggested-action");
-        header.pack_end(&save);
+
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Reload saved comments")
             .build()
             .ui_text("tooltip-text", "Reload saved comments");
-        header.pack_start(&reload);
-        toolbar.add_top_bar(&header);
+
         let rows = gtk::ListBox::new();
         rows.set_selection_mode(gtk::SelectionMode::Single);
         rows.add_css_class("boxed-list");
@@ -435,9 +430,12 @@ impl Panel {
                 .vexpand(true)
                 .build(),
         );
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let actions = crate::adaptive::toolbar(8);
         let source = gtk::Button::new().ui_text("label", "Open source");
         let remove = gtk::Button::new().ui_text("label", "Remove comment");
+        let row_peers = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        row_peers.add_widget(&source);
+        row_peers.add_widget(&remove);
         actions.append(&source);
         actions.append(&remove);
         details.append(&actions);
@@ -470,19 +468,43 @@ impl Panel {
             adw::LengthUnit::Sp,
         ));
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
-        dialog.add_breakpoint(breakpoint);
+        panel.widget.add_breakpoint(breakpoint);
         let toggle = gtk::Button::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Show comment list")
             .build()
             .ui_text("tooltip-text", "Show comment list");
-        header.pack_start(&toggle);
+        header.append(&toggle);
+        header.append(&crate::workspace_header::identity(&heading));
+        header.append(&reload);
+        header.append(&save);
+        let close = crate::workspace_ui::button("window-close-symbolic", "Close comments");
+        header.append(&close);
+        toolbar.add_top_bar(&crate::workspace_header::finish(&header));
+        let selected = split.downgrade();
+        rows.set_activate_on_single_click(true);
+        rows.connect_row_activated(move |_, _| {
+            if let Some(split) = selected.upgrade().filter(|s| s.is_collapsed()) {
+                split.set_show_sidebar(false);
+            }
+        });
         let sidebar_toggle = split.clone();
         toggle.connect_clicked(move |_| {
             sidebar_toggle.set_show_sidebar(!sidebar_toggle.shows_sidebar())
         });
-        toolbar.set_content(Some(&split));
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let pages = gtk::Stack::new();
+        let empty = adw::StatusPage::builder()
+            .icon_name("chat-message-new-symbolic")
+            .build()
+            .ui_text("title", "No comments yet")
+            .ui_text(
+                "description",
+                "Select text in a document and choose Comment to add it here.",
+            );
+        pages.add_named(&empty, Some("empty"));
+        pages.add_named(&split, Some("comments"));
+        toolbar.set_content(Some(&pages));
+        let footer = crate::adaptive::toolbar(8);
         footer.set_margin_start(12);
         footer.set_margin_end(12);
         footer.set_margin_top(8);
@@ -501,18 +523,23 @@ impl Panel {
         let send = gtk::Button::new().ui_text("label", "Send comments");
         send.set_valign(gtk::Align::Center);
         send.add_css_class("suggested-action");
+        let peers = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        peers.add_widget(&insert);
+        peers.add_widget(&send);
         footer.append(&status);
         footer.append(&insert);
         footer.append(&send);
         toolbar.add_bottom_bar(&footer);
-        dialog.set_child(Some(&toolbar));
+        panel.widget.set_child(Some(&toolbar));
         let p = Rc::new(Self {
-            dialog,
+            panel,
             id,
             key,
             parent: parent.downgrade(),
             sender,
             rows,
+            pages,
+            toggle,
             note,
             additional,
             excerpt,
@@ -529,6 +556,8 @@ impl Panel {
             conflict: Cell::new(false),
             reload,
             snapshot: RefCell::new(None),
+            split,
+            pending_edit: RefCell::default(),
             pending_capture: RefCell::new(capture.into_iter().collect()),
             selected: Cell::new(None),
             dirty: Cell::new(false),
@@ -633,7 +662,7 @@ impl Panel {
                             .unwrap_or_default();
                         match f(source, excerpt) {
                             Ok(()) => {
-                                p.dialog.close();
+                                p.panel.close();
                             }
                             Err(error) => i18n_ui::literal(&p.status, "label", &error),
                         }
@@ -645,6 +674,7 @@ impl Panel {
         p.insert.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
                 let request = p.snapshot.borrow().as_ref().map(|s| Request::Prompt {
+                    locale: crate::language::current_locale(),
                     drafts: s.drafts.clone(),
                     additional: s.additional.clone(),
                 });
@@ -662,7 +692,13 @@ impl Panel {
                 }
             }
         });
-        p.dialog.connect_close_attempt(move |_| {
+        let owner = Rc::downgrade(&p);
+        close.connect_clicked(move |_| {
+            if let Some(p) = owner.upgrade() {
+                p.panel.close();
+            }
+        });
+        p.panel.guard(move || {
             if let Some(p) = weak.upgrade() {
                 p.close_guard();
             }
@@ -687,7 +723,7 @@ impl Panel {
         mode: &str,
         directory: &std::path::Path,
         on_pending: impl Fn(),
-        capture: impl Fn(&adw::Dialog),
+        capture: impl Fn(&adw::BreakpointBin),
     ) -> Result<Value, String> {
         async fn wait(test: impl Fn() -> bool) -> Result<(), String> {
             let start = std::time::Instant::now();
@@ -723,8 +759,8 @@ impl Panel {
                     self.status.text()
                 ));
             }
-            capture(&self.dialog);
-            self.dialog.close();
+            capture(&self.panel.widget);
+            self.panel.close();
             return Ok(json!({"ok":true,"rejectionRetainsComments":true}));
         }
         if self.ticket.borrow().is_none() {
@@ -778,8 +814,8 @@ impl Panel {
             {
                 return Err("Cleanup retry after cancelled close lost shared comments".into());
             }
-            capture(&self.dialog);
-            self.dialog.close();
+            capture(&self.panel.widget);
+            self.panel.close();
             return Ok(
                 json!({"ok":true,"acceptedCleanup":true,"cleanupOnlyRetry":true,"cleanupCloseGuard":true}),
             );
@@ -788,7 +824,7 @@ impl Panel {
             if !self.conflict.get() || !self.dirty.get() || self.save.is_sensitive() {
                 return Err("Concurrent edits did not require conflict resolution".into());
             }
-            self.dialog.close();
+            self.panel.close();
             let guard = gtk::Window::list_toplevels()
                 .into_iter()
                 .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
@@ -800,7 +836,7 @@ impl Panel {
                 return Err("Conflict close guard allowed overwriting shared edits".into());
             }
             guard.response("cancel");
-            capture(&self.dialog);
+            capture(&self.panel.widget);
             self.reload.emit_clicked();
             let guard = gtk::Window::list_toplevels()
                 .into_iter()
@@ -824,7 +860,7 @@ impl Panel {
             {
                 return Err("Conflict recovery overwrote the shared comment".into());
             }
-            self.dialog.close();
+            self.panel.close();
             return Ok(
                 json!({"ok":true,"acceptedCleanup":true,"concurrentEditConflict":true,"saveBlocked":true,"reloadResolvesConflict":true}),
             );
@@ -854,8 +890,8 @@ impl Panel {
                 self.status.text()
             ));
         }
-        capture(&self.dialog);
-        self.dialog.close();
+        capture(&self.panel.widget);
+        self.panel.close();
         Ok(
             json!({"ok":true,"acceptedCleanup":true,"newerLocalEdits":true,"newerSharedEdits":true,"duplicateSendGuard":true,"cleanupOnlyRetry":mode=="cleanup"}),
         )
@@ -968,10 +1004,11 @@ impl Panel {
         self.busy.set(false);
         match result {
             Ok(Reply::Snapshot(s)) => {
+                let selected = self.selected_id();
                 self.snapshot.replace(Some(s));
                 self.dirty.set(false);
                 self.conflict.set(false);
-                self.render();
+                self.render_selected(selected.as_deref());
                 let pending = std::mem::take(&mut *self.pending_capture.borrow_mut());
                 for capture in pending {
                     self.add(capture);
@@ -981,8 +1018,13 @@ impl Panel {
                 } else {
                     "Saved comments"
                 });
+                let edit = self.pending_edit.take();
+                if let Some(mark) = edit {
+                    self.edit_saved(mark);
+                }
                 if self.want_send.get() {
                     let request = self.snapshot.borrow().as_ref().map(|s| Request::Prompt {
+                        locale: crate::language::current_locale(),
                         drafts: s.drafts.clone(),
                         additional: s.additional.clone(),
                     });
@@ -997,7 +1039,7 @@ impl Panel {
                             parent.close();
                         }
                     } else {
-                        self.dialog.force_close();
+                        self.panel.force_close();
                     }
                 }
             }
@@ -1046,10 +1088,11 @@ impl Panel {
             }
             Ok(Reply::Consumed(result)) => {
                 self.cleanup.borrow_mut().take();
+                let selected = self.selected_id();
                 self.snapshot.replace(Some(result.snapshot));
                 self.dirty.set(result.dirty);
                 self.conflict.set(result.conflict);
-                self.render();
+                self.render_selected(selected.as_deref());
                 self.notice(if result.conflict{"Submitted. Local and shared edits conflict; reload to resolve them. Your local edits are retained."}else if result.dirty{"Submitted. Newer edits are retained; save them to keep them."}else{"Submitted comments removed. Newer shared comments are retained."});
             }
             Err(error) => {
@@ -1065,6 +1108,45 @@ impl Panel {
         }
         self.update();
     }
+    fn selected_id(&self) -> Option<String> {
+        let index = self.selected.get()?;
+        let snapshot = self.snapshot.borrow();
+        Some(
+            snapshot.as_ref()?.drafts.get(index)?["id"]
+                .as_str()?
+                .to_owned(),
+        )
+    }
+
+    fn edit_row(&self, index: usize) {
+        if let Some(row) = self.rows.row_at_index(index as i32) {
+            self.rows.select_row(Some(&row));
+            if self.split.is_collapsed() {
+                self.split.set_show_sidebar(false);
+            }
+            self.note.grab_focus();
+        }
+    }
+
+    pub(crate) fn edit_saved(&self, mark: annotations::Passage) {
+        if self.busy.get() {
+            self.pending_edit.replace(Some(mark));
+            return;
+        }
+        let index = self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.drafts.iter().position(|d| mark.matches(d)));
+        if let Some(index) = index {
+            self.edit_row(index);
+        } else {
+            self.rows.unselect_all();
+            self.choose(None);
+            self.notice("This comment has changed. Reload saved comments.");
+        }
+    }
+
     pub fn add(&self, capture: Capture) {
         if capture.excerpt.trim().is_empty() || capture.excerpt.len() > 16384 {
             self.notice("Select a shorter passage for this comment");
@@ -1081,6 +1163,15 @@ impl Panel {
         }
         let mut snapshot = self.snapshot.borrow_mut();
         let s = snapshot.as_mut().unwrap();
+        if let Some(index) = s
+            .drafts
+            .iter()
+            .position(|d| annotations::same_passage(d, &capture))
+        {
+            drop(snapshot);
+            self.edit_row(index);
+            return;
+        }
         if s.drafts.len() >= 32 {
             self.notice("A session can keep at most 32 comments");
             return;
@@ -1096,6 +1187,9 @@ impl Panel {
         self.update();
     }
     fn render(&self) {
+        self.render_selected(None);
+    }
+    fn render_selected(&self, selected: Option<&str>) {
         self.updating.set(true);
         while let Some(row) = self.rows.first_child() {
             self.rows.remove(&row);
@@ -1130,10 +1224,10 @@ impl Panel {
                 }
             }
             self.additional.buffer().set_text(&additional);
-            if let Some(row) = self
-                .rows
-                .row_at_index(drafts.len().saturating_sub(1) as i32)
-            {
+            let index = selected
+                .and_then(|id| drafts.iter().position(|d| d["id"] == id))
+                .unwrap_or_else(|| drafts.len().saturating_sub(1));
+            if let Some(row) = self.rows.row_at_index(index as i32) {
                 self.rows.select_row(Some(&row));
             } else {
                 self.choose(None);
@@ -1143,6 +1237,9 @@ impl Panel {
         self.update();
     }
     fn show_location(&self, source: &Value) {
+        let document = source["provider"] == "document";
+        let full = document.then(|| annotations::location(source));
+        self.location.set_tooltip_text(full.as_deref());
         Self::bind_location(&self.location, source);
     }
     fn bind_location(label: &gtk::Label, source: &Value) {
@@ -1211,7 +1308,13 @@ impl Panel {
                 " / "
             }
             Some("document") if !raw("filePath").is_empty() => {
-                parts.push(Part::literal(raw("filePath")));
+                let path = std::path::Path::new(raw("filePath"));
+                let relative = path
+                    .strip_prefix(raw("root"))
+                    .ok()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(path);
+                parts.push(Part::literal(relative.to_string_lossy()));
                 let start = anchor["startLine"].as_u64().unwrap_or(0);
                 let end = anchor["endLine"].as_u64().unwrap_or(start);
                 if start > 0 {
@@ -1222,10 +1325,7 @@ impl Panel {
                     };
                     parts.push(Part::message("line {value}", &[("value", &range)]));
                 }
-                if !raw("baseHash").is_empty() {
-                    parts.push(Part::message("base {value}", &[("value", raw("baseHash"))]));
-                }
-                " / "
+                " · "
             }
             _ => {
                 i18n_ui::literal(label, "label", &annotations::location(source));
@@ -1253,6 +1353,7 @@ impl Panel {
                 "label",
                 "Select text in a document and choose Comment to add it here.",
             );
+            self.location.set_tooltip_text(None);
             i18n_ui::literal(&self.location, "label", "");
         }
         self.note
@@ -1263,6 +1364,15 @@ impl Panel {
     }
     fn update(&self) {
         let ready = self.snapshot.borrow().is_some() && !self.busy.get();
+        let snapshot = self.snapshot.borrow();
+        let has_comments = snapshot.as_ref().is_some_and(|s| !s.drafts.is_empty());
+        let show_editor = has_comments
+            || self.dirty.get()
+            || snapshot.as_ref().is_some_and(|s| !s.additional.is_empty());
+        drop(snapshot);
+        self.toggle.set_visible(has_comments);
+        self.pages
+            .set_visible_child_name(if show_editor { "comments" } else { "empty" });
         self.note
             .set_sensitive(ready && self.selected.get().is_some());
         self.additional.set_sensitive(ready);
@@ -1277,6 +1387,9 @@ impl Panel {
                 "Send comments"
             },
         );
+        self.send.set_visible(has_comments || cleanup);
+        self.insert.set_visible(has_comments);
+        self.save.set_visible(show_editor);
         self.send.set_sensitive(
             ready
                 && !awaiting
@@ -1321,7 +1434,7 @@ impl Panel {
         );
         self.reload
             .set_sensitive(!self.busy.get() && !awaiting && !cleanup);
-        self.dialog
+        self.panel
             .set_can_close(!self.busy.get() && !self.dirty.get() && !awaiting && !cleanup);
     }
     fn save(&self) {
@@ -1421,7 +1534,7 @@ impl Panel {
                                 parent.close();
                             }
                         } else {
-                            p.dialog.force_close();
+                            p.panel.force_close();
                         }
                     }
                     _ => p.quit_after.set(false),

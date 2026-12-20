@@ -16,6 +16,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO/'scripts/test-support'))
 from private_wayland import isolated_environment
 from memory_sampler import ProcessMemory
+from graphics_cache import seed_graphics_cache
+from session_workspace import large_source
 spec = importlib.util.spec_from_file_location('source_comments', REPO/'scripts/smoke-gnome-source-comments.py')
 source = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(source)
@@ -25,6 +27,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('native')
     parser.add_argument('gateway')
+    parser.add_argument('--graphics-cache-from', type=Path,
+                        help='Reuse only GPU caches from a successful source-search fixture')
     parser.add_argument('--private-root', type=Path)
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -51,17 +55,27 @@ def main():
             if (root/name).exists():
                 assert not Path('/proc', (root/name).read_text().strip()).exists(), 'Owned provider survived'
         assert not source.runtime.starts(root), 'Source find sent a model prompt'
-        print(json.dumps(dict(ok=True, checks=result, memory=measured, sourceUnchanged=True, ownedCleanup=True, artifacts=str(root))))
+        assert len(result['reopens']) == 3
+        for timing in [result, *result['reopens']]:
+            assert timing['openingFrameMs'] >= timing['openMs'] >= timing['openDispatchMs'] >= 0
+        measurement = dict(ok=True, checks=result, memory=measured, sourceUnchanged=True,
+                           sourcesUnchanged=True, ownedCleanup=True, artifacts=str(root),
+                           requestedRenderer=os.environ.get('GSK_RENDERER') or 'automatic')
+        if (root/'graphics-cache-seed.json').is_file():
+            measurement['graphicsCacheSeed'] = json.loads((root/'graphics-cache-seed.json').read_text())
+        (root/'measurement.json').write_text(json.dumps(measurement, indent=2)+'\n')
+        print(json.dumps(measurement))
         return
     base = REPO/'target/gnome-native-smoke'
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='source-search-', dir=base))
+    if args.graphics_cache_from:
+        try:
+            seed_graphics_cache(args.graphics_cache_from, root, 'source-search-')
+        except (OSError, ValueError) as error:
+            parser.error(f'--graphics-cache-from: {error}')
     source.runtime.create_profile(root)
-    lines = [f'// repeat line {n}: context\r\n' for n in range(1, 1201)]
-    lines[204] = 'let first = "needle 中文😀  ";\r\n'
-    lines[800] = 'let second = "needle 中文😀  ";\r\n'
-    lines[600] = '// Été été ÉTÉ\r\n'
-    (root/'project/search.rs').write_bytes((''.join(lines)+'x'*(4*1024*1024)+'needle 中文😀  \r\n').encode())
+    large_source(root)
     original = (REPO/'native/gnome/src/app.rs').read_bytes()
     (root/'project/real-app.rs').write_bytes(original)
     (root/'real-line.txt').write_text(str(original[:original.index(b'.max_blocking_threads(2)')].count(b'\n')+1))

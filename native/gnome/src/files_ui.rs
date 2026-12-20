@@ -3,7 +3,7 @@ use crate::{
     i18n_ui::{self, UiText},
     protocol::Command,
     workspace::{self, Reply, Request, Response},
-    workspace_ui::{button, footer, header},
+    workspace_ui::{button, footer},
 };
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -88,12 +88,28 @@ struct Pending {
     node: Weak<Node>,
     append: bool,
 }
+#[derive(Default, Clone)]
+pub(crate) struct TreeLocation {
+    root: String,
+    filter: String,
+    expanded: HashMap<String, usize>,
+    selected: Option<String>,
+    offset: f64,
+    at_end: bool,
+    hidden: bool,
+    ignored: bool,
+}
+
 pub struct Files {
+    returning: RefCell<Option<TreeLocation>>,
+    applying: Cell<bool>,
+    waiting_roots: Cell<bool>,
+    scroll: gtk::ScrolledWindow,
     pub widget: gtk::Box,
     window: adw::ApplicationWindow,
     sender: mpsc::Sender<Command>,
     toast: adw::ToastOverlay,
-    title: gtk::Label,
+    path_label: gtk::Label,
     status: gtk::Label,
     refresh: gtk::Button,
     search: gtk::SearchEntry,
@@ -142,46 +158,75 @@ impl Files {
     ) -> Rc<Self> {
         let files = Rc::new_cyclic(|weak: &Weak<Self>| {
             let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let (bar, title) = header("Files");
+            let bar = crate::workspace_header::row();
+            let title = crate::workspace_header::label().ui_text("label", "Files");
+            let path_label = crate::workspace_header::path_label();
+            bar.append(&crate::workspace_header::labels(&title, &path_label));
             let choose = button("document-open-symbolic", "Choose project folder");
             let refresh = button("view-refresh-symbolic", "Refresh expanded folders");
             let close = button("window-close-symbolic", "Close files");
             let hidden = gtk::CheckButton::new().ui_text("label", "Show hidden files");
             let ignored = gtk::CheckButton::new().ui_text("label", "Show ignored files");
             let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            for side in [12] {
-                options.set_margin_top(side);
-                options.set_margin_bottom(side);
-                options.set_margin_start(side);
-                options.set_margin_end(side);
+            options.set_margin_top(8);
+            options.set_margin_bottom(4);
+            options.set_margin_start(4);
+            options.set_margin_end(4);
+            for check in [&hidden, &ignored] {
+                check.set_margin_start(8);
+                check.set_margin_end(8);
             }
             options.append(&hidden);
             options.append(&ignored);
+            options.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let reveal = gtk::Button::new().ui_text("label", "Open project in Files");
+            let weak_reveal = weak.clone();
+            reveal.connect_clicked(move |_| {
+                if let Some(files) = weak_reveal.upgrade() {
+                    files.item_operation("", FileOperation::Reveal);
+                }
+            });
+            options.append(&reveal);
             let reset = gtk::Button::new().ui_text("label", "Reset file tree");
+            let popover = gtk::Popover::new();
+            for action in [&reveal, &reset] {
+                action.add_css_class("flat");
+                if let Some(label) = action.child().and_downcast::<gtk::Label>() {
+                    label.set_xalign(0.0);
+                }
+                let popup = popover.downgrade();
+                action.connect_clicked(move |_| {
+                    if let Some(popup) = popup.upgrade() {
+                        popup.popdown();
+                    }
+                });
+            }
             options.append(&reset);
             let weak_reset = weak.clone();
             reset.connect_clicked(move |_| {
                 if let Some(files) = weak_reset.upgrade() {
                     let root = files.root.borrow().clone();
                     if !root.is_empty() {
+                        files.returning.borrow_mut().take();
                         files.replace_root(&root);
                     }
                 }
             });
-            let popover = gtk::Popover::new();
             popover.set_child(Some(&options));
             let menu = gtk::MenuButton::builder()
                 .icon_name("view-more-symbolic")
                 .popover(&popover)
                 .build()
                 .ui_text("tooltip-text", "File visibility");
+            menu.set_child(Some(&crate::studio_icons::glyph("session-more")));
+            i18n_ui::accessible_label(&menu, "File visibility");
             menu.add_css_class("flat");
             for child in [&choose, &refresh] {
                 bar.append(child);
             }
             bar.append(&menu);
             bar.append(&close);
-            widget.append(&bar);
+            widget.append(&crate::workspace_header::finish(&bar));
             widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             let search = gtk::SearchEntry::builder()
                 .margin_start(12)
@@ -195,6 +240,7 @@ impl Files {
                 "tooltip-text",
                 "Match file paths in expanded folders; expand a folder to search its contents",
             );
+            i18n_ui::accessible_label(&search, "Filter expanded folders");
             widget.append(&search);
             let roots = gio::ListStore::new::<glib::BoxedAnyObject>();
             let weak_tree = weak.clone();
@@ -214,24 +260,36 @@ impl Files {
             let factory = gtk::SignalListItemFactory::new();
             factory.connect_setup(|_, object| {
                 let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-                item.set_focusable(false);
+                item.set_focusable(true);
                 let expander = gtk::TreeExpander::new();
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 line.set_margin_top(8);
                 line.set_margin_bottom(8);
                 line.set_margin_end(12);
-                line.append(&gtk::Image::new());
+                line.set_margin_start(4);
+                let icon = gtk::Image::new();
+                icon.add_css_class("dim-label");
+                line.append(&icon);
+                let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                labels.set_hexpand(true);
+                let label = gtk::Label::builder()
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .build();
+                let size = gtk::Label::builder()
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label"])
+                    .build();
+                labels.append(&label);
+                labels.append(&size);
+                line.append(&labels);
                 line.append(
                     &gtk::Label::builder()
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                        .build(),
+                        .css_classes(["caption", "dim-label"])
+                        .build()
+                        .ui_text("label", "Open"),
                 );
-                let size = gtk::Label::new(None);
-                size.add_css_class("caption");
-                size.add_css_class("dim-label");
-                line.append(&size);
                 expander.set_child(Some(&line));
                 item.set_child(Some(&expander));
             });
@@ -243,9 +301,15 @@ impl Files {
                 expander.set_list_row(Some(&row));
                 let line = expander.child().unwrap();
                 let icon = line.first_child().and_downcast::<gtk::Image>().unwrap();
-                let label = icon.next_sibling().and_downcast::<gtk::Label>().unwrap();
+                let labels = icon.next_sibling().unwrap();
+                let label = labels.first_child().and_downcast::<gtk::Label>().unwrap();
                 let size = label.next_sibling().and_downcast::<gtk::Label>().unwrap();
                 rows::present(&current.data, row.depth() == 0, &icon, &label, &size);
+                size.set_visible(!size.text().is_empty());
+                labels
+                    .next_sibling()
+                    .unwrap()
+                    .set_visible(matches!(&current.data,Data::Entry(e) if e.kind!="directory"));
             });
             factory.connect_unbind(|_, object| {
                 if let Some(expander) = object
@@ -258,15 +322,15 @@ impl Files {
             });
             let list = gtk::ListView::new(Some(selection), Some(factory));
             list.set_single_click_activate(true);
+            i18n_ui::accessible_label(&list, "Files");
             list.add_css_class("navigation-sidebar");
             list.add_css_class("studio-workspace");
-            widget.append(
-                &gtk::ScrolledWindow::builder()
-                    .child(&list)
-                    .vexpand(true)
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .build(),
-            );
+            let scroll = gtk::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build();
+            widget.append(&scroll);
             let status = footer();
             widget.append(&status);
             let weak_choose = weak.clone();
@@ -288,7 +352,7 @@ impl Files {
                 window: window.clone(),
                 sender,
                 toast: toast.clone(),
-                title,
+                path_label,
                 status,
                 refresh,
                 search,
@@ -297,6 +361,10 @@ impl Files {
                 roots,
                 tree,
                 list,
+                scroll,
+                applying: Cell::new(false),
+                waiting_roots: Cell::new(false),
+                returning: RefCell::default(),
                 root: RefCell::new(String::new()),
                 reveal_folder: RefCell::new(None),
                 nodes: RefCell::new(HashMap::new()),
@@ -327,6 +395,36 @@ impl Files {
             }
         });
         files.install_actions();
+        // Explicit user navigation wins over delayed folder replies.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&files);
+        wheel.connect_scroll(move |_, _, _| {
+            if let Some(files) = weak.upgrade() {
+                files.returning.borrow_mut().take();
+            }
+            glib::Propagation::Proceed
+        });
+        files.scroll.add_controller(wheel);
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&files);
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(files) = weak.upgrade() {
+                files.returning.borrow_mut().take();
+            }
+        });
+        files.scroll.add_controller(press);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&files);
+        keys.connect_key_pressed(move |_, _, _, _| {
+            if let Some(files) = weak.upgrade() {
+                files.returning.borrow_mut().take();
+            }
+            glib::Propagation::Proceed
+        });
+        files.list.add_controller(keys);
         let weak = Rc::downgrade(&files);
         files.list.connect_activate(move |_, position| {
             if let Some(files) = weak.upgrade() {
@@ -365,6 +463,9 @@ impl Files {
         let weak = Rc::downgrade(&files);
         files.search.connect_search_changed(move |entry| {
             if let Some(files) = weak.upgrade() {
+                if files.query.borrow().as_str() == entry.text().as_str() {
+                    return;
+                }
                 *files.query.borrow_mut() = entry.text().into();
                 files.change_filter();
             }
@@ -379,10 +480,140 @@ impl Files {
         }
         files
     }
+    pub(crate) fn session_location(&self) -> TreeLocation {
+        if let Some(pending) = self.returning.borrow().clone() {
+            return pending;
+        }
+        let adjustment = self.scroll.vadjustment();
+        let offset = adjustment.value();
+        let selected = self
+            .list
+            .model()
+            .and_downcast::<gtk::SingleSelection>()
+            .and_then(|s| self.tree.row(s.selected()))
+            .and_then(|row| row.item())
+            .and_then(|item| match &node(&item).data {
+                Data::Entry(e) => Some(e.path.clone()),
+                _ => None,
+            });
+        let expanded = self
+            .expanded()
+            .into_iter()
+            .take(MAX_EXPANDED)
+            .map(|path| {
+                let target = self
+                    .nodes
+                    .borrow()
+                    .get(&path)
+                    .and_then(Weak::upgrade)
+                    .map_or(200, |n| n.target.get());
+                (path, target)
+            })
+            .collect();
+        TreeLocation {
+            root: self.root.borrow().clone(),
+            filter: self.search.text().into(),
+            expanded,
+            selected,
+            offset,
+            at_end: offset > 0.0 && offset + adjustment.page_size() >= adjustment.upper() - 1.0,
+            hidden: self.hidden.is_active(),
+            ignored: self.ignored.is_active(),
+        }
+    }
+    fn session_controls(&self, location: &TreeLocation) {
+        self.applying.set(true);
+        self.query.replace(location.filter.clone());
+        if self.search.text().as_str() != location.filter {
+            self.search.set_text(&location.filter);
+        }
+        self.hidden.set_active(location.hidden);
+        self.ignored.set_active(location.ignored);
+        self.applying.set(false);
+    }
+    pub(crate) fn leave_session(&self) {
+        self.returning.borrow_mut().take();
+        self.reveal_folder.borrow_mut().take();
+        self.root_epoch.set(self.root_epoch.get() + 1);
+        self.invalidate_reads(false);
+        self.root.borrow_mut().clear();
+        self.waiting_roots.set(false);
+        self.roots.remove_all();
+        self.nodes.borrow_mut().clear();
+        self.session_controls(&TreeLocation::default());
+        i18n_ui::literal(&self.path_label, "label", "");
+        i18n_ui::literal(&self.status, "label", "");
+    }
+    pub(crate) fn resume_session(&self, location: TreeLocation) {
+        self.session_controls(&location);
+        let root = location.root.clone();
+        if root.is_empty() {
+            return;
+        }
+        self.returning.replace(Some(location));
+        self.replace_root(&root);
+    }
+    fn restore_rows(&self) {
+        if !self.widget.is_mapped() || self.waiting_roots.get() || self.returning.borrow().is_none()
+        {
+            return;
+        }
+        let mut i = 0;
+        let mut selected = None;
+        // Only touch rows delivered by the normal project and shared-root
+        // services. Never issue a filesystem request using a saved child path.
+        while i < self.tree.n_items() {
+            if let Some(row) = self.tree.row(i) {
+                if let Some(object) = row.item() {
+                    let current = node(&object);
+                    if let Data::Entry(entry) = &current.data {
+                        let returning = self.returning.borrow();
+                        let Some(target) = returning.as_ref() else {
+                            return;
+                        };
+                        if target.selected.as_ref() == Some(&entry.path) {
+                            selected = Some(i);
+                        }
+                        if entry.kind == "directory" && target.expanded.contains_key(&entry.path) {
+                            if !row.is_expanded() {
+                                row.set_expanded(true);
+                            } else if !current.loaded.get()
+                                && !current.loading.get()
+                                && current.children.n_items() == 0
+                            {
+                                self.enqueue(&current, None);
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        if !self.pending.borrow().is_empty() || !self.queue.borrow().is_empty() {
+            return;
+        }
+        let Some(target) = self.returning.borrow_mut().take() else {
+            return;
+        };
+        if let (Some(row), Some(model)) = (
+            selected,
+            self.list.model().and_downcast::<gtk::SingleSelection>(),
+        ) {
+            model.set_selected(row);
+        }
+        let adjustment = self.scroll.vadjustment();
+        if target.at_end && self.tree.n_items() > 0 {
+            self.list
+                .scroll_to(self.tree.n_items() - 1, gtk::ListScrollFlags::NONE, None);
+        } else {
+            adjustment.set_value(target.offset);
+        }
+    }
     pub fn has_root(&self) -> bool {
         !self.root.borrow().is_empty()
     }
     pub fn open(&self, root: &str) {
+        self.returning.borrow_mut().take();
         if self.root.borrow().as_str() == root && self.roots.n_items() > 0 {
             self.schedule_sync();
             return;
@@ -399,15 +630,7 @@ impl Files {
         self.queue.borrow_mut().clear();
         self.nodes.borrow_mut().clear();
         *self.root.borrow_mut() = root.into();
-        if let Some(name) = std::path::Path::new(root)
-            .file_name()
-            .and_then(|s| s.to_str())
-        {
-            i18n_ui::literal(&self.title, "label", name);
-        } else {
-            i18n_ui::bind(&self.title, "label", "Files");
-        }
-        i18n_ui::literal(&self.title, "tooltip-text", root);
+        i18n_ui::literal(&self.path_label, "label", root);
         let current = Node::new(Data::Entry(workspace::Entry {
             name: "Project".into(),
             path: String::new(),
@@ -424,17 +647,26 @@ impl Files {
             &[glib::BoxedAnyObject::new(current)],
         );
         if let Some(row) = self.tree.row(0) {
-            row.set_expanded(true);
+            row.set_expanded(
+                self.returning
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|p| p.expanded.contains_key("")),
+            );
         }
         self.request_roots();
     }
     pub fn choose(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        let epoch = self.root_epoch.get();
         gtk::FileDialog::builder()
             .build()
             .ui_text("title", "Choose project folder")
             .select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
                 if let (Some(files), Ok(folder)) = (weak.upgrade(), result) {
+                    if files.root_epoch.get() != epoch {
+                        return;
+                    }
                     if let Some(path) = folder.path() {
                         files.open(&path.to_string_lossy());
                     }
@@ -442,6 +674,7 @@ impl Files {
             });
     }
     fn activate(&self, position: u32) {
+        self.returning.borrow_mut().take();
         let Some(row) = self.tree.row(position) else {
             return;
         };
@@ -516,6 +749,16 @@ impl Files {
                 })],
             );
             return;
+        }
+        if !current.loaded.get() {
+            if let Some(count) = self
+                .returning
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.expanded.get(current.folder()?))
+            {
+                current.target.set(*count);
+            }
         }
         current.loading.set(true);
         if cursor.is_none() {
@@ -754,14 +997,33 @@ impl Files {
             }
             index += 1;
         }
+        // An expanded child can finish after its parent. Identify the folder
+        // instead of displaying the last directory's timings as tree totals.
         i18n_ui::bind_format(
             &self.status,
-            "label",
+            "tooltip-text",
             "{count} entries in folder · {elapsed} ms",
             &[
                 ("count", &directory.total.to_string()),
                 ("elapsed", &directory.elapsed_ms.to_string()),
             ],
+        );
+        let root = self.path_label.text();
+        let folder = current
+            .folder()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .and_then(|s| s.to_str())
+            .or_else(|| {
+                std::path::Path::new(root.as_str())
+                    .file_name()
+                    .and_then(|s| s.to_str())
+            })
+            .unwrap_or(root.as_str());
+        i18n_ui::bind_format(
+            &self.status,
+            "label",
+            "{folder} · Items: {count}",
+            &[("folder", folder), ("count", &directory.total.to_string())],
         );
     }
     fn expanded(&self) -> Vec<String> {
@@ -791,6 +1053,10 @@ impl Files {
         }
     }
     fn change_filter(&self) {
+        if self.applying.get() {
+            return;
+        }
+        self.returning.borrow_mut().take();
         self.invalidate_reads(true);
         if !self.filter_scheduled.replace(true) {
             let weak = self.weak.clone();
@@ -828,6 +1094,7 @@ impl Files {
         glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
             if let Some(files) = weak.upgrade() {
                 files.scheduled.set(false);
+                files.restore_rows();
                 files.reveal_pending_folder();
                 files.flush_watch();
                 files.sync_watch();

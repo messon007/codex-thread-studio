@@ -60,6 +60,7 @@ impl Files {
         self.serial.set(self.serial.get() + 1);
         let serial = self.serial.get();
         self.roots_serial.set(serial);
+        self.waiting_roots.set(true);
         let request = Request::Roots {
             root: self.root.borrow().clone(),
         };
@@ -73,6 +74,7 @@ impl Files {
             })
             .is_err()
         {
+            self.waiting_roots.set(false);
             i18n_ui::bind(
                 &self.status,
                 "label",
@@ -94,6 +96,8 @@ impl Files {
         {
             return;
         }
+        self.waiting_roots.set(false);
+        self.schedule_sync();
         let entries = match response.result {
             Ok(Reply::Roots(entries)) => entries,
             Err(error) => {

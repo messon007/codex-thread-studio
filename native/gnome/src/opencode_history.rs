@@ -206,6 +206,7 @@ impl Scan {
             let (role, body) = Item::source_content(&value);
             let item = Item {
                 output: None,
+                activity_kind: Default::default(),
                 details: None,
                 status: None,
                 truncated: false,

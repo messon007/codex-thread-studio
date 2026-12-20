@@ -91,7 +91,7 @@ impl Controls {
             .vexpand(true)
             .build();
         body.append(&split);
-        let footer = crate::adaptive::toolbar(6);
+        let footer = crate::table_columns_ui::toolbar();
         footer.set_margin_start(12);
         footer.set_margin_end(12);
         footer.set_margin_top(6);
@@ -155,6 +155,7 @@ impl Controls {
         if busy {
             self.previous.set_sensitive(false);
             self.next.set_sensitive(false);
+            i18n_ui::literal(&self.status, "tooltip-text", "");
             i18n_ui::bind(&self.status, "label", "Running query…");
         }
     }

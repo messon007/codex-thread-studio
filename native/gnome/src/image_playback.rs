@@ -172,6 +172,14 @@ impl Player {
                 .is_none_or(|s| s.is_gtk_enable_animations())
         })
     }
+    pub fn manual_choice(&self) -> Option<bool> {
+        self.manual.get()
+    }
+
+    pub fn restore_choice(&self, choice: Option<bool>) {
+        self.manual.set(choice);
+    }
+
     pub fn clear(&self, reset_choice: bool) {
         self.stop();
         self.timeline.borrow_mut().take();

@@ -34,7 +34,7 @@ impl Panel {
         let diagram = renderer.widget("mermaid", source, crate::content_widgets::Styles::new());
         group.add(&diagram);
         page.add(&group);
-        self.dialog.add(&page);
+        self.stack.add_child(&page);
         let original_style = self.diagram_style.selected();
         let original_layout = self.diagram_layout.selected();
         async fn save(
@@ -63,11 +63,11 @@ impl Panel {
             }
             Ok(())
         }
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.diagram_style.set_selected(1); // Classic/Dagre baseline for curve checks.
         self.diagram_layout.set_selected(1);
         save(self, 12.0, 0, 1).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("small rasters", || {
             renderer.smoke_style_state(&diagram).is_some()
                 && reader.smoke_diagram_signature().is_some()
@@ -81,10 +81,10 @@ impl Panel {
         self.smoke_capture(directory, "diagram-profile-small.png")
             .await?;
         let editor = reader.smoke_diagram_dirty_begin().await?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         save(self, 20.0, 2, 2).await?;
         reader.smoke_diagram_dirty_check(&editor)?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("large raster", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -114,9 +114,9 @@ impl Panel {
         reader.smoke_diagram_dirty_check(&editor)?;
         self.smoke_capture(directory, "diagram-profile-large.png")
             .await?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         save(self, 20.0, 2, 1).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("curve-only change", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -124,20 +124,20 @@ impl Panel {
         })
         .await?;
         let straight = renderer.smoke_style_state(&diagram).unwrap();
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         save(self, 12.0, 0, 1).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("original raster restored", || {
             renderer
                 .smoke_style_state(&diagram)
                 .is_some_and(|v| v["pixels"] == small["pixels"])
         })
         .await?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.fonts[1].family.set_text("\"DejaVu Serif\", serif");
         self.save.emit_clicked();
         wait("font family Save", || !self.busy.get()).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("font-only redraw", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -148,12 +148,12 @@ impl Panel {
         if diagram_style().font_family != "\"DejaVu Serif\",serif" {
             return Err("Diagram did not receive reading font families".into());
         }
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.fonts[1].family.set_text("\"DejaVu Sans\", sans-serif");
         self.save.emit_clicked();
         wait("font restore", || !self.busy.get()).await?;
         save(self, 20.0, 2, 2).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("final profile", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -166,10 +166,10 @@ impl Panel {
         reader.smoke_diagram_dirty_check(&editor)?;
         let mut looks = Vec::new();
         for selected in [0, 2, 3, 4] {
-            self.dialog.set_visible_page(&self.controls_page);
+            self.stack.set_visible_child(&self.controls_page);
             self.diagram_style.set_selected(selected);
             save(self, 20.0, 2, 2).await?;
-            self.dialog.set_visible_page(&page);
+            self.stack.set_visible_child(&page);
             wait("style-only redraw", || {
                 renderer
                     .smoke_style_state(&diagram)
@@ -188,11 +188,11 @@ impl Panel {
                 .await?;
             looks.push(json!({"selected":selected,"signature":actual}));
         }
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.diagram_style.set_selected(1);
         self.diagram_layout.set_selected(2);
         save(self, 20.0, 2, 2).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("ELK redraw", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -209,10 +209,10 @@ impl Panel {
         self.smoke_capture(directory, "diagram-layout-elk.png")
             .await?;
         reader.smoke_diagram_dirty_check(&editor)?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.diagram_layout.set_selected(0);
         save(self, 20.0, 2, 2).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("automatic layout redraw", || {
             renderer
                 .smoke_style_state(&diagram)
@@ -229,11 +229,11 @@ impl Panel {
                 .is_some_and(|v| v["pixels"] == automatic["pixels"])
         })
         .await?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.diagram_style.set_selected(original_style);
         self.diagram_layout.set_selected(original_layout);
         save(self, 20.0, 2, 2).await?;
-        self.dialog.set_visible_page(&page);
+        self.stack.set_visible_child(&page);
         wait("original look/layout restored", || {
             let chat = renderer.smoke_style_state(&diagram);
             chat.as_ref().is_some_and(|v| {
@@ -243,7 +243,7 @@ impl Panel {
             })
         })
         .await?;
-        self.dialog.set_visible_page(&self.controls_page);
+        self.stack.set_visible_child(&self.controls_page);
         self.smoke_capture(directory, "diagram-controls.png")
             .await?;
         let source_file = directory.join("project/diagram-settings.md");
@@ -256,8 +256,8 @@ impl Panel {
             return Err("Diagram settings saved the editor implicitly".into());
         }
         reader.smoke_diagram_discard();
-        self.dialog.set_visible_page(&self.controls_page);
-        self.dialog.remove(&page);
+        self.stack.set_visible_child(&self.controls_page);
+        self.stack.remove(&page);
         Ok(
             json!({"explicitSave":true,"realRasters":true,"curveOnly":true,"fontOnly":true,"styleOnly":true,"layoutOnly":true,"readerAndConversation":true,"sourceEditsRetained":true,"hiddenViewRefresh":true,"staleReplyRejected":true,"originalRestored":true,"small":small,"large":large,"straight":straight,"family":family,"looks":looks,"elk":elk,"automatic":automatic}),
         )

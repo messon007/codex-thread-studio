@@ -1,6 +1,5 @@
 //! Bounded, presentation-neutral CSV/TSV/XLSX snapshots. No browser or GTK APIs.
 use calamine::{DataRef, Reader, Xlsx};
-use serde::Serialize;
 use std::io::Cursor;
 
 pub const MAX_ROWS: usize = 10_000;
@@ -365,68 +364,20 @@ fn compact_fragment(source: &str) -> String {
     }
     out
 }
-#[derive(Serialize)]
-pub struct ChartPoint {
-    pub label: String,
-    pub value: f64,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Chart {
-    pub column: String,
-    pub max_abs: f64,
-    pub points: Vec<ChartPoint>,
-}
-pub fn chart(columns: &[String], rows: &[Vec<String>]) -> Result<Chart, String> {
-    let value_column = (0..columns.len())
-        .find(|column| {
-            rows.iter()
-                .filter_map(|row| row.get(*column))
-                .filter(|value| {
-                    !value.trim().is_empty()
-                        && value.trim().parse::<f64>().is_ok_and(f64::is_finite)
-                })
-                .take(2)
-                .count()
-                >= rows.len().min(2).max(1)
-        })
-        .ok_or("No numeric column is available for a chart")?;
-    let points = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| {
-            let value = row
-                .get(value_column)?
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())?;
-            let label = if value_column > 0 {
-                row.first().map(String::as_str).unwrap_or("")
-            } else {
-                ""
-            };
-            Some(ChartPoint {
-                label: if label.is_empty() {
-                    (index + 1).to_string()
-                } else {
-                    label.chars().take(160).collect()
-                },
-                value,
-            })
-        })
-        .take(100)
-        .collect::<Vec<_>>();
-    let max_abs = points
-        .iter()
-        .map(|point| point.value.abs())
-        .fold(0.0_f64, f64::max);
-    let max_abs = if max_abs == 0.0 { 1.0 } else { max_abs };
-    Ok(Chart {
-        column: columns[value_column].clone(),
-        max_abs,
-        points,
-    })
+pub fn chart(
+    columns: &[String],
+    rows: &[Vec<String>],
+    selection: Option<crate::table_chart::Selection>,
+) -> Result<crate::table_chart::Chart, String> {
+    crate::table_chart::project(
+        columns.len(),
+        rows.len(),
+        0,
+        |i| &columns[i],
+        |row, col| rows[row].get(col).map(String::as_str),
+        selection,
+    )
+    .ok_or_else(|| "No numeric column is available for a chart".to_owned())
 }
 
 #[cfg(test)]
@@ -476,6 +427,7 @@ mod tests {
                 vec!["one".into(), "-2".into()],
                 vec!["two".into(), "3".into()],
             ],
+            None,
         )
         .unwrap();
         assert_eq!(chart.max_abs, 3.0);

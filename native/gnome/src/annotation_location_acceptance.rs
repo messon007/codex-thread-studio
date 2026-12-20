@@ -56,14 +56,16 @@ pub(super) async fn run(
         })
         .await?;
         if let Err(error) = until("located document", || {
-            ui.reader.is_ready() && !panel.dialog.is_mapped() && ui.annotations.borrow().is_none()
+            ui.reader.is_ready()
+                && !panel.panel.widget.is_mapped()
+                && ui.annotations.borrow().is_none()
         })
         .await
         {
             capture("comment-location-failure.png");
             return Err(format!(
                 "{id}: {error}; dialog={} registered={} {}",
-                panel.dialog.is_visible(),
+                panel.panel.widget.is_visible(),
                 ui.annotations.borrow().is_some(),
                 ui.reader.smoke_comment_debug()
             ));

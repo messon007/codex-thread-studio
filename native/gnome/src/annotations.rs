@@ -9,6 +9,56 @@ pub struct Capture {
     pub excerpt: String,
     pub source: Value,
 }
+
+/// Immutable identity of a marked passage. A newer note may be edited, but a
+/// moved or removed passage must never redirect a click to another draft.
+#[derive(Clone, Debug)]
+pub(crate) struct Passage {
+    pub id: String,
+    pub source: Value,
+    pub text: String,
+}
+impl Passage {
+    pub fn from_draft(draft: &Value) -> Option<Self> {
+        let source = source(draft);
+        let text = excerpt(draft);
+        let id = draft["id"].as_str()?;
+        if source["provider"] != "document"
+            || source["version"] != 1
+            || id.is_empty()
+            || text.trim().is_empty()
+            || text.len() > 16384
+        {
+            return None;
+        }
+        Some(Self {
+            id: id.into(),
+            source,
+            text: text.into(),
+        })
+    }
+    pub fn matches(&self, draft: &Value) -> bool {
+        draft["id"] == self.id && excerpt(draft) == self.text && source(draft) == self.source
+    }
+}
+
+pub(crate) fn same_passage(draft: &Value, capture: &Capture) -> bool {
+    let a = &capture.source["anchor"];
+    if capture.source["provider"] != "document"
+        || !a["nativeRange"].is_object()
+        || !a["baseHash"].as_str().is_some_and(|s| !s.is_empty())
+        || excerpt(draft) != capture.excerpt
+    {
+        return false;
+    }
+    let other = source(draft);
+    other["provider"] == "document"
+        && other["version"] == 1
+        && ["root", "filePath", "baseHash", "nativeRange"]
+            .iter()
+            .all(|&k| a[k] == other["anchor"][k])
+}
+
 /// Rendered selections span independent GTK blocks, not the browser's UTF-16
 /// textContent coordinate space. Preserve exact quotes/identities; leave the
 /// optional legacy offsets unset rather than inventing a character position.
@@ -337,6 +387,7 @@ pub enum Request {
         snapshot: Snapshot,
     },
     Prompt {
+        locale: &'static str,
         drafts: Vec<Value>,
         additional: String,
     },
@@ -497,7 +548,64 @@ fn validate(snapshot: Snapshot) -> Result<Snapshot, String> {
     }
     Ok(snapshot)
 }
-fn prompt(drafts: Vec<Value>, additional: String) -> Result<String, String> {
+pub const TEMPLATE_PATH: &str = "/studio/native/comment-templates";
+pub fn default_template(locale: &str) -> &'static str {
+    static DEFAULTS: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    &DEFAULTS.get_or_init(|| {
+        serde_json::from_str(include_str!("../vendor/i18n/annotation-templates.json"))
+            .expect("checked comment templates")
+    })[locale]
+}
+pub fn template_from(value: &Value, locale: &str) -> Result<String, String> {
+    let map = value["templates"]
+        .as_object()
+        .ok_or("Invalid comment template response")?;
+    let template = match map.get(locale) {
+        None => default_template(locale),
+        Some(value) => value.as_str().ok_or("Invalid comment template")?,
+    };
+    if template.len() > 32768 || !template.contains("{{annotations}}") || template.contains('\0') {
+        return Err("Invalid comment template".into());
+    }
+    Ok(template.into())
+}
+
+fn render_template(template: &str, annotations: &str, additional: &str) -> Result<String, String> {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut result = String::new();
+    // Substitute only in the template. A quoted placeholder, SQL value or
+    // user note is literal data. Avoid an unbounded series of replaceAlls.
+    let mut start = 0;
+    for (index, _) in template.match_indices("{{") {
+        let rest = &template[index..];
+        let (name, replacement) = if rest.starts_with("{{annotations}}") {
+            ("{{annotations}}", annotations)
+        } else if rest.starts_with("{{additional}}") {
+            ("{{additional}}", additional)
+        } else {
+            continue;
+        };
+        if result.len() + index - start + replacement.len() > LIMIT {
+            return Err("The expanded comment prompt exceeds 4 MiB".into());
+        }
+        result.push_str(&template[start..index]);
+        result.push_str(replacement);
+        start = index + name.len();
+    }
+    if result.len() + template.len() - start > LIMIT {
+        return Err("The expanded comment prompt exceeds 4 MiB".into());
+    }
+    result.push_str(&template[start..]);
+    Ok(result.trim().to_owned())
+}
+
+fn prompt_with_template(
+    drafts: Vec<Value>,
+    additional: String,
+    locale: &str,
+    template: &str,
+) -> Result<String, String> {
     let snapshot = validate(Snapshot {
         drafts,
         additional,
@@ -506,20 +614,21 @@ fn prompt(drafts: Vec<Value>, additional: String) -> Result<String, String> {
     if snapshot.drafts.is_empty() {
         return Err("Add a comment first".into());
     }
-    let mut result=String::from("Please address every comment below. For file comments, read the current file first and locate the passage using its path, quote, and context. Preserve unrelated changes.\n\n");
+    let mut instructions = String::new();
+    let mut result = String::new();
     if snapshot
         .drafts
         .iter()
         .any(|d| source(d)["provider"] == "epub")
     {
-        result.push_str("E-book excerpts are read-only: explain the quoted passage, its context and key concepts; do not assume the book itself can be edited.\n\n");
+        instructions.push_str("E-book excerpts are read-only: explain the quoted passage, its context and key concepts; do not assume the book itself can be edited.\n\n");
     }
     if snapshot
         .drafts
         .iter()
         .any(|d| source(d)["provider"] == "pdf")
     {
-        result.push_str("PDF excerpts are read-only: answer using the page, region and quote; do not modify the PDF.\n\n");
+        instructions.push_str("PDF excerpts are read-only: answer using the page, region and quote; do not modify the PDF.\n\n");
     }
     for (index, draft) in snapshot.drafts.iter().enumerate() {
         let anchor = location(&source(draft))
@@ -547,10 +656,54 @@ fn prompt(drafts: Vec<Value>, additional: String) -> Result<String, String> {
         }
         result.push('\n');
     }
-    if !snapshot.additional.trim().is_empty() {
-        result.push_str(snapshot.additional.trim());
+    let extra = snapshot.additional.trim();
+    let additional = if extra.is_empty() {
+        String::new()
+    } else if locale == "zh-CN" {
+        format!("整体补充：\n{extra}")
+    } else {
+        format!("Overall note:\n{extra}")
+    };
+    let body = render_template(template, result.trim_end_matches('\n'), &additional)?;
+    instructions.push_str(&body);
+    Ok(instructions)
+}
+#[cfg(test)]
+fn prompt(drafts: Vec<Value>, additional: String) -> Result<String, String> {
+    prompt_with_template(drafts, additional, "en-US", default_template("en-US"))
+}
+#[test]
+fn localized_template_expansion_is_bounded_and_preserves_quotes() {
+    for locale in ["zh-CN", "en-US"] {
+        let template = template_from(&json!({"templates":{}}), locale).unwrap();
+        assert!(template.contains("{{annotations}}") && template.contains("{{additional}}"));
+        let text = prompt_with_template(
+            vec![
+                json!({"id":"one","excerpt":"{{additional}} $&","note":"literal {{annotations}}"}),
+            ],
+            "more".into(),
+            locale,
+            &template,
+        )
+        .unwrap();
+        assert!(text.contains("1 > {{additional}} $&") && text.contains("literal {{annotations}}"));
+        assert!(text.contains(if locale == "zh-CN" {
+            "整体补充：\nmore"
+        } else {
+            "Overall note:\nmore"
+        }));
     }
-    Ok(result.trim().to_owned())
+    assert_eq!(
+        render_template(
+            "{{annotations}} / {{annotations}}",
+            "{{additional}}",
+            "test"
+        )
+        .unwrap(),
+        "{{additional}} / {{additional}}"
+    );
+    assert!(render_template(&"{{annotations}}".repeat(300), &"a".repeat(16384), "").is_err());
+    assert!(template_from(&json!({"templates":{"en-US":"empty"}}), "en-US").is_err());
 }
 fn merge_consumed(submitted: &Snapshot, local: Snapshot, mut server: Snapshot) -> Consumed {
     let mut conflict = false;
@@ -638,8 +791,17 @@ pub async fn execute(api: &Api, request: Request) -> Result<Reply, String> {
             )
             .await
         }
-        Request::Prompt { drafts, additional } => {
-            crate::worker::compute(move || prompt(drafts, additional).map(Reply::Prompt)).await
+        Request::Prompt {
+            locale,
+            drafts,
+            additional,
+        } => {
+            let settings = api.json(reqwest::Method::GET, TEMPLATE_PATH, None).await?;
+            crate::worker::compute(move || {
+                let template = template_from(&settings, locale)?;
+                prompt_with_template(drafts, additional, locale, &template).map(Reply::Prompt)
+            })
+            .await
         }
         Request::Consume {
             key,

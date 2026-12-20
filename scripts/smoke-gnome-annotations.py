@@ -25,6 +25,40 @@ sys.path.insert(0,str(Path(__file__).with_name('test-support')))
 from memory_sampler import ProcessMemory
 from private_wayland import isolated_environment
 
+def web_sql_round_trip(database):
+    # Test-only handoff through the actual Web Desktop provider. Persist the
+    # normalized selection so the GTK restore phase exercises the reverse path.
+    key='codex:target'
+    records=json.loads(database.execute('SELECT drafts_json FROM session_annotation_drafts WHERE session_key=?',(key,)).fetchone()[0])
+    original=records[1]
+    assert original['source']['provider']=='table' and original['source']['anchor']['sql']
+    script=r'''
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {CommentSourceRegistry,normalizeCommentDrafts} from './ui/comment-core.mjs'
+import {createTableCommentProvider} from './ui/table-comment-provider.mjs'
+const provider=createTableCommentProvider()
+const registry=new CommentSourceRegistry().register(provider)
+const original=JSON.parse(readFileSync(0,'utf8'))
+const owner='codex:target'
+const [draft]=normalizeCommentDrafts({[owner]:[original]},{registry})[owner]
+assert.deepEqual(draft.source,original.source)
+assert.equal(draft.id,original.id)
+assert.equal(draft.excerpt,original.excerpt)
+assert.equal(draft.note,original.note)
+let opened
+await provider.reopen(draft,{openTableSource:(anchor,excerpt)=>{opened={anchor,excerpt}}})
+assert.deepEqual(opened,{anchor:original.source.anchor,excerpt:original.excerpt})
+assert.ok(provider.promptInstruction(draft,{}).includes(JSON.stringify(opened.anchor.sql)))
+process.stdout.write(JSON.stringify(draft))
+'''
+    result=subprocess.run(['node','--input-type=module','--eval',script],
+                          cwd=Path(__file__).resolve().parents[1],input=json.dumps(original).encode(),
+                          stdout=subprocess.PIPE,check=True,timeout=15)
+    records[1]=json.loads(result.stdout)
+    database.execute('UPDATE session_annotation_drafts SET drafts_json=? WHERE session_key=?',(json.dumps(records),key))
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('native');p.add_argument('gateway',nargs='?');p.add_argument('--api-only',action='store_true');p.add_argument('--submit',choices=['codex','opencode','router','reject','cleanup','conflict','cleanup-close']);p.add_argument('--source',choices=['markdown','epub','browser','pdf','table'],default='markdown');p.add_argument('--table-kind',choices=['csv','xlsx','sql'],default='csv');p.add_argument('--language',choices=['en-US','zh-CN'],default='en-US');p.add_argument('--headless',action='store_true');args=p.parse_args()
     if not args.gateway and not args.api_only:p.error('both executables are required for Wayland checks')
@@ -139,6 +173,9 @@ def main():
     for restore,variant in phases:
         env=dict(environment)
         if restore:env['STUDIO_GNOME_SMOKE_ANNOTATIONS_RESTORE']='1'
+        if restore and not variant and args.source=='table' and args.table_kind=='sql':
+            with sqlite3.connect(root/'config/codex-thread-studio/studio.sqlite3') as database:
+                web_sql_round_trip(database)
         if variant:
             env['STUDIO_GNOME_SMOKE_SOURCE_VARIANT']=variant
             if variant in ['mismatch','legacy','query-error']:
@@ -226,17 +263,17 @@ def main():
             sends=[json.loads(line) for line in (root/'opencode-requests.jsonl').read_text().splitlines() if json.loads(line)['path'].endswith('/prompt_async')]
             assert len(sends)==1,(root,sends)
             prompt=sends[0]['body']['parts'][0]['text']
-            assert 'Sent comment 中文😀' in prompt and 'New local note after send' not in prompt and prompt.count('Please address every comment')==1
+            assert 'Sent comment 中文😀' in prompt and 'New local note after send' not in prompt and prompt.count('Please respond to the quoted conversation')==1
         else:
             starts=runtime.starts(root);expected=2 if args.submit=='router' else 1
             assert len(starts)==expected,(root,starts)
             assert any('Sent comment 中文😀' in r['params']['input'][0]['text'] for r in starts)
-            assert all('New local note after send' not in r['params']['input'][0]['text'] and r['params']['input'][0]['text'].count('Please address every comment')==1 for r in starts)
+            assert all('New local note after send' not in r['params']['input'][0]['text'] and r['params']['input'][0]['text'].count('Please respond to the quoted conversation')==1 for r in starts)
     else:assert not runtime.starts(root),'Comment insertion sent a model turn'
     if server:server.shutdown();server.server_close()
     if args.source=='epub':assert not requests,('EPUB made remote content requests',root,requests)
     if args.source=='browser':assert '/source' in requests,(root,requests)
-    print(json.dumps(dict(ok=all(r['ok'] for r in results),annotationApi=True,language=args.language,controls=results,observedMemory=memory,artifacts=str(root))))
+    print(json.dumps(dict(ok=all(r['ok'] for r in results),annotationApi=True,webSqlRoundTrip=bool(not args.submit and args.source=="table" and args.table_kind=="sql"),language=args.language,controls=results,observedMemory=memory,artifacts=str(root))))
     assert len(results)==len(phases) and all(r['ok'] for r in results),(root,results)
 
 if __name__=='__main__':main()

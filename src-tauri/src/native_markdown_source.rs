@@ -29,6 +29,8 @@ struct FragmentQuery {
 struct TableQuery {
     id: usize,
     row: Option<usize>,
+    #[serde(default)]
+    containing_page: bool,
     columns: Option<String>,
     revision: Option<String>,
 }
@@ -227,7 +229,14 @@ fn table(
     let page_size = 50.min(512 / columns.len()).min(byte_limit).max(1);
     // `row` is a source-row cursor. Column changes can change page_size; rounding
     // that cursor down would move the reader to an unrelated earlier context.
-    let start = q.row.unwrap_or(0);
+    // Search instead opens the numbered page containing the hit. Compute its
+    // origin here, since both byte limits and selected columns affect capacity.
+    let row = q.row.unwrap_or(0);
+    let start = if q.containing_page {
+        row - row % page_size
+    } else {
+        row
+    };
     let end = (start + page_size).min(table.rows);
     let mut fragments = Vec::new();
     let mut headers = HashMap::new();

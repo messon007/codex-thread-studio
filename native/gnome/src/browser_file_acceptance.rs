@@ -210,13 +210,14 @@ impl Browser {
         for call in 9..=13 {
             inspect(&other,&format!("(() => {{document.querySelector('#download').href='/blob?case={call}';return true;}})()")).await?;
             click(self, root, &other, "#download").await?;
-            crate::smoke_portal::wait(root, "calls", call).await?;
+            crate::smoke_portal::wait(root, "calls", call + usize::from(call >= 12)).await?;
             if call == 12 {
                 let row = self
                     .downloads
                     .borrow()
                     .last()
                     .ok_or("No download row")?
+                    .record
                     .row
                     .clone();
                 fn cancel(widget: &gtk::Widget) -> Option<gtk::Button> {
@@ -248,13 +249,86 @@ impl Browser {
                     && self.downloads.borrow().iter().all(|t| t.complete.get())
             })
             .await?;
+            if call == 11 {
+                let active = self.active().ok_or("Missing selected tab")?;
+                let tab_count = self.tabs.n_pages();
+                let history = active.uri();
+                self.show_downloads();
+                until("downloads in browser pane", || {
+                    self.download_page.back.is_mapped() && !active.is_mapped()
+                })
+                .await?;
+                glib::timeout_future(Duration::from_millis(200)).await;
+                let saved = self
+                    .downloads
+                    .borrow()
+                    .iter()
+                    .find(|t| t.record.reveal.is_visible())
+                    .ok_or("Completed transfer has no Show in Files action")?
+                    .record
+                    .clone();
+                if saved.name.text() != "downloaded original 中文.bin"
+                    || saved.cancel.is_visible()
+                    || !self.download_page.clear.is_sensitive()
+                    || !self.download_page.back.has_focus()
+                {
+                    return Err("Missing filename, focus or completion actions".into());
+                }
+                capture("downloads-saved.png");
+                saved.reveal.emit_clicked();
+                crate::smoke_portal::wait(root, "calls", 12).await?;
+                until("read-only folder handoff", || saved.reveal.is_sensitive()).await?;
+                crate::language::set("zh-CN", "en-US")?;
+                crate::i18n_ui::apply();
+                let manager = adw::StyleManager::default();
+                let scheme = manager.color_scheme();
+                manager.set_color_scheme(adw::ColorScheme::ForceDark);
+                glib::timeout_future(Duration::from_millis(400)).await;
+                if saved.name.text() != "downloaded original 中文.bin"
+                    || saved.reveal.tooltip_text().as_deref() != Some("在文件管理器中显示")
+                {
+                    return Err(
+                        "Changing language modified filename or missed Show in Files".into(),
+                    );
+                }
+                for expected in ["下载已取消", "请选择本机的下载位置"] {
+                    if !self
+                        .downloads
+                        .borrow()
+                        .iter()
+                        .any(|t| t.record.detail.text() == expected)
+                    {
+                        return Err(format!(
+                            "Missing distinct translated download state {expected}"
+                        ));
+                    }
+                }
+                capture("downloads-saved-zh.png");
+                manager.set_color_scheme(scheme);
+                crate::language::set("en-US", "en-US")?;
+                crate::i18n_ui::apply();
+                self.download_page.clear.emit_clicked();
+                if !self.downloads.borrow().is_empty() {
+                    return Err("Completed downloads were not cleared".into());
+                }
+                glib::timeout_future(Duration::from_millis(200)).await;
+                capture("downloads-empty.png");
+                self.download_page.back.emit_clicked();
+                until("return without reloading", || active.is_mapped()).await?;
+                if self.tabs.n_pages() != tab_count
+                    || self.active().as_ref() != Some(&active)
+                    || active.uri() != history
+                {
+                    return Err("Downloads Back replaced the selected tab".into());
+                }
+            }
         }
         self.open(Some(url));
         until("reopened engine", || self.active().is_some()).await?;
         let reopened = self.active().unwrap();
         loaded(&reopened).await?;
         click(self, root, &reopened, "#single").await?;
-        crate::smoke_portal::wait(root, "calls", 14).await?;
+        crate::smoke_portal::wait(root, "calls", 15).await?;
         glib::timeout_future(Duration::from_millis(160)).await;
         if self.file_dialogs.borrow().len() != 1 {
             return Err("Old download callback cleared a new session's picker".into());
@@ -273,7 +347,7 @@ impl Browser {
         for call in 15..=16 {
             inspect(&final_page,&format!("(() => {{document.querySelector('#download').href='/blob?case={call}';return true;}})()")).await?;
             click(self, root, &final_page, "#download").await?;
-            crate::smoke_portal::wait(root, "calls", call).await?;
+            crate::smoke_portal::wait(root, "calls", call + 1).await?;
             if call == 16 {
                 let mut values = crate::browser_policy::NavigationPreferences::from_browser(
                     self.preferences
@@ -292,17 +366,22 @@ impl Browser {
             .await?;
             if call == 15 {
                 self.show_downloads();
-                let dialog = self
-                    .dialogs
-                    .borrow()
-                    .last()
-                    .cloned()
-                    .ok_or("Downloads dialog did not open")?;
-                until("Downloads mapped", || dialog.is_mapped()).await?;
-                glib::timeout_future(Duration::from_millis(100)).await;
+                until("Downloads mapped", || self.download_page.page.is_mapped()).await?;
+                glib::timeout_future(Duration::from_millis(170)).await;
+                let failure = self.downloads.borrow().last().unwrap().record.clone();
+                if failure.detail.text() != "The download destination already exists"
+                    || failure.reveal.is_visible()
+                    || !failure.remove.is_visible()
+                {
+                    return Err("Failed download offered a file or could not be removed".into());
+                }
                 capture("browser-downloads.png");
-                dialog.close();
-                until("Downloads closed", || !dialog.is_mapped()).await?;
+                failure.remove.emit_clicked();
+                if !self.downloads.borrow().is_empty() || self.download_page.clear.is_sensitive() {
+                    return Err("Removing a record did not restore empty state".into());
+                }
+                self.download_page.back.emit_clicked();
+                until("Downloads closed", || final_page.is_mapped()).await?;
             }
         }
         self.exit();
@@ -352,7 +431,7 @@ impl Browser {
             .await;
         });
         Ok(
-            json!({"ok":true,"realPageInputs":true,"singleAndMultipleUpload":true,"exactUnicodeCrlf":true,"nonlocalAndEmptyRejected":true,"sameUrlReloadCancellation":true,"tabCloseCancellation":true,"newPickerRetained":true,"realNetworkDownloads":true,"downloadCancelClosesPicker":true,"repeatedCancel":true,"exitCancellation":true,"sessionReopen":true,"noOverwrite":true,"pendingPolicyCancellation":true,"closeWaitsForFileWorkers":true}),
+            json!({"ok":true,"realPageInputs":true,"singleAndMultipleUpload":true,"exactUnicodeCrlf":true,"nonlocalAndEmptyRejected":true,"sameUrlReloadCancellation":true,"tabCloseCancellation":true,"newPickerRetained":true,"realNetworkDownloads":true,"downloadPageBack":true,"savedFilename":true,"removeRecord":true,"showInFiles":true,"downloadCancelClosesPicker":true,"repeatedCancel":true,"exitCancellation":true,"sessionReopen":true,"noOverwrite":true,"pendingPolicyCancellation":true,"closeWaitsForFileWorkers":true}),
         )
     }
 }

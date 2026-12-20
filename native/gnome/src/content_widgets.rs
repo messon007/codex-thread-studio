@@ -12,6 +12,8 @@ pub struct ParagraphState {
     pub(crate) page: Cell<usize>,
     pub(crate) target: RefCell<Option<std::ops::Range<usize>>>,
     pub(crate) continued: Cell<bool>,
+    pub(crate) page_status: glib::WeakRef<gtk::Label>,
+    pub(crate) page_count: Cell<usize>,
     pub(crate) source_only: Cell<bool>,
     pub(crate) view: glib::WeakRef<gtk::TextView>,
     pub(crate) scroll: Rc<crate::text_position::Memory>,
@@ -21,6 +23,56 @@ impl ParagraphState {
     #[cfg(debug_assertions)]
     pub fn smoke_view(&self) -> Option<gtk::TextView> {
         self.view.upgrade()
+    }
+    // Only pager controls may carry a hit across a boundary. New search
+    // results and explicit navigation still replace the entire destination.
+    pub(crate) fn turn_page(
+        &self,
+        action: usize,
+        count: usize,
+        bounds: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> usize {
+        let last = count.saturating_sub(1);
+        let index = match action {
+            0 => 0,
+            1 => self.page.get().saturating_sub(1),
+            2 => self.page.get().saturating_add(1),
+            _ => last,
+        }
+        .min(last);
+        let part = bounds(index);
+        let mut target = self.target.borrow_mut();
+        if !target
+            .as_ref()
+            .is_some_and(|hit| hit.start < hit.end && hit.start < part.end && hit.end > part.start)
+        {
+            *target = None;
+        }
+        self.continued
+            .set(target.as_ref().is_some_and(|hit| hit.end > part.end));
+        self.source_only.set(false);
+        self.scroll.reset();
+        self.page.set(index);
+        index
+    }
+    // A failed or cleared query must not redisplay the previous continuation.
+    // Updating only the notice leaves wrapped text and scroll position intact.
+    pub(crate) fn clear_hit(&self) {
+        self.target.take();
+        if self.continued.replace(false) || self.source_only.get() {
+            self.source_only.set(false);
+            if let Some(status) = self.page_status.upgrade() {
+                crate::i18n_ui::bind_format(
+                    &status,
+                    "label",
+                    "Page {page}/{pages}",
+                    &[
+                        ("page", &(self.page.get() + 1).to_string()),
+                        ("pages", &self.page_count.get().to_string()),
+                    ],
+                );
+            }
+        }
     }
     pub fn select(&self, page: usize) {
         self.source_only.set(false);
@@ -39,6 +91,7 @@ impl ParagraphState {
     }
     fn show(&self, page: usize) {
         self.scroll.reset();
+        self.continued.set(false);
         self.page.set(page);
         let renderer = self
             .renderer
@@ -97,6 +150,7 @@ pub fn plain(text: &str, monospace: bool) -> gtk::Widget {
         label.remove_css_class("studio-markdown");
         if monospace {
             label.add_css_class("monospace");
+            label.add_css_class("studio-code");
         }
         return label.upcast();
     }
@@ -173,11 +227,7 @@ pub fn formatted_at(
         buffer.tag_table().add(tag);
     }
     crate::appearance_ui::watch_inline_tag(&tags[3]);
-    let link = gtk::TextTag::builder()
-        .name("studio-link")
-        .underline(gtk::pango::Underline::Single)
-        .build();
-    buffer.tag_table().add(&link);
+    let link = crate::appearance_ui::link_tag(&buffer);
     // Strong emphasis stays stronger than the configured inline-code weight.
     tags[0].set_priority(buffer.tag_table().size() - 1);
     let (scroll, view) = scrollable(&buffer, content.source_only);
@@ -197,31 +247,31 @@ pub fn formatted_at(
     scroll.add_css_class("frame");
     view.set_widget_name("studio-rich-text");
     view.set_cursor_visible(true);
-    view.set_tooltip_text(Some(if content.source_only {
-        "Read only source text. Select text to copy."
-    } else {
-        "Read only. Select text to copy; Ctrl+click or Ctrl+Enter opens a link."
-    }));
+    crate::i18n_ui::bind(
+        &view,
+        "tooltip-text",
+        if content.source_only {
+            "Read only source text. Select text to copy."
+        } else {
+            "Read only. Select text to copy; Ctrl+click or Ctrl+Enter opens a link."
+        },
+    );
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     container.add_css_class("card");
-    let header = crate::adaptive::toolbar(4);
+    let (header, label, buttons) = crate::adaptive::text_pager();
     header.set_margin_start(8);
     header.set_margin_end(4);
     header.set_margin_top(4);
     header.set_margin_bottom(4);
-    let label = gtk::Label::builder()
-        .xalign(0.0)
-        .hexpand(true)
-        .wrap(true)
-        .width_chars(1)
-        .build();
-    label.add_css_class("caption");
     if content.source_only {
-        header.set_tooltip_text(Some(
+        crate::i18n_ui::bind(
+            &header,
+            "tooltip-text",
             "This section is shown as source because it exceeds the formatting limit.",
-        ));
+        );
     }
-    header.append(&label);
+    reading.page_status.set(Some(&label));
+    reading.page_count.set(attributes.pages.len());
     container.append(&header);
     container.append(&scroll);
     let page = reading.clone();
@@ -294,21 +344,29 @@ pub fn formatted_at(
             }
         }
         current.continued.set(continued);
-        label.set_text(&format!(
-            "{}Page {}/{}{}",
-            part.lines.map_or_else(String::new, |(start, end)| format!(
-                "Source · lines {start}–{end} · "
-            )),
-            index + 1,
-            source.pages.len(),
-            if current.source_only.get() {
-                " · match is in Markdown source"
-            } else if continued {
-                " · match continues on next page"
+        use crate::i18n_ui::Part;
+        let mut parts = Vec::with_capacity(3);
+        if let Some((start, end)) = part.lines {
+            parts.push(Part::message(
+                "Source · lines {start}–{end}",
+                &[("start", &start.to_string()), ("end", &end.to_string())],
+            ));
+        }
+        parts.push(Part::message(
+            if continued && !current.source_only.get() {
+                "Page {page}/{pages} · match continues on next page"
             } else {
-                ""
-            }
+                "Page {page}/{pages}"
+            },
+            &[
+                ("page", &(index + 1).to_string()),
+                ("pages", &source.pages.len().to_string()),
+            ],
         ));
+        if current.source_only.get() {
+            parts.push(Part::message("match is in Markdown source", &[]));
+        }
+        crate::i18n_ui::bind_parts(&label, "label", parts, " · ");
         current.scroll.settle(&view, position);
     });
     let actions = gio::SimpleActionGroup::new();
@@ -328,19 +386,21 @@ pub fn formatted_at(
         let current = page.clone();
         let weak = view.downgrade();
         let count = attributes.pages.len();
+        let pages = attributes.clone();
         action.connect_activate(move |_, _| {
             if weak.upgrade().is_none_or(|v| !current.scroll.owns(&v)) {
                 return;
             }
-            current.source_only.set(false);
-            current.target.replace(None);
-            current.scroll.reset();
-            display(match step {
-                0 => 0,
-                1 => current.page.get().saturating_sub(1),
-                2 => (current.page.get() + 1).min(count - 1),
-                _ => count - 1,
-            })
+            let index = current.turn_page(step, count, |i| {
+                let part = &pages.pages[i];
+                part.character..part.character + part.characters
+            });
+            display(index);
+            if current.target.borrow().is_some() {
+                if let Some(view) = weak.upgrade() {
+                    reveal_view(&view);
+                }
+            }
         });
         actions.add_action(&action);
         let button = gtk::Button::builder()
@@ -348,8 +408,10 @@ pub fn formatted_at(
             .tooltip_text(tip)
             .action_name(format!("rich.{name}"))
             .build();
+        crate::i18n_ui::bind(&button, "tooltip-text", tip);
+        crate::i18n_ui::accessible_label(&button, tip);
         button.add_css_class("flat");
-        header.append(&button);
+        buttons.append(&button);
         let action = action.downgrade();
         let current = page.clone();
         buffer.connect_changed(move |_| {
@@ -384,9 +446,6 @@ pub fn formatted_at(
         open,
     );
     container.insert_action_group("rich", Some(&actions));
-    let menu = gio::Menu::new();
-    menu.append(Some("Open link at cursor"), Some("rich.open-link"));
-    view.set_extra_menu(Some(&menu));
     crate::translation_ui::bind(&view);
     container.upcast()
 }
@@ -419,6 +478,79 @@ pub fn heading_at(
         apply(&widget, class);
     }
     widget
+}
+
+/// Recheck the selected lines after GTK has measured wrapping at the final width.
+pub(crate) fn reveal_view(view: &gtk::TextView) {
+    // During initial allocation GTK estimates the height of unvalidated
+    // wrapped paragraphs. Validate the mark at the actual width, then check
+    // its position again as the vertical adjustment settles.
+    let Some((first, last)) = view.buffer().selection_bounds() else {
+        return;
+    };
+    let expected = (first.offset(), last.offset());
+    let frames = Cell::new(0);
+    let stable = Cell::new(0);
+    view.add_tick_callback(move |view, _| {
+        let buffer = view.buffer();
+        let Some((start, end)) = buffer.selection_bounds() else {
+            return glib::ControlFlow::Break;
+        };
+        if !view.is_mapped() || (start.offset(), end.offset()) != expected || frames.get() >= 8 {
+            return glib::ControlFlow::Break;
+        }
+        frames.set(frames.get() + 1);
+        let visible = view.visible_rect();
+        if view.width() <= 0 || visible.height() <= 0 {
+            return glib::ControlFlow::Continue;
+        }
+        let glyph = view.iter_location(&start);
+        let tail = view.iter_location(&buffer.iter_at_offset(end.offset() - 1));
+        let extent = tail.y() + tail.height() - glyph.y();
+        let height = if extent > 0 && extent <= visible.height() {
+            extent
+        } else {
+            glyph.height()
+        };
+        if glyph.height() == 0
+            || glyph.y() < visible.y()
+            || glyph.y() + height > visible.y() + visible.height()
+        {
+            stable.set(0);
+            let mark = if buffer.iter_at_mark(&buffer.get_insert()).offset() == start.offset() {
+                buffer.get_insert()
+            } else {
+                buffer.selection_bound()
+            };
+            view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.35);
+        } else {
+            let (_, y) =
+                view.buffer_to_window_coords(gtk::TextWindowType::Widget, glyph.x(), glyph.y());
+            reveal_point(view.upcast_ref(), y as f32, height as f32);
+            stable.set(stable.get() + 1);
+        }
+        if stable.get() >= 2 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+pub(crate) fn reveal_point(widget: &gtk::Widget, y: f32, height: f32) {
+    let mut parent = widget.parent();
+    while let Some(ancestor) = parent {
+        parent = ancestor.parent();
+        if let Some(scroll) = ancestor.downcast_ref::<gtk::ScrolledWindow>() {
+            if let Some(point) = widget.compute_point(scroll, &gtk::graphene::Point::new(0.0, y)) {
+                if point.y() < 0.0 || point.y() + height > scroll.height() as f32 {
+                    let adjustment = scroll.vadjustment();
+                    adjustment.set_value(
+                        adjustment.value() + point.y() as f64 - scroll.height() as f64 * 0.35,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Shared selection extraction for labels and scrollable rich paragraphs.
@@ -626,5 +758,46 @@ impl Drop for Styles {
         if let Some(handler) = self.handler.get_mut().take() {
             adw::StyleManager::default().disconnect(handler);
         }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::ParagraphState;
+
+    #[test]
+    fn pager_preserves_intersections_in_both_directions() {
+        let state = ParagraphState::default();
+        let pages = [0..20, 20..24, 24..29, 29..60];
+        let step = |button| state.turn_page(button, pages.len(), |i| pages[i].clone());
+        state.focus(0, 19..29);
+        for (button, index, continued) in [(2, 1, true), (2, 2, false), (1, 1, true), (0, 0, true)]
+        {
+            assert_eq!(step(button), index);
+            assert_eq!(*state.target.borrow(), Some(19..29));
+            assert_eq!(state.continued.get(), continued);
+        }
+        assert_eq!(step(3), 3);
+        assert!(state.target.borrow().is_none());
+        assert!(!state.continued.get());
+        assert_eq!(step(1), 2);
+        assert!(state.target.borrow().is_none());
+    }
+
+    #[test]
+    fn exact_page_edges_and_query_replacement_do_not_leave_a_stale_range() {
+        let state = ParagraphState::default();
+        state.focus(1, 10..17);
+        state.turn_page(1, 2, |i| i * 10..(i + 1) * 10);
+        assert!(state.target.borrow().is_none());
+        state.focus(0, 5..10);
+        state.turn_page(2, 2, |i| i * 10..(i + 1) * 10);
+        assert!(state.target.borrow().is_none());
+        state.focus(1, 9..25);
+        state.continued.set(true);
+        state.clear_hit();
+        assert_eq!(state.page.get(), 1);
+        assert!(state.target.borrow().is_none());
+        assert!(!state.continued.get());
     }
 }

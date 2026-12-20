@@ -68,8 +68,7 @@ def run(prefix, root):
         while row and row.get_role_name() != 'list item':
             row = row.get_parent()
         assert row is not None
-        selection = row.get_parent().get_selection_iface()
-        assert selection and desktop.api.Selection.select_child(selection, row.get_index_in_parent())
+        desktop.select_list_row(row)
 
     def composer():
         return desktop.wait('native composer', lambda: desktop.find(lambda n:
@@ -194,9 +193,7 @@ def run(prefix, root):
         jobs = [json.loads(row[0]) for row in database.execute("SELECT json FROM native_router_jobs WHERE controller='codex:router'")]
     assert len(jobs) == 1 and jobs[0]['status'] == 'completed' and jobs[0]['targetTurnId'] == 'target-turn-2', jobs
     assert jobs[0]['supervision']['previousTurnId'] == 'target-turn-1'
-    for name in ['backend.pid', 'opencode.pid']:
-        if (root / name).exists():
-            assert not Path('/proc', (root / name).read_text().strip()).exists(), 'Owned provider survived'
+    runtime.wait_for_provider_exit(root)
     assert not any(token in (root / 'app.log').read_text() for token in ['CRITICAL', 'panicked', 'Gtk-WARNING'])
     result = dict(ok=True, installedPair=True, noApplicationHooks=True, noGatewayOverride=True,
         defaultOff=True, coldTargetOptIn=True, visibleProgress=True, actualUtilityEvaluation=True,

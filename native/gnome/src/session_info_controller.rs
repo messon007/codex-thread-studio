@@ -106,7 +106,7 @@ impl Ui {
             }
             if source.backend_kind == "opencode" {
                 ui.pause_selected_queue("Stopped by user");
-                ui.rpc(Pending::Stop(source.context.thread.clone()), "turn/interrupt",
+                ui.rpc(Pending::Stop { thread: source.context.thread.clone(), turn: turn.to_owned() }, "turn/interrupt",
                     json!({"threadId":source.context.thread,"turnId":turn,"expectedUserMessageId":turn}));
             } else {
                 ui.interrupt();

@@ -18,8 +18,8 @@ impl Pdf {
             .and_downcast::<gtk::Button>()
             .ok_or("PDF outline missing")?;
         let heading = outline.label();
-        let title = self.title.title();
-        let subtitle = self.title.subtitle();
+        let title = self.title.name.text();
+        let subtitle = self.title.detail.text();
         let buffer = self.text.buffer();
         let body = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         let selection = buffer
@@ -106,8 +106,8 @@ impl Pdf {
                 s.page,
                 s.query.clone(),
             ) != before
-                || self.title.title() != title
-                || self.title.subtitle() != subtitle
+                || self.title.name.text() != title
+                || self.title.detail.text() != subtitle
                 || hit.subtitle() != snippet
                 || outline.label() != heading
                 || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != body

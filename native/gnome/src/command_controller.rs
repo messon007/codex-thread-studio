@@ -7,13 +7,6 @@ use crate::{
 impl Ui {
     pub(super) fn command_context(&self) -> Option<Context> {
         let state = self.state.borrow();
-        if state.selected.as_ref().is_some_and(|thread| {
-            state
-                .releases
-                .blocked(&format!("{}:{}", state.backend, thread.id))
-        }) {
-            return None;
-        }
         if !state.ready
             || state.loading
             || state.session_mutation
@@ -199,19 +192,38 @@ impl Ui {
                 self.delete_session();
             }
             "copy" => {
-                let text = self
-                    .state
-                    .borrow()
+                let state = self.state.borrow();
+                let name = state
+                    .backends
+                    .iter()
+                    .find(|backend| backend.id == context.backend)
+                    .map_or(context.backend.as_str(), |backend| backend.name.as_str());
+                let vars = [("backend", name)];
+                let item = state
                     .items
                     .iter()
                     .rev()
                     .find(|item| item.role == "Assistant")
-                    .map(|item| item.body.clone())
-                    .ok_or("No assistant response is loaded")?;
+                    .ok_or_else(|| {
+                        crate::language::format(
+                            "This session has no {backend} response to copy.",
+                            &vars,
+                        )
+                    })?;
+                let toast = adw::Toast::new("");
+                toast.set_use_markup(false);
+                toast.set_timeout(2);
+                i18n_ui::bind_format(
+                    &toast,
+                    "title",
+                    "Copied the latest {backend} response",
+                    &vars,
+                );
+                let text = item.body.clone();
+                drop(state);
                 self.composer.clipboard().set_text(&text);
                 self.clear_command_text(original.as_deref());
-                self.toast
-                    .add_toast(adw::Toast::new("Copied latest assistant response"));
+                self.toast.add_toast(toast);
             }
             _ => return Err("This command is still being ported".into()),
         }
@@ -269,7 +281,7 @@ impl Ui {
             ),
             (
                 "Service tier",
-                Part::literal(state.options.effective_tier(&state.session_tier)),
+                Part::literal(state.options.effective_tier(state.tiers.get(&key))),
             ),
             (
                 "Active turn",
@@ -624,9 +636,9 @@ impl Ui {
                 state.shells.request_failed(&key);
             }
             if success
-                && original
-                    .as_ref()
-                    .is_some_and(|text| state.drafts.get(&key) == Some(text))
+                && original.as_ref().is_some_and(|text| {
+                    state.drafts.get(&key).map(|draft| &draft.text) == Some(text)
+                })
             {
                 state.drafts.remove(&key);
             }
@@ -676,6 +688,7 @@ impl Ui {
             if let Some(turn) = payload.pointer("/result/turn/id").and_then(Value::as_str) {
                 let mut state = self.state.borrow_mut();
                 if visible
+                    && state.active_turn.as_deref().is_none_or(|id| id == turn)
                     && !state
                         .activity
                         .get(&key)
@@ -1063,8 +1076,12 @@ pub(super) async fn smoke(
         .set_text("native-command-policy-review");
     until(|| ui.queue_button.is_sensitive()).await?;
     ui.queue_button.emit_clicked();
+    // An empty queue while the enqueue write is pending is not a
+    // completed dispatch. Keep the read-only policy until it drains.
     until(|| {
         !ui.state.borrow().sending
+            && ui.state.borrow().queues.entries[&key].saving.is_none()
+            && ui.composer_text().is_empty()
             && ui.state.borrow().queues.entries[&key].messages.is_empty()
             && ui.state.borrow().queues.entries[&key].flight.is_none()
             && ui.state.borrow().active_turn.is_none()

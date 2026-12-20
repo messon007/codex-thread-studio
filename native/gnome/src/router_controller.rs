@@ -54,6 +54,7 @@ pub(super) struct Book {
     pub histories: Vec<History>,
     view: Option<(PageSpec, History)>,
     page: Option<u64>,
+    preview: Option<(u64, String, String)>,
     pub scroll: Option<bool>,
     stamps: HashMap<String, String>,
     serial: u64,
@@ -214,7 +215,9 @@ impl Ui {
                     .collect::<Vec<_>>(),
             );
         }
-        if accepted && state.drafts.get(&pending.key) == Some(&pending.text) {
+        if accepted
+            && state.drafts.get(&pending.key).map(|draft| &draft.text) == Some(&pending.text)
+        {
             state.drafts.remove(&pending.key);
         }
     }
@@ -622,6 +625,7 @@ impl Ui {
     }
     pub(super) fn router_focus(&self, key: &str) {
         self.finder.close();
+        self.router_bar.notice.clear();
         self.router_bar.bind(key);
         let mut book = self.router.borrow_mut();
         if book
@@ -634,13 +638,16 @@ impl Ui {
             book.stamps.clear();
         }
         book.page = None;
+        book.preview = None;
         book.sync = None;
         book.next_poll = None;
         book.dwell.clear();
     }
     pub(super) fn router_selected(&self) -> bool {
-        self.composer_key()
-            .is_some_and(|key| self.router_managed(&key))
+        !self.state.borrow().archived
+            && self
+                .composer_key()
+                .is_some_and(|key| self.router_managed(&key))
     }
     pub(super) fn router_tick(self: &Rc<Self>) {
         self.router_navigation_tick();
@@ -719,6 +726,41 @@ impl Ui {
                     panel.event(result);
                 }
             }
+            return;
+        }
+        if self
+            .router
+            .borrow()
+            .preview
+            .as_ref()
+            .is_some_and(|(ticket, _, _)| *ticket == serial)
+        {
+            let mut book = self.router.borrow_mut();
+            let (_, id, receipt) = book.preview.take().unwrap();
+            book.page = None;
+            if let Some(old) = book.jobs.get(&id).filter(|old| {
+                old.job.receipt == receipt
+                    && old.job.browser_history
+                    && self.composer_key().as_deref() == Some(&old.job.controller)
+                    && book.view.as_ref().is_some_and(|(spec, h)| {
+                        spec.browser && self.router_bar.matches(spec) && h.ids.contains(&id)
+                    })
+            }) {
+                // A failed or superseded GET leaves the existing inline
+                // notice and retry action intact, including its saved status.
+                if let Ok(Reply::Preview(fresh)) = result {
+                    if fresh.job.id == id
+                        && fresh.job.browser_history
+                        && fresh.job.controller == old.job.controller
+                        && fresh.job.receipt == receipt
+                    {
+                        book.jobs.insert(id, fresh);
+                    }
+                }
+            }
+            drop(book);
+            self.router_render();
+            self.update_composer();
             return;
         }
         let (sync, send, stop, seen, page, navigation) = {
@@ -832,7 +874,9 @@ impl Ui {
             }
         }
         match result {
-            Ok(Reply::Choices(_) | Reply::ChoicePage(_) | Reply::Files(_)) => return,
+            Ok(Reply::Choices(_) | Reply::ChoicePage(_) | Reply::Files(_) | Reply::Preview(_)) => {
+                return
+            }
             Ok(Reply::Target { thread, origin }) => {
                 self.router_target_ready(serial, thread, origin);
                 return;
@@ -923,6 +967,7 @@ impl Ui {
                     {
                         book.view = Some((PageSpec::latest(controller.clone()), history));
                     }
+                    self.router_bar.notice.clear();
                     book.page = None;
                     book.scroll = Some(true);
                 }
@@ -945,6 +990,7 @@ impl Ui {
                     && self.router_bar.matches(&spec)
                 {
                     let mut book = self.router.borrow_mut();
+                    self.router_bar.notice.clear();
                     book.jobs.clear();
                     for display in changed {
                         book.jobs.insert(display.job.id.clone(), display);
@@ -1045,7 +1091,10 @@ impl Ui {
                     self.composer.buffer().set_text("");
                 }
                 let mut state = self.state.borrow_mut();
-                if !queued && !images_waiting && state.drafts.get(&key) == Some(&text) {
+                if !queued
+                    && !images_waiting
+                    && state.drafts.get(&key).map(|draft| &draft.text) == Some(&text)
+                {
                     state.drafts.remove(&key);
                 }
             }
@@ -1133,6 +1182,13 @@ impl Ui {
         }
         drop(state);
         self.router_bar.widget.set_visible(true);
+        if let Some(action) = self
+            .window
+            .lookup_action("retry-router-preview")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_enabled(loaded && self.router_bar.browser() && !busy && applied);
+        }
         self.router_bar
             .older
             .set_sensitive(loaded && older && !busy && applied);
@@ -1201,6 +1257,11 @@ impl Ui {
             },
         );
         self.sync_turn_unread();
+        // Defer new reminders until the refreshed transcript has real
+        // allocations. The existing receipt check observes those allocations.
+        if self.router_bar.notice.widget.is_visible() {
+            self.sync_router_notice(&key, None);
+        }
     }
     pub(super) fn sync_turn_unread(&self) {
         let context = {
@@ -1244,7 +1305,160 @@ impl Ui {
         };
         self.turn_navigation.set_unread(&context, unread);
     }
+    fn retry_router_preview(&self, id: &str) {
+        let Some(controller) = self.composer_key() else {
+            return;
+        };
+        let serial = {
+            let mut book = self.router.borrow_mut();
+            if book.page.is_some()
+                || !book.view.as_ref().is_some_and(|(spec, h)| {
+                    spec.browser
+                        && spec.controller == controller
+                        && self.router_bar.matches(spec)
+                        && h.ids.iter().any(|x| x == id)
+                })
+            {
+                return;
+            }
+            let Some(display) = book.jobs.get(id).filter(|d| {
+                d.job.browser_history
+                    && d.job.controller == controller
+                    && !d.job.preview_error.is_empty()
+            }) else {
+                return;
+            };
+            let receipt = display.job.receipt.clone();
+            book.serial += 1;
+            let serial = book.serial;
+            book.sync = None;
+            book.page = Some(serial);
+            book.preview = Some((serial, id.to_owned(), receipt));
+            serial
+        };
+        if self
+            .sender
+            .try_send(Command::Router {
+                serial,
+                request: Request::Preview(id.to_owned()),
+            })
+            .is_err()
+        {
+            let mut book = self.router.borrow_mut();
+            book.page = None;
+            book.preview = None;
+        }
+        self.router_render();
+    }
+    fn current_delivery(&self, controller: &str) -> Option<crate::router::Attention> {
+        let book = self.router.borrow();
+        let (spec, view) = book.view.as_ref()?;
+        if spec != &PageSpec::latest(controller.into())
+            || book.page.is_some()
+            || !self.router_bar.matches(spec)
+        {
+            return None;
+        }
+        let latest = view.ids.first()?;
+        book.jobs.get(latest)?.attention(controller, latest)
+    }
+
+    fn sync_router_notice(&self, controller: &str, ends: Option<&HashSet<(String, String)>>) {
+        let notice = &self.router_bar.notice;
+        let current = self.current_delivery(controller);
+        // Keep the return action across the receipt and metadata refreshes,
+        // but never carry a bookmark into another page or conversation.
+        if notice.previous.borrow().as_ref().is_some_and(|p| {
+            !self
+                .state
+                .borrow()
+                .items
+                .iter()
+                .any(|i| i.turn_id == p.turn && i.id == p.item)
+        }) {
+            notice.clear();
+        }
+        let existing = notice.current.borrow().as_ref() == current.as_ref();
+        let offscreen = current.filter(|info| {
+            existing
+                || ends.is_some_and(|seen| !seen.contains(&(info.end.clone(), info.job.clone())))
+        });
+        notice.render(offscreen);
+    }
+
+    fn router_notice_clicked(&self) {
+        use crate::{chat_ui::Part, chat_visibility::ReadingPoint};
+        let notice = &self.router_bar.notice;
+        if !self.router_selected()
+            || self.state.borrow().render_dirty
+            || !self.transcript_view.is_mapped()
+        {
+            return;
+        }
+        let Some(key) = self.composer_key() else {
+            return;
+        };
+        let back = notice.previous.borrow().clone();
+        let returning = back.is_some();
+        let point = if let Some(point) = back {
+            point
+        } else {
+            let Some(info) = self
+                .current_delivery(&key)
+                .filter(|info| notice.current.borrow().as_ref() == Some(info))
+            else {
+                return;
+            };
+            ReadingPoint {
+                turn: info.job,
+                item: info.destination,
+                part: Part::Header,
+                y: 16.,
+            }
+        };
+        let Some(position) = point.position(&self.transcript) else {
+            notice.clear();
+            return;
+        };
+        if returning {
+            notice.previous.take();
+            self.sync_router_notice(&key, None);
+        } else {
+            let Some(previous) = self
+                .chat_visibility
+                .reading_point(self.transcript_scroll.upcast_ref())
+            else {
+                return;
+            };
+            notice.previous.replace(Some(previous));
+            notice.render(None);
+        }
+        let visibility = Rc::downgrade(&self.chat_visibility);
+        self.transcript_navigation.jump_at(
+            &self.transcript_view,
+            &self.transcript_scroll,
+            position,
+            point.y,
+            move || visibility.upgrade()?.at_point(&point),
+        );
+    }
+
     pub(super) fn connect_router_bar(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.router_bar.notice.button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.router_notice_clicked();
+            }
+        });
+        let retry =
+            gio::SimpleAction::new("retry-router-preview", Some(&String::static_variant_type()));
+        let weak = Rc::downgrade(self);
+        retry.connect_activate(move |_, parameter| {
+            if let (Some(ui), Some(id)) = (weak.upgrade(), parameter.and_then(|v| v.str())) {
+                ui.retry_router_preview(id);
+            }
+        });
+        self.window.add_action(&retry);
         let weak = Rc::downgrade(self);
         self.router_bar.source.connect_selected_notify(move |_| {
             if let Some(ui) = weak.upgrade() {
@@ -1360,6 +1574,7 @@ impl Ui {
             };
             book.serial += 1;
             let serial = book.serial;
+            book.preview = None;
             book.page = Some(serial);
             book.sync = None;
             (
@@ -1410,6 +1625,7 @@ impl Ui {
             }
             book.serial += 1;
             let serial = book.serial;
+            book.preview = None;
             book.page = Some(serial);
             book.sync = None;
             serial
@@ -1640,6 +1856,7 @@ impl Ui {
         let ends = self
             .chat_visibility
             .visible_ends(self.transcript_view.upcast_ref());
+        self.sync_router_notice(&controller, Some(&ends));
         let (serial, seen) = {
             let mut book = self.router.borrow_mut();
             book.next_seen = Some(now + Duration::from_millis(250));
@@ -1816,10 +2033,11 @@ impl Ui {
                 .find(|(_, b)| b.id == backend_id)
                 .map(|(index, b)| (index, b.clone()))
         };
-        let Some((index, backend)) = target else {
+        let Some((_, backend)) = target else {
             self.error("The destination backend is no longer configured");
             return false;
         };
+        self.state.borrow_mut().before_archives = None;
         self.scope.set_selected(0);
         self.search.set_text("");
         self.state.borrow_mut().reference_selection = Some(format!("{backend_id}:{}", thread.id));
@@ -1835,7 +2053,6 @@ impl Ui {
             self.render_sessions();
         } else {
             self.connect_backend_to(backend, false, Some(thread));
-            self.backend.set_selected(index as u32);
         }
         true
     }
@@ -2197,9 +2414,9 @@ pub(super) async fn smoke(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Va
             crate::window_capture::next_frame(&ui.window).await?;
             if ui.composer.tooltip_text().as_deref()
                 != Some(if chinese {
-                    "输入消息。Ctrl+Enter 发送；Enter 换行。"
+                    "输入消息。Enter 发送；Shift+Enter 换行。"
                 } else {
-                    "Write a message. Ctrl+Enter sends; Enter starts a new line."
+                    "Write a message. Enter sends; Shift+Enter starts a new line."
                 })
             {
                 return Err("Composer instruction remained in the old language".into());
@@ -2632,7 +2849,7 @@ pub(super) async fn smoke(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Va
             .borrow()
             .drafts
             .get(&target_key)
-            .map(String::as_str)
+            .map(|draft| draft.text.as_str())
             != Some(format!("Target draft {backend} 中文😀").as_str())
         {
             return Err("Returning discarded the target's draft".into());
@@ -3724,7 +3941,7 @@ pub(super) async fn smoke(ui: &Rc<Ui>, directory: &std::path::Path) -> Result<Va
         return Ok(json!({"ok":true,"restored":true,"jobs":3}));
     }
     until(|| {
-        ui.title.title() == "Router"
+        ui.title.text() == "Router"
             && ui
                 .state
                 .borrow()

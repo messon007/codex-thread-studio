@@ -1,4 +1,5 @@
 //! Native named action rows using public GTK widgets, not private model buttons.
+use crate::i18n_ui;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::{
@@ -69,12 +70,7 @@ fn append(
         button.set_child(Some(&caption));
         button.add_css_class("flat");
         button.set_action_target_value(model.item_attribute_value(index, "target", None).as_ref());
-        let weak = popover.downgrade();
-        button.connect_clicked(move |_| {
-            if let Some(popover) = weak.upgrade() {
-                popover.popdown();
-            }
-        });
+        close_on_click(popover, &button);
         body.append(&button);
         rows.push(button);
     }
@@ -111,18 +107,7 @@ fn rebuild(
 /// of translated labels, targets and action identities. Actionable propagates
 /// the window's enabled state without a second action-dispatch implementation.
 pub fn popover(model: &gio::Menu) -> gtk::Popover {
-    let body = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .accessible_role(gtk::AccessibleRole::Menu)
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&body)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(600)
-        .build();
-    let popover = gtk::Popover::builder().child(&scroll).build();
+    let (body, popover) = shell();
     let rows = Rc::new(RefCell::new(Vec::new()));
     rebuild(model.upcast_ref(), &body, &popover, &rows);
     // Retain the model while the popup exists, including live translated labels
@@ -157,6 +142,66 @@ pub fn popover(model: &gio::Menu) -> gtk::Popover {
             }
         });
     });
+    install_keys(&popover, rows);
+    popover
+}
+pub fn button(model: &gio::Menu) -> gtk::MenuButton {
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .popover(&popover(model))
+        .build()
+}
+
+pub fn action(key: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .accessible_role(gtk::AccessibleRole::MenuItem)
+        .has_frame(false)
+        .build();
+    i18n_ui::bind(&button, "label", key);
+    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+        label.set_xalign(0.0);
+    }
+    button
+}
+
+pub fn menu(name: &str, groups: &[&[&gtk::Button]]) -> gtk::MenuButton {
+    let popover = crate::action_menu::grouped(groups);
+    let menu = gtk::MenuButton::builder()
+        .has_frame(false)
+        .popover(&popover)
+        .valign(gtk::Align::Center)
+        .build();
+    menu.set_child(Some(&crate::studio_icons::glyph("session-more")));
+    i18n_ui::accessible_label(&menu, name);
+    i18n_ui::bind(&menu, "tooltip-text", name);
+    menu
+}
+
+fn close_on_click(popover: &gtk::Popover, button: &gtk::Button) {
+    let weak = popover.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(popover) = weak.upgrade() {
+            popover.popdown();
+        }
+    });
+}
+fn shell() -> (gtk::Box, gtk::Popover) {
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .accessible_role(gtk::AccessibleRole::Menu)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&body)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(600)
+        .build();
+    let popover = gtk::Popover::builder().child(&scroll).build();
+
+    (body, popover)
+}
+fn install_keys(popover: &gtk::Popover, rows: Rc<RefCell<Vec<gtk::Button>>>) {
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         if modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
@@ -184,11 +229,28 @@ pub fn popover(model: &gio::Menu) -> gtk::Popover {
         glib::Propagation::Stop
     });
     popover.add_controller(keys);
-    popover
 }
-pub fn button(model: &gio::Menu) -> gtk::MenuButton {
-    gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
-        .popover(&popover(model))
-        .build()
+
+/// Rich rows keep their identity when badges change while the menu is open.
+pub fn grouped(groups: &[&[&gtk::Button]]) -> gtk::Popover {
+    let (body, popover) = shell();
+    let mut rows = Vec::new();
+    for group in groups {
+        if !rows.is_empty() {
+            let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+            if let [only] = group {
+                only.bind_property("visible", &separator, "visible")
+                    .sync_create()
+                    .build();
+            }
+            body.append(&separator);
+        }
+        for &button in *group {
+            close_on_click(&popover, button);
+            body.append(button);
+            rows.push(button.clone());
+        }
+    }
+    install_keys(&popover, Rc::new(RefCell::new(rows)));
+    popover
 }

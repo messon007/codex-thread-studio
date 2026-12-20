@@ -13,7 +13,7 @@
 }
 
 .studio-shell .studio-header {
-    min-height: 40px;
+    min-height: 52px;
     padding: 0 8px;
     box-shadow: none;
 }
@@ -55,6 +55,38 @@
 /* Construction owns inter-widget spacing and outer reading gutters. */
 .studio-shell .studio-session-row {
     border-radius: 8px;
+}
+
+/* Emphasize only the selected conversation. Preserve the title's allocation. */
+.studio-shell .studio-session-title {
+    font-weight: inherit;
+}
+.studio-shell row:selected .studio-session-title {
+    font-weight: 500;
+}
+
+/* Markdown cells already provide their own insets. */
+.studio-shell .studio-markdown-table row,
+.studio-shell .studio-markdown-table row > cell {
+    padding: 0;
+    min-height: 0;
+}
+.studio-shell .studio-markdown-table .studio-table-match {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 17%, var(--view-bg-color));
+    box-shadow: inset 3px 0 var(--accent-color);
+}
+.studio-shell .studio-markdown-table label.studio-markdown {
+    line-height: 1.3;
+}
+.studio-shell .studio-markdown-table header button {
+    padding: 4px 10px;
+    color: var(--view-fg-color);
+    opacity: 1;
+}
+.studio-shell .studio-markdown-table header button > box,
+.studio-shell .studio-markdown-table header button label {
+    color: var(--view-fg-color);
+    opacity: 1;
 }
 
 .studio-shell .studio-transcript {
@@ -144,9 +176,129 @@
     font-weight: normal;
 }
 .studio-shell .studio-session-scopes button:checked {
-    background-color: var(--accent-bg-color);
-    color: var(--accent-fg-color);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 12%, var(--view-bg-color));
+    color: var(--accent-color);
+    font-weight: 600;
 }
 .studio-shell .studio-session-section {
     color: var(--window-fg-color);
+}
+
+.studio-shell .studio-menu-count {
+    border-radius: 999px;
+    padding: 2px 6px;
+    min-width: 10px;
+    background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+.studio-shell .studio-menu-count.favorites {
+    color: var(--warning-color);
+    background-color: color-mix(in srgb, var(--warning-bg-color) 14%, transparent);
+}
+.studio-shell .studio-backend {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
+    color: var(--accent-color);
+    border-radius: 5px;
+    padding: 2px 5px;
+    font-weight: 600;
+}
+.studio-shell .studio-session-star-count {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+    font-size: 10px;
+    border-radius: 999px;
+    margin-top: -5px;
+    margin-right: -5px;
+    min-width: 12px;
+    padding: 0 1px;
+}
+.studio-shell .studio-header .studio-icon {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 5px;
+}
+
+.studio-shell .studio-sessions > header {
+    margin: 0;
+    padding: 4px 0 0;
+    min-height: 0;
+}
+.studio-shell .studio-sessions > row:selected {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
+    color: var(--window-fg-color);
+}
+.studio-shell .studio-question {
+    background-color: color-mix(in srgb, var(--view-fg-color) 5%, var(--view-bg-color));
+    padding: 8px 10px;
+    border-radius: 9px;
+}
+.studio-shell .studio-message .studio-icon,
+.studio-shell .studio-message-meta button {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 3px;
+    border-radius: 7px;
+}
+.studio-shell .studio-message .studio-summary {
+    padding: 3px 8px;
+    font-size: 0.92em;
+    font-weight: normal;
+}
+.studio-shell .studio-response-actions button:not(:hover):not(:active) {
+    color: color-mix(in srgb, var(--view-fg-color) 72%, var(--view-bg-color));
+}
+
+.studio-shell .studio-chart-column { color: var(--accent-bg-color); }
+
+/* Chart and Grid must occupy the same slot, including near a header breakpoint. */
+.studio-shell button.studio-chart-switch,
+.studio-shell .studio-header button.studio-chart-switch {
+    min-width: 3.25em;
+}
+
+.studio-shell .studio-pane-header {
+    padding: 0 6px;
+    min-height: 60px;
+}
+.studio-shell .studio-pane-row button.image-button:not(:hover):not(:active):not(:checked) {
+    background-color: transparent;
+    box-shadow: none;
+}
+.studio-shell .studio-pane-row .linked button {
+    font-weight: inherit;
+    padding: 3px 0.55em;
+}
+.studio-shell .studio-outline {
+    border-right: 1px solid var(--border-color);
+    box-shadow: 2px 0 8px alpha(black, .08);
+}
+
+.studio-shell .studio-map-list {
+    padding: 0 10px;
+    background: transparent;
+}
+.studio-shell .studio-map-list > row {
+    padding: 2px 0;
+}
+.studio-shell .studio-map-topic {
+    padding-right: 4px;
+    border-radius: 8px;
+}
+.studio-shell .studio-map-topic.current {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 14%, var(--view-bg-color));
+}
+.studio-shell .studio-map-select {
+    padding: 8px;
+    font-weight: normal;
+}
+
+.studio-shell .studio-map-summary {
+    color: color-mix(in srgb, var(--window-fg-color) 78%, var(--window-bg-color));
+}
+
+/* Keep the selected match legible while the search field has focus. */
+.studio-cell-text text selection,
+.studio-cell-text label selection,
+label.studio-cell-text selection {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
 }

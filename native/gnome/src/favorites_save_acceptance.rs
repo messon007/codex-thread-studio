@@ -35,7 +35,7 @@ impl Favorites {
         self: &Rc<Self>,
         root: &Path,
         close_window: impl Fn(),
-        capture: impl Fn(&adw::Dialog),
+        capture: impl Fn(&adw::BreakpointBin),
     ) -> Result<serde_json::Value, String> {
         let original_title = "Saved portal favorite 中文😀";
         self.draft(Favorite {
@@ -63,7 +63,7 @@ impl Favorites {
             !self.new.get() && !self.dirty.get() && self.write_serial.get() == 0
         })
         .await?;
-        until("mapped library", || self.dialog.is_mapped()).await?;
+        until("mapped library", || self.panel.widget.is_mapped()).await?;
         self.title.set_text("UNSAVED portal title 中文😀");
         self.export.emit_clicked();
         crate::smoke_portal::wait(root, "calls", 9).await?;
@@ -124,12 +124,13 @@ impl Favorites {
             return Err("Export changed the draft or omitted persisted favorite data".into());
         }
         glib::timeout_future(Duration::from_millis(350)).await;
-        capture(&self.dialog);
+        capture(&self.panel.widget);
         self.export.emit_clicked();
         crate::smoke_portal::wait(root, "calls", 13).await?;
-        self.dialog.close();
+        self.panel.close();
         let parent = self
-            .dialog
+            .panel
+            .widget
             .root()
             .and_downcast::<adw::ApplicationWindow>()
             .ok_or("Favorites lost its parent before discard confirmation")?;
@@ -137,16 +138,16 @@ impl Favorites {
         Self::respond(&alert, "Discard")?;
         crate::smoke_portal::wait(root, "closed", 5).await?;
         until("closed library and dialog stack", || {
-            !self.dialog.is_mapped() && parent.visible_dialog().is_none()
+            !self.panel.widget.is_mapped() && parent.visible_dialog().is_none()
         })
         .await
         .map_err(|error| {
             format!(
                 "{error}; mapped={}, dirty={}, prompt={}, canClose={}, remaining={:?}",
-                self.dialog.is_mapped(),
+                self.panel.widget.is_mapped(),
                 self.dirty.get(),
                 self.prompt.get(),
-                self.dialog.can_close(),
+                self.panel.can_close(),
                 parent.visible_dialog().map(|d| d.title().to_string())
             )
         })?;

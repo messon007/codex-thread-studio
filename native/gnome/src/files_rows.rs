@@ -9,11 +9,35 @@ pub(super) fn present(
 ) {
     match data {
         Data::Entry(e) => {
-            icon.set_icon_name(Some(if e.kind == "directory" {
+            use crate::workspace_navigation::FileView;
+            use i18n_ui::Part;
+            let mut details = Vec::new();
+            let glyph = if e.kind == "directory" {
                 "folder-symbolic"
             } else {
-                "text-x-generic-symbolic"
-            }));
+                let path = std::path::Path::new(&e.name);
+                let (icon, kind) = match FileView::for_path(path) {
+                    FileView::Markdown => ("x-office-document-symbolic", Part::literal("Markdown")),
+                    FileView::Pdf => ("x-office-document-symbolic", Part::literal("PDF")),
+                    FileView::Epub => ("x-office-document-symbolic", Part::literal("EPUB")),
+                    FileView::Image => ("image-x-generic-symbolic", Part::message("Image", &[])),
+                    FileView::Table => (
+                        "x-office-spreadsheet-symbolic",
+                        Part::literal(
+                            path.extension()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_ascii_uppercase(),
+                        ),
+                    ),
+                    FileView::Source => {
+                        ("text-x-generic-symbolic", Part::message("Source code", &[]))
+                    }
+                };
+                details.push(kind);
+                icon
+            };
+            icon.set_icon_name(Some(glyph));
             if root && e.path.is_empty() {
                 i18n_ui::bind(label, "label", "Project");
             } else if root && e.read_only {
@@ -28,14 +52,20 @@ pub(super) fn present(
                 i18n_ui::literal(label, "label", &e.name);
             }
             i18n_ui::literal(label, "tooltip-text", &e.path);
-            let bytes = e.size.map(|n| glib::format_size(n).to_string());
-            match (bytes, e.read_only) {
-                (Some(n), true) => {
-                    i18n_ui::bind_format(size, "label", "{size} · Read only", &[("size", &n)])
-                }
-                (None, true) => i18n_ui::bind(size, "label", "Read only"),
-                (Some(n), false) => i18n_ui::literal(size, "label", &n),
-                _ => i18n_ui::literal(size, "label", ""),
+            if let Some(bytes) = e.size {
+                details.push(Part::literal(if bytes < 1000 {
+                    format!("{bytes} B")
+                } else {
+                    glib::format_size(bytes).to_string()
+                }));
+            }
+            if e.read_only {
+                details.push(Part::message("Read only", &[]));
+            }
+            if details.is_empty() {
+                i18n_ui::literal(size, "label", "");
+            } else {
+                i18n_ui::bind_parts(size, "label", details, " · ");
             }
         }
         Data::More { .. } => {

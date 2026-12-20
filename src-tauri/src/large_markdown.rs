@@ -36,19 +36,9 @@ pub struct Readers {
     entries: Arc<Mutex<HashMap<String, Reader>>>,
     opening: Arc<tokio::sync::Semaphore>,
     client: reqwest::Client,
-    comparison: Arc<Mutex<Option<Arc<NativeComparison>>>>,
-    comparing: Arc<tokio::sync::Semaphore>,
     locating: Arc<tokio::sync::Semaphore>,
     projecting: Arc<tokio::sync::Semaphore>,
     selecting: Arc<tokio::sync::Semaphore>,
-}
-
-struct NativeComparison {
-    id: String,
-    left: String,
-    right: String,
-    cache: tempfile::TempDir,
-    index: marknoria::compare::ComparisonIndex,
 }
 
 impl Default for Readers {
@@ -56,8 +46,6 @@ impl Default for Readers {
         Self {
             entries: Arc::new(Mutex::new(HashMap::new())),
             opening: Arc::new(tokio::sync::Semaphore::new(1)),
-            comparison: Arc::new(Mutex::new(None)),
-            comparing: Arc::new(tokio::sync::Semaphore::new(1)),
             locating: Arc::new(tokio::sync::Semaphore::new(1)),
             projecting: Arc::new(tokio::sync::Semaphore::new(1)),
             selecting: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -77,6 +65,7 @@ impl Readers {
         source: std::path::PathBuf,
         root: std::path::PathBuf,
         editable: bool,
+        native_tables: bool,
     ) -> Result<serde_json::Value, (StatusCode, String)> {
         let _permit = self.opening.clone().try_acquire_owned().map_err(|_| {
             (
@@ -94,7 +83,9 @@ impl Readers {
                 ));
             }
         }
-        let service = if editable {
+        let service = if native_tables {
+            Service::start_native(source.clone(), editable).await
+        } else if editable {
             Service::start_editable(source.clone()).await
         } else {
             Service::start(source.clone()).await
@@ -139,13 +130,18 @@ pub async fn try_open(
     state: &GatewayState,
     request: &ReviewFileRequest,
 ) -> Result<Option<serde_json::Value>, (StatusCode, String)> {
-    open_with_threshold(state, request, THRESHOLD, true).await
+    open_document(state, request, ReaderSurface::Web, true).await
 }
 
-async fn open_with_threshold(
+enum ReaderSurface {
+    Web,
+    Native,
+}
+
+async fn open_document(
     state: &GatewayState,
     request: &ReviewFileRequest,
-    threshold: u64,
+    surface: ReaderSurface,
     allow_editing: bool,
 ) -> Result<Option<serde_json::Value>, (StatusCode, String)> {
     let json = marknoria::jq_query::supported(&request.path);
@@ -162,13 +158,14 @@ async fn open_with_threshold(
     })
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-    if !json && metadata.len() < threshold {
+    let native = matches!(surface, ReaderSurface::Native);
+    if !native && !json && metadata.len() < THRESHOLD {
         return Ok(None);
     }
     let read_only = !allow_editing || !path.starts_with(&root);
     let reader = state
         .markdown_readers
-        .open(path.clone(), root.clone(), !read_only)
+        .open(path.clone(), root.clone(), !read_only, native)
         .await?;
     Ok(Some(json!({
         "root":root,"path":path,"relativePath":path.strip_prefix(&document_root).unwrap_or(&path),
@@ -195,7 +192,7 @@ async fn native_open_impl(
     request: &ReviewFileRequest,
     allow_editing: bool,
 ) -> Response<Body> {
-    match open_with_threshold(state, request, 0, allow_editing).await {
+    match open_document(state, request, ReaderSurface::Native, allow_editing).await {
         Ok(Some(mut value)) => {
             let object = value.as_object_mut().unwrap();
             let reader = object.remove("largeMarkdown").unwrap();
@@ -420,137 +417,6 @@ pub async fn native_data(
 }
 
 #[derive(Deserialize)]
-pub struct NativeCompareRequest {
-    left: String,
-    right: String,
-}
-
-pub async fn native_compare(
-    State(state): State<GatewayState>,
-    Json(request): Json<NativeCompareRequest>,
-) -> Response<Body> {
-    let permit = match state.markdown_readers.comparing.clone().try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            return json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "A comparison is still running",
-            )
-        }
-    };
-    let snapshots = {
-        let mut entries = state.markdown_readers.entries.lock().unwrap();
-        let snapshot = |entries: &mut HashMap<String, Reader>,
-                        id: &str|
-         -> Result<marknoria::server::ReaderSnapshot, String> {
-            let reader = entries.get_mut(id).ok_or("Compared document was closed")?;
-            reader.touched = Instant::now();
-            reader
-                .service
-                .native_snapshot()
-                .map_err(|error| error.to_string())
-        };
-        match (
-            snapshot(&mut entries, &request.left),
-            snapshot(&mut entries, &request.right),
-        ) {
-            (Ok(left), Ok(right)) => (left, right),
-            (Err(error), _) | (_, Err(error)) => return json_error(StatusCode::CONFLICT, &error),
-        }
-    };
-    let left = request.left;
-    let right = request.right;
-    let result = tokio::task::spawn_blocking(move || -> Result<NativeComparison, String> {
-        let cache = marknoria::server::native_temporary_directory("studio-native-compare-")
-            .map_err(|error| error.to_string())?;
-        let index = marknoria::compare::build_comparison(
-            &snapshots.0.source,
-            &snapshots.1.source,
-            cache.path(),
-        )
-        .map_err(|error| error.to_string())?;
-        if index.left_hash != snapshots.0.revision || index.right_hash != snapshots.1.revision {
-            return Err("Comparison snapshot identity changed".into());
-        }
-        Ok(NativeComparison {
-            id: uuid::Uuid::new_v4().to_string(),
-            left,
-            right,
-            cache,
-            index,
-        })
-    })
-    .await;
-    let comparison = match result {
-        Ok(Ok(value)) => Arc::new(value),
-        Ok(Err(error)) => return json_error(StatusCode::BAD_REQUEST, &error),
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
-    };
-    {
-        let entries = state.markdown_readers.entries.lock().unwrap();
-        if !entries.contains_key(&comparison.left) || !entries.contains_key(&comparison.right) {
-            return json_error(StatusCode::GONE, "Compared documents were closed");
-        }
-    }
-    let metadata = json!({"id":comparison.id,"changes":comparison.index.changes.len(),"added":comparison.index.added,"removed":comparison.index.removed,"leftHash":comparison.index.left_hash,"rightHash":comparison.index.right_hash,"boundedAlignment":comparison.index.bounded_alignment,"elapsedMs":comparison.index.elapsed_ms});
-    let previous = state
-        .markdown_readers
-        .comparison
-        .lock()
-        .unwrap()
-        .replace(comparison);
-    tokio::task::spawn_blocking(move || drop(previous));
-    drop(permit);
-    json_response(StatusCode::OK, &metadata)
-}
-
-pub async fn native_compare_change(
-    State(state): State<GatewayState>,
-    Path((id, change)): Path<(String, usize)>,
-) -> Response<Body> {
-    let comparison = state
-        .markdown_readers
-        .comparison
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|entry| entry.id == id)
-        .cloned();
-    let Some(comparison) = comparison else {
-        return json_error(
-            StatusCode::GONE,
-            "Comparison closed; compare the files again",
-        );
-    };
-    {
-        let entries = state.markdown_readers.entries.lock().unwrap();
-        if !entries.contains_key(&comparison.left) || !entries.contains_key(&comparison.right) {
-            return json_error(StatusCode::GONE, "Compared documents were closed");
-        }
-    }
-    let result=tokio::task::spawn_blocking(move ||->Result<serde_json::Value,String>{
-        let row=*comparison.index.changes.get(change).ok_or("Change is out of range")?;
-        let lines=marknoria::compare::hunk_lines(comparison.cache.path(),&comparison.index,row).map_err(|error|error.to_string())?;
-        let mut left=Vec::new();let mut right=Vec::new();let mut start=row;
-        // Only line coordinates cross IPC. Source text remains in the separate
-        // bounded native readers, including when a source line is very long.
-        for _ in 0..3{
-            let rows=marknoria::compare::read_rows(comparison.cache.path(),&comparison.index,start).map_err(|error|error.to_string())?;
-            if rows.is_empty(){break;}
-            start=rows.last().unwrap().row+1;
-            for row in rows{if row.kind!="equal"{if let Some(cell)=row.left{left.push(cell.line);}if let Some(cell)=row.right{right.push(cell.line);}}}
-            if start>=comparison.index.rows{break;}
-        }
-        Ok(json!({"index":change,"leftLine":lines[0].max(1),"rightLine":lines[1].max(1),"leftChanged":left,"rightChanged":right}))
-    }).await;
-    match result {
-        Ok(Ok(value)) => json_response(StatusCode::OK, &value),
-        Ok(Err(error)) => json_error(StatusCode::BAD_REQUEST, &error),
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
-    }
-}
-
-#[derive(Deserialize)]
 pub struct CloseRequest {
     id: String,
 }
@@ -565,20 +431,6 @@ pub async fn close(
         .lock()
         .unwrap()
         .remove(&request.id);
-    let previous = {
-        let mut comparison = state.markdown_readers.comparison.lock().unwrap();
-        if comparison
-            .as_ref()
-            .is_some_and(|entry| entry.left == request.id || entry.right == request.id)
-        {
-            comparison.take()
-        } else {
-            None
-        }
-    };
-    if previous.is_some() {
-        tokio::task::spawn_blocking(move || drop(previous));
-    }
     json_response(StatusCode::OK, &json!({"closed":true}))
 }
 

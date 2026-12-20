@@ -27,6 +27,21 @@
     const cfi = position()
     if (cfi && cfi.length <= 8192) { lastCfi = cfi; post({ kind: 'position', cfi, fraction: fraction() }) }
   }
+  // A collapsed range at a soft wrap can resolve to the trailing caret
+  // of the previous line. Use the glyph starting at the saved offset for
+  // reading positions. Leave actual selections and the source CFI intact.
+  function readingRect(target) {
+    const node = target.startContainer
+    const offset = target.startOffset
+    if (target.collapsed && node.nodeType === Node.TEXT_NODE && offset < node.length) {
+      const glyph = target.cloneRange()
+      glyph.setEnd(node, offset + (node.data.codePointAt(offset) > 0xffff ? 2 : 1))
+      for (const rect of glyph.getClientRects()) {
+        if (rect.width && rect.height) return rect
+      }
+    }
+    return target.getBoundingClientRect()
+  }
   function restore(cfi, fragment = '', end = false) {
     if (document.hidden) { pendingRestore = { cfi, fragment, end }; return }
     pendingRestore = null
@@ -45,7 +60,7 @@
           selectedRange = target.cloneRange()
         }
         config.quote = ''
-        const rect = target.getBoundingClientRect()
+        const rect = readingRect(target)
         scrollTo(paged() ? Math.floor((rect.left + scrollX) / innerWidth) * innerWidth : 0,
           paged() ? 0 : Math.max(0, rect.top + scrollY - 32))
       } else if (fragment) document.getElementById(decodeURIComponent(fragment))?.scrollIntoView()

@@ -1,5 +1,5 @@
 //! Markdown to the small, escaped Pango markup subset understood by GtkLabel.
-//! Runs on Rust workers, never the GTK main loop. HTML stays literal text.
+//! Runs on Rust workers, never the GTK main loop. Only bare inline breaks affect layout.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 pub(crate) fn safe_link(destination: &str, nested: bool) -> bool {
@@ -31,10 +31,25 @@ pub(crate) fn escape(input: &str) -> String {
     output
 }
 
+/// Match MarkNoria's inert inline breaks without interpreting HTML. Preserve the
+/// parser's range so one displayed newline maps to the entire original tag.
+pub(crate) fn inline_event(event: Event<'_>) -> Event<'_> {
+    if let Event::InlineHtml(tag) = &event {
+        let tag = tag.trim();
+        if ["<br>", "<br/>", "<br />"]
+            .iter()
+            .any(|plain| tag.eq_ignore_ascii_case(plain))
+        {
+            return Event::HardBreak;
+        }
+    }
+    event
+}
+
 pub fn markup(source: &str) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    markup_events(Parser::new_ext(source, options))
+    markup_events(Parser::new_ext(source, options).map(inline_event))
 }
 
 pub fn markup_events<'a>(events: impl IntoIterator<Item = Event<'a>>) -> String {

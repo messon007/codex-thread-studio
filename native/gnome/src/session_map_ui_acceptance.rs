@@ -39,13 +39,11 @@ impl Panel {
     }
     pub(crate) fn smoke_topic(&self, title: &str, done: bool) -> Result<(), String> {
         fn find(widget: &gtk::Widget, title: &str) -> Option<gtk::Button> {
-            if let Some(b) = widget.downcast_ref::<gtk::Button>() {
-                if b.child()
-                    .and_downcast::<gtk::Label>()
-                    .is_some_and(|l| l.text() == title)
-                {
-                    return Some(b.clone());
-                }
+            if widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == title)
+            {
+                return widget.ancestor(gtk::Button::static_type()).and_downcast();
             }
             let mut child = widget.first_child();
             while let Some(c) = child {
@@ -59,9 +57,13 @@ impl Panel {
         let button =
             find(self.widget.upcast_ref(), title).ok_or("Map topic button is not realized")?;
         let button = if done {
-            button
+            let menu = button
                 .next_sibling()
-                .and_downcast::<gtk::Button>()
+                .and_downcast::<gtk::MenuButton>()
+                .ok_or("Missing topic menu")?;
+            menu.popup();
+            let popup = menu.popover().ok_or("Missing item actions")?;
+            find(popup.upcast_ref(), &crate::language::tr("Done"))
                 .ok_or("Missing topic completion button")?
         } else {
             button

@@ -288,16 +288,26 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
     let clipped_text = fixture["clipped"]
         .as_str()
         .ok_or("No clipped formula fixture")?;
-    until("native excerpt formula", || {
-        label(ui.reader.widget.upcast_ref(), excerpt_text).is_some_and(|l| ready(ui, &l, 1))
+    // The label adapter and the continuous reader both defer painting
+    // offscreen math. Reveal the second row before asserting draw counts.
+    let columns = reader_columns(ui.reader.widget.upcast_ref()).ok_or("No native reader table")?;
+    columns.scroll_to(2, None, gtk::ListScrollFlags::NONE, None);
+    until("native clipped row realized", || {
+        label(ui.reader.widget.upcast_ref(), clipped_text).is_some()
     })
     .await?;
-    let excerpt = label(ui.reader.widget.upcast_ref(), excerpt_text).unwrap();
     let clipped =
         label(ui.reader.widget.upcast_ref(), clipped_text).ok_or("Clipped math excerpt missing")?;
     if ui.inline_math.smoke_info(&clipped).is_some() {
         return Err("Truncated formula was submitted to the math renderer".into());
     }
+    columns.scroll_to(1, None, gtk::ListScrollFlags::NONE, None);
+    until("native excerpt formula", || {
+        label(ui.reader.widget.upcast_ref(), excerpt_text).is_some_and(|l| ready(ui, &l, 1))
+    })
+    .await?;
+    crate::window_capture::capture(&ui.window, &root.join("inline-reader-layout.png")).await?;
+    let excerpt = label(ui.reader.widget.upcast_ref(), excerpt_text).unwrap();
     for dark in [false, true] {
         adw::StyleManager::default().set_color_scheme(if dark {
             adw::ColorScheme::ForceDark
@@ -650,11 +660,21 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
         }
         true
     }
-    for requested in [900, 420, 700, 420] {
+    // R4.3 reserves at least 35% of the split for chat. With a visible
+    // sidebar on the 1600px fixture a 900px reader would violate that bound.
+    let split = ui.workspace.width();
+    let chat_min = ui.workspace.min_position().max((split * 35 + 50) / 100);
+    let wide = (split - chat_min).min(900);
+    if wide <= 700 {
+        return Err(format!(
+            "Insufficient resize range: split={split}, chat_min={chat_min}"
+        ));
+    }
+    for requested in [wide, 420, 700, 420] {
         let at = std::time::Instant::now();
         ui.workspace
             .set_position((ui.workspace.width() - requested).max(0));
-        until("table follows document pane", || {
+        let fits = until("table follows document pane", || {
             let Some(bounds) = flow.objects[0].compute_bounds(&flow.widget) else {
                 return false;
             };
@@ -671,7 +691,14 @@ pub async fn run(ui: &Rc<Ui>, root: &std::path::Path) -> Result<Value, String> {
                     .first_child()
                     .is_some_and(|bar| controls_fit(&bar, ui.reader.widget.upcast_ref()))
         })
-        .await?;
+        .await;
+        if let Err(error) = fits {
+            return Err(format!(
+                "{error}: requested={requested}, split={split}, position={}, pane={}, table={}, bounds={:?}",
+                ui.workspace.position(), flow.widget.width(), flow.objects[0].width(),
+                flow.objects[0].compute_bounds(&flow.widget)
+            ));
+        }
         let allocated_ms = at.elapsed().as_millis();
         let adjustment = table_scroll.hadjustment();
         adjustment.set_value(40.0);

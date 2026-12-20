@@ -78,7 +78,8 @@ def thread(identity='native-smoke-thread'):
     return value
 '''
     backend=native_fixture.FAKE_CODEX.replace('for raw in sys.stdin:',injection+'\nfor raw in sys.stdin:',1)
-    for name,source in [('fake-codex.py',backend),('fake-opencode.py',runtime.OPENCODE)]:
+    opencode=runtime.IDLE_OPENCODE
+    for name,source in [('fake-codex.py',backend),('fake-opencode.py',opencode)]:
         path=root/name;path.write_text(source);path.chmod(0o700)
     env=dict(os.environ,CODEX_THREAD_STUDIO_GATEWAY_BIN=gateway,CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_THREAD_STUDIO_BACKENDS_CONFIG=str(root/'config/codex-thread-studio/backends.json'),CODEX_HOME=str(root/'codex'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',STUDIO_GNOME_SMOKE_DIR=str(root))
     with isolated_environment(env,headless=True) as private:

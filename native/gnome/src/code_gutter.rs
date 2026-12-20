@@ -84,7 +84,7 @@ mod imp {
             let label = layout(owner.upcast_ref(), "");
             let mut ink = owner.color();
             ink.set_alpha(ink.alpha() * 0.6);
-            for (index, block) in model.page.blocks.iter().enumerate() {
+            for (_index, block) in model.page.blocks.iter().enumerate() {
                 if block.lines.is_empty()
                     || block.characters.end <= first
                     || block.characters.start > last
@@ -155,7 +155,7 @@ mod imp {
                     snapshot.append_layout(&label, &ink);
                     snapshot.restore();
                     #[cfg(debug_assertions)]
-                    self.rows.borrow_mut().push((index, number + 1, y));
+                    self.rows.borrow_mut().push((_index, number + 1, y));
                 }
             }
         }

@@ -48,6 +48,7 @@ use std::{
     time::Duration,
 };
 
+use crate::workspace_ui::button as icon;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use sourceview::prelude::*;
@@ -61,6 +62,12 @@ enum Mode {
     Preview,
     Source,
     Edit,
+}
+
+// Mirrors MarkNoria source::SOURCE_BYTES and source::SOURCE_LINES. The
+// gateway enforces both and the reply handler checks the actual window.
+fn single_source_page(index: &Index) -> bool {
+    index.source_bytes <= 128 * 1024 && index.source_lines <= 200
 }
 
 impl Mode {
@@ -79,12 +86,69 @@ enum Navigation {
     Offset(usize, bool),
 }
 
+// A visit never owns a GTK widget, a model or any document text. Keep a
+// bounded set of user-adjusted tables even for very long generated reports.
+#[derive(Clone, Default)]
+struct TableVisit {
+    first: usize,
+    widths: HashMap<usize, i32>,
+}
+
+#[derive(Clone, Default)]
+struct TableVisits {
+    filters: Vec<(usize, Vec<usize>)>,
+    positions: HashMap<usize, TableVisit>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drawer {
+    Contents,
+    Search,
+}
+
+// Search results belong to a particular gateway lease. Remember the intent,
+// never snippets or row widgets, and search again against the current index.
+#[derive(Clone, Default)]
+struct OutlineVisit {
+    drawer: Option<Drawer>,
+    filter: String,
+    query: String,
+    submitted: bool,
+    heading: Option<u32>,
+    headings_y: f64,
+    hits_y: f64,
+    table: Option<(usize, usize)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Visit {
+    outline: Box<OutlineVisit>,
+    tables: TableVisits,
+    root: PathBuf,
+    path: PathBuf,
+    revision: String,
+    line: usize,
+    mode: Mode,
+}
+
+enum Origin {
+    Session(Visit),
+    Host,
+    Link,
+    Reload,
+    Back,
+}
+
 struct OpenTarget {
+    origin: Origin,
     root: PathBuf,
     path: PathBuf,
     line: Option<usize>,
     heading: Option<String>,
-    comment: Option<studio_markdown_native::quote::Query>,
+    comment: Option<(
+        studio_markdown_native::quote::Query,
+        Option<crate::annotations::Passage>,
+    )>,
 }
 
 struct State {
@@ -96,6 +160,8 @@ struct State {
     path: Option<PathBuf>,
     root: Option<PathBuf>,
     initial_heading: Option<String>,
+    restore: Option<Visit>,
+    target_mark: Option<crate::annotations::Passage>,
     initial_comment: Option<studio_markdown_native::quote::Query>,
     comment_notice: Option<&'static str>,
     service_notice: Option<&'static str>,
@@ -108,6 +174,11 @@ struct State {
     line: usize,
     anchor_line: usize,
     exact_preview: bool,
+    hits_y: f64,
+    search_submitted: bool,
+    search_table: Option<(usize, crate::document::TableSearch)>,
+    table_filters: lru::LruCache<usize, Vec<usize>>,
+    returning_tables: HashMap<usize, TableVisit>,
     source: Option<SourceWindow>,
     source_caret: Option<usize>,
     editor: Option<EditPage>,
@@ -139,7 +210,9 @@ impl Default for State {
             path: None,
             root: None,
             initial_heading: None,
+            restore: None,
             initial_comment: None,
+            target_mark: None,
             comment_notice: None,
             service_notice: None,
             preview_error: None,
@@ -151,6 +224,11 @@ impl Default for State {
             line: 1,
             anchor_line: 1,
             exact_preview: false,
+            hits_y: 0.0,
+            search_submitted: false,
+            search_table: None,
+            returning_tables: HashMap::new(),
+            table_filters: lru::LruCache::new(std::num::NonZeroUsize::new(128).unwrap()),
             source: None,
             source_caret: None,
             editor: None,
@@ -184,7 +262,13 @@ struct TrackedSelection {
     changed: Rc<Cell<u64>>,
 }
 
+#[path = "reader_marks.rs"]
+mod marks;
+
+use crate::viewport::ListPosition;
+
 pub struct Reader {
+    marks: marks::Marks,
     query_button: gtk::Button,
     query: RefCell<Option<Rc<crate::reader_query_ui::Jq>>>,
     sql_query: RefCell<Option<Rc<crate::reader_sql_ui::Sql>>>,
@@ -206,7 +290,11 @@ pub struct Reader {
     sender: mpsc::Sender<Message>,
     toast: adw::ToastOverlay,
     title: gtk::Label,
+    path_label: gtk::Label,
+    back: gtk::Button,
+    visits: RefCell<Vec<Visit>>,
     status: gtk::Label,
+    footer_line: Cell<Option<usize>>,
     notice: gtk::Label,
     modes: [gtk::ToggleButton; 3],
     stack: gtk::Stack,
@@ -214,11 +302,22 @@ pub struct Reader {
     preview_scroll: gtk::ScrolledWindow,
     preview: gtk::ListView,
     outline: gtk::Revealer,
+    drawer: gtk::Stack,
+    contents: gtk::Button,
+    find: gtk::Button,
+    filter: gtk::SearchEntry,
     headings: gio::ListStore,
     heading_selection: gtk::SingleSelection,
+    heading_index: Rc<RefCell<Option<Arc<Index>>>>,
+    heading_filter: gtk::CustomFilter,
+    heading_matches: Rc<RefCell<Vec<bool>>>,
+    heading_scroll: ListPosition,
+    hits_scroll: ListPosition,
     search: gtk::SearchEntry,
     search_rows: gtk::ListBox,
     source_view: sourceview::View,
+    source_scroll: gtk::ScrolledWindow,
+    source_layout: Rc<crate::viewport::FrameUpdate>,
     edit_view: sourceview::View,
     source_line: Rc<Cell<usize>>,
     edit_line: Rc<Cell<usize>>,
@@ -229,7 +328,6 @@ pub struct Reader {
     next: gtk::Button,
     state: RefCell<State>,
     force_read_only: Cell<bool>,
-    changed_lines: RefCell<Vec<usize>>,
     pub on_changed: RefCell<Option<Box<dyn Fn()>>>,
     pub on_close: RefCell<Option<Box<dyn Fn()>>>,
     /// Parent navigation runs before GtkStack can choose a fallback for a hidden child.
@@ -252,6 +350,7 @@ impl Reader {
         key == self.key || key == Self::flow_key(self.key)
     }
     fn clear_flow_preview(&self) {
+        self.marks.clear();
         if let Some(update) = self.flow_scroll.borrow_mut().take() {
             update.clear();
         }
@@ -287,6 +386,8 @@ impl Reader {
     }
     fn scroll_flow_after_layout(self: &Rc<Self>, view: &gtk::TextView) {
         let (owner, widget, epoch) = (Rc::downgrade(self), view.downgrade(), self.flow_epoch.get());
+        let attempts = Cell::new(0);
+        let previous = Cell::new(None);
         let update = crate::viewport::FrameUpdate::new(Rc::new(move |_| {
             if let Some(reader) = owner.upgrade() {
                 if reader.flow_epoch.get() == epoch && reader.state.borrow().mode == Mode::Preview {
@@ -295,7 +396,36 @@ impl Reader {
                             && reader.preview_scroll.child().as_ref() == Some(v.upcast_ref())
                     }) {
                         let buffer = view.buffer();
-                        view.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.0);
+                        // Anchored tables and diagrams change the text height
+                        // during allocation. A pending animated scroll can then
+                        // land below the requested paragraph. Position the
+                        // settled buffer directly, keeping some context above.
+                        let caret = buffer.iter_at_mark(&buffer.get_insert());
+                        let y = view.iter_location(&caret).y() as f64;
+                        let adjustment = reader.preview_scroll.vadjustment();
+                        let context = Self::reading_inset(adjustment.page_size());
+                        // GTK validates offscreen text lazily. On the first paint
+                        // the adjustment can still describe only the first screen.
+                        let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                        let target = (y - context).clamp(0.0, bottom);
+                        // Only correct a moving layout. Never pull the user back
+                        // if they moved the caret or scrolled a settled page.
+                        let changed = match previous.replace(Some((caret.offset(), target))) {
+                            Some((offset, last)) => {
+                                offset == caret.offset() && (last - target).abs() > 1.0
+                            }
+                            None => true,
+                        };
+                        if changed && (adjustment.value() - target).abs() > 1.0 {
+                            adjustment.set_value(target);
+                        }
+                        if caret.offset() > 0 && attempts.get() < 4 && changed {
+                            attempts.set(attempts.get() + 1);
+                            if let Some(update) = reader.flow_scroll.borrow().as_ref() {
+                                update.queue(&view);
+                                return;
+                            }
+                        }
                     }
                 }
                 if reader.flow_epoch.get() == epoch {
@@ -328,7 +458,11 @@ impl Reader {
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.flow_cancel.replace(Some(cancel.clone()));
-        Request::SelectableFragment { page, cancel }
+        Request::SelectableFragment {
+            page,
+            dark: adw::StyleManager::default().is_dark(),
+            cancel,
+        }
     }
     #[cfg(debug_assertions)]
     pub(crate) fn smoke_status_text(&self) -> String {
@@ -459,46 +593,6 @@ impl Reader {
             self.status.text(),
             state.comment_notice
         )
-    }
-
-    pub fn navigate_change(self: &Rc<Self>, line: usize, changed: Vec<usize>) {
-        *self.changed_lines.borrow_mut() = changed;
-        {
-            let mut state = self.state.borrow_mut();
-            state.mode = Mode::Source;
-            state.reset_paragraphs = true;
-        }
-        self.load_line(line.saturating_sub(4).max(1));
-    }
-
-    fn highlight_source(&self) {
-        let buffer = self.source_view.buffer();
-        let tag = buffer
-            .tag_table()
-            .lookup("comparison-change")
-            .unwrap_or_else(|| {
-                let tag = gtk::TextTag::builder().name("comparison-change").build();
-                buffer.tag_table().add(&tag);
-                tag
-            });
-        let dark = adw::StyleManager::default().is_dark();
-        tag.set_background(Some(match (self.key == 2, dark) {
-            (true, true) => "#663438",
-            (true, false) => "#fbe5e5",
-            (false, true) => "#204f3d",
-            (false, false) => "#dff2e5",
-        }));
-        buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
-        for line in self.changed_lines.borrow().iter() {
-            let Some(local) = line.checked_sub(self.source_line.get()) else {
-                continue;
-            };
-            if let Some(start) = buffer.iter_at_line(local as i32) {
-                let mut end = start;
-                end.forward_line();
-                buffer.apply_tag(&tag, &start, &end);
-            }
-        }
     }
 
     #[cfg(debug_assertions)]
@@ -635,6 +729,7 @@ impl Reader {
                 .await?;
                 let options = checks(popover.upcast_ref());
                 options[0].set_active(false);
+                crate::table_columns_ui::activate_picker_button(&popover, "studio-column-apply")?;
                 until(|| {
                     table
                         .rows
@@ -654,7 +749,17 @@ impl Reader {
                 if moved.fixed_width() != 210 {
                     return Err("Resized width moved to the wrong original column".into());
                 }
-                options[0].set_active(true);
+                popover.popup();
+                until(|| {
+                    checks(popover.upcast_ref())
+                        .iter()
+                        .filter(|c| c.is_mapped())
+                        .count()
+                        >= 2
+                })
+                .await?;
+                checks(popover.upcast_ref())[0].set_active(true);
+                crate::table_columns_ui::activate_picker_button(&popover, "studio-column-apply")?;
                 until(|| {
                     table
                         .view
@@ -666,7 +771,17 @@ impl Reader {
                         })
                 })
                 .await?;
-                options[1].set_active(false);
+                popover.popup();
+                until(|| {
+                    checks(popover.upcast_ref())
+                        .iter()
+                        .filter(|c| c.is_mapped())
+                        .count()
+                        >= 2
+                })
+                .await?;
+                checks(popover.upcast_ref())[1].set_active(false);
+                crate::table_columns_ui::activate_picker_button(&popover, "studio-column-apply")?;
                 until(|| {
                     table.columns.borrow().len() == old_count - 1
                         && table
@@ -852,22 +967,14 @@ impl Reader {
         toast: &adw::ToastOverlay,
     ) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let header = crate::adaptive::toolbar(6);
-        header.set_margin_start(12);
-        header.set_margin_end(12);
-        header.set_margin_top(8);
-        header.set_margin_bottom(8);
-        header.add_css_class("toolbar");
-        let title = gtk::Label::builder()
-            .label("Document")
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .hexpand(true)
-            .build();
-        title.add_css_class("heading");
+        let header = crate::workspace_header::row();
+        let title = crate::workspace_header::label();
+        title.set_max_width_chars(15);
+        let path_label = crate::workspace_header::path_label();
         let open = icon("document-open-symbolic", "Open Markdown");
         header.append(&open);
-        header.append(&title);
+        header.append(&crate::workspace_header::labels(&title, &path_label));
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 3);
         let modes = [
             gtk::ToggleButton::with_label("Preview"),
             gtk::ToggleButton::with_label("Source"),
@@ -885,25 +992,32 @@ impl Reader {
         modes[2].set_group(Some(&modes[0]));
         modes[0].set_active(true);
         for mode in &modes {
-            crate::adaptive::compact_button(mode);
+            mode.set_valign(gtk::Align::Center);
             mode_group.append(mode);
         }
-        header.append(&mode_group);
+        mode_group.set_homogeneous(true);
+
         let query_button = icon("system-search-symbolic", "Query JSON with jq");
         query_button.set_visible(false);
-        header.append(&query_button);
+        actions.append(&query_button);
         let comment = icon("insert-text-symbolic", "Comment on selected text");
         comment.set_widget_name("studio-reader-comment");
         comment.set_focus_on_click(false);
-        header.append(&comment);
-        let contents = icon("view-list-symbolic", "Contents and search");
+        actions.append(&comment);
+        let contents = icon("view-list-symbolic", "Table of contents");
+        let find = icon("system-search-symbolic", "Search document");
         let reload = icon("view-refresh-symbolic", "Reload saved document");
         let save = icon("document-save-symbolic", "Save current page (Ctrl+S)");
         let close = icon("window-close-symbolic", "Close document");
-        for button in [&contents, &reload, &save, &close] {
-            header.append(button);
+        for button in [&reload, &save] {
+            actions.append(button);
         }
-        widget.append(&header);
+        header.append(&contents);
+        header.append(&find);
+        header.append(&crate::workspace_header::mode_selector(&mode_group));
+        header.append(&crate::workspace_header::actions(&actions));
+        header.append(&close);
+        widget.append(&crate::workspace_header::finish(&header));
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let notice = gtk::Label::builder()
             .label("Unsaved edits are kept in memory. Save to refresh Preview and Source.")
@@ -934,23 +1048,66 @@ impl Reader {
         let (edit_view, edit_line) = text_view(true);
         let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
         stack.add_named(&preview_scroll, Some("preview"));
+        // Never remap the previous file or source page while waiting on the
+        // gateway. The footer already describes the pending operation.
         stack.add_named(
-            &gtk::ScrolledWindow::builder().child(&source_view).build(),
-            Some("source"),
+            &gtk::Box::new(gtk::Orientation::Vertical, 0),
+            Some("pending"),
         );
+        let source_scroll = gtk::ScrolledWindow::builder().child(&source_view).build();
+        // GTK 4.22 can change the estimated height of wrapped text during
+        // the first snapshot, invalidating the scrollbar trough mid-paint.
+        // Keep the same adjustment for scrolling and let GTK attach the
+        // indicator once the new page has had a frame at its actual width.
+        let source_layout = crate::viewport::FrameUpdate::new(Rc::new({
+            let weak = source_scroll.downgrade();
+            move |_| {
+                if let Some(scroll) = weak.upgrade().filter(|s| s.is_mapped()) {
+                    scroll.set_vscrollbar_policy(gtk::PolicyType::Automatic);
+                }
+            }
+        }));
+        source_scroll.connect_map({
+            let layout = source_layout.clone();
+            move |scroll| {
+                if scroll.vscrollbar_policy() == gtk::PolicyType::External {
+                    layout.queue(scroll);
+                }
+            }
+        });
+        stack.add_named(&source_scroll, Some("source"));
         stack.add_named(
             &gtk::ScrolledWindow::builder().child(&edit_view).build(),
             Some("edit"),
         );
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search exact source text")
-            .build();
-        search.set_margin_start(8);
-        search.set_margin_end(8);
-        search.set_margin_top(8);
-        search.set_margin_bottom(8);
+        let search = drawer_entry("Search exact source text");
+        let filter = drawer_entry("Filter sections…");
         let headings = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let heading_selection = gtk::SingleSelection::new(Some(headings.clone()));
+        let heading_matches = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let heading_filter = gtk::CustomFilter::new({
+            let matches = heading_matches.clone();
+            move |object| {
+                let matches = matches.borrow();
+                matches.is_empty()
+                    || matches[*object
+                        .downcast_ref::<glib::BoxedAnyObject>()
+                        .unwrap()
+                        .borrow::<usize>()]
+            }
+        });
+        let filtered =
+            gtk::FilterListModel::new(Some(headings.clone()), Some(heading_filter.clone()));
+        let empty = gtk::Label::builder()
+            .margin_top(12)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build();
+        crate::i18n_ui::bind(&empty, "label", "No matching sections");
+        filtered.connect_items_changed({
+            let empty = empty.clone();
+            move |model, _, _, _| empty.set_visible(model.n_items() == 0)
+        });
+        let heading_selection = gtk::SingleSelection::new(Some(filtered));
         heading_selection.set_autoselect(false);
         heading_selection.set_can_unselect(true);
         let heading_factory = gtk::SignalListItemFactory::new();
@@ -960,16 +1117,27 @@ impl Reader {
                 &gtk::Label::builder()
                     .xalign(0.0)
                     .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .lines(3)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
                     .margin_top(7)
                     .margin_bottom(7)
                     .margin_end(8)
                     .build(),
             ));
         });
-        heading_factory.connect_bind(|_, item| {
+        let heading_index: Rc<RefCell<Option<Arc<Index>>>> = Rc::default();
+        let current_index = heading_index.clone();
+        heading_factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
-            let heading = object.borrow::<crate::document::Heading>();
+            let index = current_index.borrow();
+            let Some(heading) = index
+                .as_ref()
+                .and_then(|i| i.toc.get(*object.borrow::<usize>()))
+            else {
+                return;
+            };
             let label = item.child().and_downcast::<gtk::Label>().unwrap();
             label.set_text(&heading.label);
             label.set_margin_start(12 + heading.level.saturating_sub(1) as i32 * 12);
@@ -986,32 +1154,36 @@ impl Reader {
         heading_view.add_css_class("navigation-sidebar");
         let search_rows = gtk::ListBox::new();
         search_rows.add_css_class("navigation-sidebar");
-        let outline_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        outline_box.set_width_request(220);
-        outline_box.append(&search);
-        outline_box.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&heading_view)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
-        outline_box.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&search_rows)
-                .max_content_height(240)
-                .propagate_natural_height(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
+        let drawer = gtk::Stack::builder().width_request(300).build();
+        let (sections, close_contents) =
+            drawer_page("Table of contents", "Close contents", &filter);
+        let (results, close_search) = drawer_page("Search document", "Close search", &search);
+        let headings_window = gtk::ScrolledWindow::builder()
+            .child(&heading_view)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let hits_window = gtk::ScrolledWindow::builder()
+            .child(&search_rows)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        sections.append(&empty);
+        sections.append(&headings_window);
+        results.append(&hits_window);
+        drawer.add_named(&sections, Some("contents"));
+        drawer.add_named(&results, Some("search"));
         let outline = gtk::Revealer::builder()
-            .child(&outline_box)
+            .child(&drawer)
             .transition_type(gtk::RevealerTransitionType::SlideRight)
             .build();
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let body = gtk::Overlay::new();
         body.set_vexpand(true);
-        body.append(&outline);
-        body.append(&stack);
+        body.set_child(Some(&stack));
+        outline.set_halign(gtk::Align::Start);
+        drawer.add_css_class("background");
+        drawer.add_css_class("studio-outline");
+        body.add_overlay(&outline);
         widget.append(&body);
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer.set_margin_top(6);
@@ -1032,6 +1204,7 @@ impl Reader {
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         widget.append(&footer);
         let reader = Rc::new(Self {
+            marks: marks::Marks::default(),
             query_button: query_button.clone(),
             query: RefCell::default(),
             sql_query: RefCell::default(),
@@ -1057,7 +1230,11 @@ impl Reader {
             sender,
             toast: toast.clone(),
             title,
+            path_label,
+            back: close.clone(),
+            visits: RefCell::default(),
             status,
+            footer_line: Cell::new(None),
             notice,
             modes,
             stack,
@@ -1065,11 +1242,22 @@ impl Reader {
             preview_scroll,
             preview,
             outline,
+            drawer,
+            filter,
+            contents: contents.clone(),
+            find: find.clone(),
             headings,
             heading_selection,
+            heading_index,
+            heading_filter,
+            heading_matches,
+            heading_scroll: ListPosition::new(&headings_window),
+            hits_scroll: ListPosition::new(&hits_window),
             search,
             search_rows,
             source_view,
+            source_scroll,
+            source_layout,
             edit_view,
             source_line,
             edit_line,
@@ -1080,7 +1268,6 @@ impl Reader {
             next,
             state: RefCell::new(State::default()),
             force_read_only: Cell::new(false),
-            changed_lines: RefCell::new(Vec::new()),
             image_renderer: RefCell::new(None),
             diagram_preferences: RefCell::new(None),
             on_changed: RefCell::new(None),
@@ -1093,6 +1280,7 @@ impl Reader {
             selection: RefCell::new(Vec::new()),
             selection_clock: Rc::new(Cell::new(0)),
         });
+        reader.watch_preview_position();
         let weak = Rc::downgrade(&reader);
         query_button.connect_clicked(move |_| {
             if let Some(reader) = weak.upgrade() {
@@ -1160,9 +1348,12 @@ impl Reader {
         for (button, action) in [
             (&open, Self::choose as fn(&Rc<Self>)),
             (&contents, Self::toggle_outline),
+            (&find, Self::toggle_search),
+            (&close_contents, Self::close_drawer),
+            (&close_search, Self::close_drawer),
             (&reload, Self::reload),
             (&save, Self::save_page),
-            (&close, Self::close),
+            (&close, Self::back_or_close),
         ] {
             let weak = Rc::downgrade(&reader);
             button.connect_clicked(move |_| {
@@ -1184,29 +1375,77 @@ impl Reader {
             }
         });
         let weak = Rc::downgrade(&reader);
-        reader
-            .heading_selection
-            .connect_selected_item_notify(move |selection| {
-                if let Some(reader) = weak.upgrade() {
-                    if let Some(item) = selection
-                        .selected_item()
-                        .and_downcast::<glib::BoxedAnyObject>()
-                    {
-                        let line = item.borrow::<crate::document::Heading>().line;
-                        reader.navigate(Navigation::Line(line));
-                    }
+        // GTK can change selection when focus or the pointer enters the
+        // revealed list. Navigate only on activation, including a second
+        // click on the same heading or Enter from the keyboard.
+        heading_view.connect_activate(move |_, position| {
+            let Some(reader) = weak.upgrade() else { return };
+            if let Some(item) = reader
+                .heading_selection
+                .item(position)
+                .and_downcast::<glib::BoxedAnyObject>()
+            {
+                let row = *item.borrow::<usize>();
+                let line = reader
+                    .heading_index
+                    .borrow()
+                    .as_ref()
+                    .and_then(|i| i.toc.get(row))
+                    .map(|h| h.line);
+                if let Some(line) = line {
+                    reader.navigate(Navigation::Line(line));
                 }
-            });
+            }
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.filter.connect_changed(move |entry| {
+            let Some(reader) = weak.upgrade() else { return };
+            let matches = reader
+                .heading_index
+                .borrow()
+                .as_ref()
+                .map(|i| i.filter_headings(&entry.text()))
+                .unwrap_or_default();
+            reader.heading_matches.replace(matches);
+            reader.heading_filter.changed(gtk::FilterChange::Different);
+            reader.heading_scroll.reset();
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.search.connect_changed(move |_| {
+            if let Some(reader) = weak.upgrade() {
+                reader.invalidate_search();
+            }
+        });
         let weak = Rc::downgrade(&reader);
         reader.search.connect_activate(move |entry| {
             if let Some(reader) = weak.upgrade() {
-                let query = entry.text().to_string();
-                if !query.is_empty() {
-                    reader.request("search", Request::Search(query));
+                if !entry.text().is_empty() {
+                    reader.state.borrow_mut().search_submitted = true;
+                    if reader.state.borrow().index.is_some() {
+                        reader.submit_search();
+                    }
                 }
             }
         });
         connect_edits(&reader);
+        let shortcuts = gtk::EventControllerKey::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&reader);
+        shortcuts.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(reader) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gtk::gdk::Key::Escape && reader.active_drawer().is_some() {
+                reader.close_drawer();
+                return glib::Propagation::Stop;
+            }
+            if key == gtk::gdk::Key::f && modifiers == gtk::gdk::ModifierType::CONTROL_MASK {
+                reader.show_drawer(Drawer::Search, true);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        reader.widget.add_controller(shortcuts);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&reader);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -1444,6 +1683,7 @@ impl Reader {
         heading: Option<String>,
     ) {
         self.open_target(OpenTarget {
+            origin: Origin::Host,
             root: root.to_owned(),
             path: path.to_owned(),
             line,
@@ -1457,41 +1697,241 @@ impl Reader {
         path: &Path,
         anchor: studio_markdown_native::quote::Anchor,
         excerpt: &str,
+        source: Option<&serde_json::Value>,
     ) -> Result<(), String> {
         let line = anchor.start_line;
+        let target = source
+            .filter(|src| {
+                matches!(
+                    src["anchor"]["nativeRange"]["kind"].as_str(),
+                    Some("sourceBytes" | "flowCharacters")
+                ) && src["anchor"]["readerReference"].is_null()
+            })
+            .map(|source| crate::annotations::Passage {
+                id: String::new(),
+                text: excerpt.into(),
+                source: source.clone(),
+            });
         let query = studio_markdown_native::quote::Query {
             anchor,
             quote: excerpt.into(),
         };
         query.validate()?;
         self.open_target(OpenTarget {
+            origin: Origin::Host,
             root: root.to_owned(),
             path: path.to_owned(),
             line,
             heading: None,
-            comment: Some(query),
+            comment: Some((query, target)),
         });
         Ok(())
     }
+    pub fn clear_history(&self) {
+        self.visits.borrow_mut().clear();
+        self.sync_back();
+    }
+
+    fn sync_back(&self) {
+        let visits = self.visits.borrow();
+        if let Some(visit) = visits.last() {
+            let file = visit.path.file_name().unwrap_or_default().to_string_lossy();
+            self.back.set_icon_name("go-previous-symbolic");
+            let vars = [("file", file.as_ref())];
+            crate::i18n_ui::bind_format(&self.back, "tooltip-text", "Back to {file}", &vars);
+            crate::i18n_ui::accessible_parts(
+                &self.back,
+                vec![crate::i18n_ui::Part::message("Back to {file}", &vars)],
+                "",
+            );
+        } else {
+            self.back.set_icon_name("window-close-symbolic");
+            crate::i18n_ui::bind(&self.back, "tooltip-text", "Close document");
+            crate::i18n_ui::accessible_label(&self.back, "Close document");
+        }
+    }
+
+    fn back_or_close(self: &Rc<Self>) {
+        let prior = self.visits.borrow().last().cloned();
+        let Some(visit) = prior else {
+            self.close();
+            return;
+        };
+        if self.state.borrow().busy {
+            return;
+        }
+        self.open_target(OpenTarget {
+            origin: Origin::Back,
+            root: visit.root,
+            path: visit.path,
+            line: None,
+            heading: None,
+            comment: None,
+        });
+    }
+
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        let state = self.state.borrow();
+        state.dirty || state.saving
+    }
+
+    pub(crate) fn session_visit(&self) -> Option<(Visit, Vec<Visit>)> {
+        let current = self.current_visit()?;
+        Some((current, self.visits.borrow().clone()))
+    }
+
+    fn current_visit(&self) -> Option<Visit> {
+        let state = self.state.borrow();
+        // A fast switch can interrupt indexing of an earlier restoration.
+        // Keep the original anchor until a new index is available.
+        if let Some(mut pending) = state.restore.clone() {
+            pending.outline.drawer = self.active_drawer();
+            if pending.outline.filter != self.filter.text().as_str() {
+                pending.outline.filter = self.filter.text().to_string();
+                pending.outline.heading = None;
+                pending.outline.headings_y = 0.0;
+            }
+            let text = self.search.text();
+            if pending.outline.query != text.as_str() || !state.search_submitted {
+                pending.outline.query = text.to_string();
+                pending.outline.hits_y = 0.0;
+                pending.outline.table = None;
+            }
+            pending.outline.submitted = state.search_submitted;
+            return Some(pending);
+        }
+        self.capture_visit().or_else(|| {
+            Some(Visit {
+                outline: self.capture_outline(&state, state.line),
+                tables: TableVisits::default(),
+                root: state.root.clone()?,
+                path: state.path.clone()?,
+                revision: String::new(),
+                line: state.line,
+                mode: state.mode,
+            })
+        })
+    }
+
+    pub(crate) fn leave_session(&self) {
+        self.cancel_picker();
+        if self.location().is_some() && !self.has_unsaved_work() {
+            self.finish_close();
+        }
+    }
+
+    pub(crate) fn resume_visit(self: &Rc<Self>, (visit, history): (Visit, Vec<Visit>)) {
+        self.visits.replace(history);
+        self.open_target(OpenTarget {
+            root: visit.root.clone(),
+            path: visit.path.clone(),
+            origin: Origin::Session(visit),
+            line: None,
+            heading: None,
+            comment: None,
+        });
+    }
+
+    fn capture_tables(&self, state: &State) -> TableVisits {
+        let mut saved = TableVisits {
+            filters: state
+                .table_filters
+                .iter()
+                .take(32)
+                .map(|(&id, columns)| (id, columns.clone()))
+                .collect(),
+            positions: state.returning_tables.clone(),
+        };
+        for (&id, table) in state.tables.iter().chain(self.flow_tables.borrow().iter()) {
+            let widths = table.widths.borrow();
+            if table.start.get() == 0 && widths.is_empty() {
+                continue;
+            }
+            if saved.positions.len() >= 32 && !saved.positions.contains_key(&id) {
+                continue;
+            }
+            saved.positions.insert(
+                id,
+                TableVisit {
+                    first: table.start.get(),
+                    widths: widths.clone(),
+                },
+            );
+        }
+        saved
+    }
+
+    fn capture_visit(&self) -> Option<Visit> {
+        let state = self.state.borrow();
+        let line = self.position_line(true);
+        Some(Visit {
+            outline: self.capture_outline(&state, line),
+            tables: self.capture_tables(&state),
+            root: state.root.clone()?,
+            path: state.path.clone()?,
+            revision: state.index.as_ref()?.revision.clone(),
+            line,
+            mode: state.mode,
+        })
+    }
+
     fn open_target(self: &Rc<Self>, target: OpenTarget) {
         self.cancel_picker();
+        if self.state.borrow().busy {
+            return;
+        }
         if self.state.borrow().dirty {
             self.confirm_open(target);
             return;
         }
-        if self.state.borrow().busy {
-            return;
-        }
+        // History belongs to this reader, never to a GTK row or a live lease.
+        // Only consume a visit after the dirty and busy guards have succeeded.
+        let restore = match target.origin {
+            Origin::Host => {
+                self.visits.borrow_mut().clear();
+                None
+            }
+            Origin::Link => {
+                if let Some(visit) = self
+                    .capture_visit()
+                    .filter(|v| v.path != target.path || v.root != target.root)
+                {
+                    let mut visits = self.visits.borrow_mut();
+                    if visits.len() == 4 {
+                        visits.remove(0);
+                    }
+                    visits.push(visit);
+                }
+                None
+            }
+            Origin::Session(visit) => Some(visit),
+            Origin::Reload => self.capture_visit(),
+            Origin::Back => {
+                let mut visits = self.visits.borrow_mut();
+                if visits
+                    .last()
+                    .is_none_or(|v| v.root != target.root || v.path != target.path)
+                {
+                    return;
+                }
+                visits.pop()
+            }
+        };
+        self.sync_back();
         self.clear_flow_preview();
         let OpenTarget {
+            origin: _,
             root,
             path,
             line,
             heading,
             comment,
         } = target;
+        let (comment, target_mark) = match comment {
+            Some((query, target)) => (Some(query), target),
+            None => (None, None),
+        };
         let generation = self.state.borrow().generation + 1;
-        self.changed_lines.borrow_mut().clear();
         *self.state.borrow_mut() = State {
             generation,
             busy: true,
@@ -1500,14 +1940,17 @@ impl Reader {
             line: line.unwrap_or(1),
             line_reference: line.is_some() || heading.is_some(),
             initial_heading: heading,
+            restore,
             comment_kind: comment
                 .as_ref()
                 .map_or(studio_markdown_native::quote::Kind::Auto, |q| {
                     q.anchor.text_kind
                 }),
             initial_comment: comment,
+            target_mark,
             ..State::default()
         };
+        self.stack.set_visible_child_name("pending");
         self.widget.set_visible(true);
         if let Some(callback) = self.on_open.borrow().as_ref() {
             callback();
@@ -1517,9 +1960,29 @@ impl Reader {
             "label",
             &path.file_name().unwrap_or_default().to_string_lossy(),
         );
+        let relative = path.strip_prefix(&root).unwrap_or(&path);
+        let context = relative
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(&root);
+        crate::i18n_ui::literal(&self.path_label, "label", &context.to_string_lossy());
         crate::i18n_ui::bind(&self.status, "label", "Opening and indexing…");
         self.blocks.remove_all();
-        self.headings.remove_all();
+        self.reset_outline();
+        let saved = self
+            .state
+            .borrow()
+            .restore
+            .as_ref()
+            .map(|visit| visit.outline.clone());
+        if let Some(saved) = saved {
+            self.search.set_text(&saved.query);
+            self.state.borrow_mut().search_submitted = saved.submitted;
+            self.filter.set_text(&saved.filter);
+            if let Some(drawer) = saved.drawer {
+                self.show_drawer(drawer, false);
+            }
+        }
         self.source_view.buffer().set_text("");
         self.request(
             "open",
@@ -1588,6 +2051,19 @@ impl Reader {
                     self.error(&error);
                     return;
                 }
+                if response.kind == "table" {
+                    let table = self
+                        .state
+                        .borrow()
+                        .tables
+                        .values()
+                        .chain(self.flow_tables.borrow().values())
+                        .find(|t| t.active.get() && t.serial.get() == response.serial)
+                        .cloned();
+                    if let Some(table) = table {
+                        table.update_pager();
+                    }
+                }
                 let mut state = self.state.borrow_mut();
                 if response.kind == "diagram" {
                     for diagram in state.diagrams.values() {
@@ -1612,7 +2088,11 @@ impl Reader {
                     state.pending_open = None;
                 }
                 drop(state);
-                self.error(&error);
+                // Preview owns a persistent, document-scoped notice. Duplicating
+                // it in the window toast queue leaks errors into the next file.
+                if response.kind != "fragment" {
+                    self.error(&error);
+                }
                 self.update();
                 return;
             }
@@ -1656,13 +2136,31 @@ impl Reader {
                 });
             }
             Reply::Index(Some(index)) => {
+                let restore = self.state.borrow_mut().restore.take();
+                let returning = restore.is_some();
+                let mut tables = None;
+                let mut outline = None;
+                if let Some(visit) = restore {
+                    let mut state = self.state.borrow_mut();
+                    if visit.revision.is_empty() || visit.revision == index.revision {
+                        state.line = visit.line.clamp(1, index.source_lines.max(1));
+                        if !visit.revision.is_empty() {
+                            tables = Some(visit.tables);
+                            outline = Some(visit.outline);
+                        }
+                    }
+                    state.mode = if visit.mode == Mode::Edit && state.read_only {
+                        Mode::Source
+                    } else {
+                        visit.mode
+                    };
+                }
                 let initial = self.state.borrow_mut().initial_heading.take();
                 if let Some(initial) = initial {
-                    if let Some(heading) = index.toc.iter().find(|heading| {
-                        format!("heading-{}", heading.id) == initial
-                            || crate::links::heading_slug(&heading.label) == initial
-                    }) {
-                        self.state.borrow_mut().line = heading.line;
+                    if let Some(line) = index.fragment_line(&initial) {
+                        self.state.borrow_mut().line = line;
+                    } else if !initial.is_empty() {
+                        self.missing_fragment();
                     }
                 }
                 {
@@ -1675,13 +2173,18 @@ impl Reader {
                     }
                 }
                 crate::i18n_ui::literal(&self.title, "label", &index.name);
-                let headings = index
-                    .toc
-                    .iter()
-                    .cloned()
+                self.headings.remove_all();
+                self.heading_index.replace(Some(index.clone()));
+                self.heading_matches
+                    .replace(index.filter_headings(&self.filter.text()));
+                let headings = (0..index.toc.len())
                     .map(glib::BoxedAnyObject::new)
                     .collect::<Vec<_>>();
-                self.headings.splice(0, self.headings.n_items(), &headings);
+                self.headings.splice(0, 0, &headings);
+                self.contents.set_visible(!headings.is_empty());
+                if headings.is_empty() && self.active_drawer() == Some(Drawer::Contents) {
+                    self.hide_drawer();
+                }
                 let line = self.state.borrow().line;
                 {
                     let mut state = self.state.borrow_mut();
@@ -1691,10 +2194,33 @@ impl Reader {
                         .is_none_or(|previous| previous.revision != index.revision)
                     {
                         state.paragraphs.clear();
+                        state.table_filters.clear();
+                        state.returning_tables.clear();
+                    }
+                    if let Some(tables) = tables {
+                        state.returning_tables = tables.positions;
+                        for (id, columns) in tables.filters.into_iter().rev() {
+                            state.table_filters.put(id, columns);
+                        }
                     }
                     state.index = Some(index);
                 }
                 self.state.borrow_mut().busy = false;
+                let mut matched_table = None;
+                if let Some(saved) = outline {
+                    if self.filter.text().as_str() == saved.filter {
+                        if let Some(position) = saved.heading {
+                            self.heading_selection.set_selected(position);
+                        }
+                        self.heading_scroll.restore(saved.headings_y);
+                    }
+                    if self.state.borrow().search_submitted
+                        && self.search.text().as_str() == saved.query
+                    {
+                        self.state.borrow_mut().hits_y = saved.hits_y;
+                        matched_table = saved.table;
+                    }
+                }
                 self.rebuild_edit_marks();
                 let comment = self.state.borrow_mut().initial_comment.take();
                 if let Some(query) = comment {
@@ -1703,6 +2229,30 @@ impl Reader {
                         .line
                         .min(state.index.as_ref().unwrap().source_lines)
                         .max(1);
+                    // An immutable native selection has a stronger identity
+                    // than a literal search. Verify it against the loaded page.
+                    if state.target_mark.is_some()
+                        && !query.anchor.base_hash.is_empty()
+                        && state
+                            .index
+                            .as_ref()
+                            .is_some_and(|i| i.revision == query.anchor.base_hash)
+                    {
+                        state.mode = if query.anchor.text_kind
+                            == studio_markdown_native::quote::Kind::Flow
+                        {
+                            Mode::Preview
+                        } else {
+                            Mode::Source
+                        };
+                        state.comment_notice =
+                            Some("Comment lookup failed. The saved location is unverified.");
+                        let line = state.line;
+                        drop(state);
+                        self.load_line_at(line, true);
+                        return;
+                    }
+                    state.target_mark = None;
                     state.busy = true;
                     state.locating_quote = true;
                     drop(state);
@@ -1726,7 +2276,11 @@ impl Reader {
                 if let Some(navigation) = navigation {
                     self.navigate(navigation);
                 } else {
-                    self.load_line(line);
+                    self.load_target(line, returning, matched_table);
+                }
+                // Give loading the page priority over refreshing search hits.
+                if self.state.borrow().search_submitted {
+                    self.submit_search();
                 }
             }
             Reply::LocatedQuote(located) => {
@@ -1793,30 +2347,41 @@ impl Reader {
                 self.blocks.remove_all();
                 match self.flow_view(*prepared) {
                     Ok(view) => {
-                        let offset = view
-                            .document
-                            .segments
-                            .iter()
+                        let target = self.state.borrow().search_table.as_ref().map(|(id, _)| *id);
+                        let offset = target.and_then(|table| {
+                            view.document.objects.iter().find_map(|object| {
+                                matches!(object.kind, studio_markdown_native::flow::ObjectKind::Table {
+                                    id: Some(id), ..
+                                } if id == table).then_some(object.characters.start)
+                            })
+                        }).or_else(|| view.document.segments.iter()
                             .find(|s| s.source.end_line >= anchor)
-                            .map_or(0, |s| s.characters.start);
+                            .map(|s| s.characters.start)).unwrap_or(0);
                         let buffer = view.widget.buffer();
                         buffer.place_cursor(&buffer.iter_at_offset(offset as i32));
                         self.preview_scroll.set_child(Some(&view.widget));
                         #[cfg(debug_assertions)]
                         view.mount_us.set(mount_started.elapsed().as_micros());
                         let widget = view.widget.clone();
+                        self.bind_mark_view(&widget);
                         self.flow_preview.replace(Some(view));
+                        self.refresh_marks();
                         self.scroll_flow_after_layout(&widget);
                     }
-                    Err(error) => self.error(&error),
+                    Err(error) => self.state.borrow_mut().preview_error = Some(error),
                 }
             }
             Reply::Fragment { page, line, blocks } => {
                 self.clear_flow_preview();
                 let anchor = self.state.borrow().anchor_line;
+                let target = self.state.borrow().search_table.as_ref().map(|(id, _)| *id);
                 let position = blocks
                     .iter()
-                    .position(|row| row.block.source.end_line >= anchor)
+                    .position(|row| match (target, &row.block.kind) {
+                        (Some(table), BlockKind::Table { id: Some(id), .. }) => *id == table,
+                        (Some(_), _) => false,
+                        _ => row.block.source.end_line >= anchor,
+                    })
                     .unwrap_or(0);
                 let mut state = self.state.borrow_mut();
                 state.page = page;
@@ -1883,7 +2448,14 @@ impl Reader {
                     if !window.contains_caret_line(line, source_bytes) {
                         // A saved edit may have grown beyond a source window's
                         // byte budget. Read the exact line once in that case.
-                        self.load_line(line);
+                        self.request(
+                            "source",
+                            Request::Source {
+                                line,
+                                offset: None,
+                                previous: false,
+                            },
+                        );
                         self.update();
                         return;
                     }
@@ -1918,6 +2490,7 @@ impl Reader {
                 self.rebuild_edit_marks();
             }
             Reply::Saved(page) => {
+                self.invalidate_search();
                 let warning = page.warning.clone();
                 let (close, quit) = {
                     let mut state = self.state.borrow_mut();
@@ -1973,8 +2546,15 @@ impl Reader {
                 self.request("index", Request::Index);
             }
             Reply::Search(hits) => {
-                while let Some(row) = self.search_rows.first_child() {
-                    self.search_rows.remove(&row);
+                self.clear_search_results();
+                if hits.is_empty() {
+                    let empty = gtk::Label::builder()
+                        .margin_top(8)
+                        .margin_bottom(8)
+                        .css_classes(["dim-label"])
+                        .build();
+                    crate::i18n_ui::bind(&empty, "label", "No matches found");
+                    self.search_rows.append(&empty);
                 }
                 for hit in hits {
                     let button = gtk::Button::builder()
@@ -1982,6 +2562,10 @@ impl Reader {
                             &gtk::Label::builder()
                                 .label(format!("{} · {}", hit.line, hit.preview))
                                 .wrap(true)
+                                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                                .lines(3)
+                                .ellipsize(gtk::pango::EllipsizeMode::End)
+                                .max_width_chars(28)
                                 .xalign(0.0)
                                 .build(),
                         )
@@ -1990,18 +2574,24 @@ impl Reader {
                     let weak = Rc::downgrade(self);
                     button.connect_clicked(move |_| {
                         if let Some(reader) = weak.upgrade() {
-                            reader.navigate(Navigation::Line(hit.line));
+                            reader.open_match(&hit);
                         }
                     });
                     self.search_rows.append(&button);
                 }
+                self.hits_scroll
+                    .restore(std::mem::take(&mut self.state.borrow_mut().hits_y));
             }
             Reply::Ack => {}
         }
         self.update();
     }
 
-    fn apply_source_window(&self, window: SourceWindow, line: usize) {
+    fn apply_source_window(self: &Rc<Self>, window: SourceWindow, line: usize) {
+        self.marks.clear();
+        self.source_layout.clear();
+        self.source_scroll
+            .set_vscrollbar_policy(gtk::PolicyType::External);
         self.source_line.set(window.line);
         let buffer = self.source_view.buffer();
         crate::source_surface::set_text(&buffer, &window.text);
@@ -2011,15 +2601,33 @@ impl Reader {
             .iter_at_line(line.saturating_sub(window.line).min(i32::MAX as usize) as i32)
             .unwrap_or_else(|| buffer.start_iter());
         buffer.place_cursor(&cursor);
-        self.source_view
-            .scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.0);
+        // A wrapped source window can change the scrollbar range by several
+        // orders of magnitude. Install the buffer before mapping its scroll
+        // view. At byte zero there is no mark to reveal offscreen.
+        if cursor.is_start() {
+            self.source_scroll.vadjustment().set_value(0.0);
+        } else {
+            self.source_view
+                .scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.0);
+        }
+        self.stack.set_visible_child_name("source");
+        // An in-place page turn does not produce a new map signal.
+        self.source_layout.queue(&self.source_scroll);
         let mut state = self.state.borrow_mut();
         state.line = window.line + cursor.line() as usize;
         state.source_caret = None;
         state.source = Some(window);
         state.busy = false;
         drop(state);
-        self.highlight_source();
+        self.refresh_marks();
+    }
+
+    fn show_mode(&self, mode: Mode) {
+        self.stack.set_visible_child_name(if mode == Mode::Source {
+            "pending"
+        } else {
+            mode.name()
+        });
     }
 
     fn set_mode(self: &Rc<Self>, mode: Mode) {
@@ -2045,6 +2653,8 @@ impl Reader {
                     .as_ref()
                     .filter(|window| {
                         window.contains_caret_line(line, index.source_bytes)
+                            && (!single_source_page(index)
+                                || (window.start == 0 && window.end == index.source_bytes))
                             && (!window.text.is_empty() || index.source_bytes == 0)
                             && editing.is_none_or(|page| {
                                 window.start < page.window.end && page.window.start < window.end
@@ -2057,7 +2667,10 @@ impl Reader {
                     .filter(|page| page.revision == index.revision)
                     .map(|page| &page.window);
                 let context = edited
-                    .filter(|window| window.contains_caret_line(line, index.source_bytes))
+                    .filter(|window| {
+                        !single_source_page(index)
+                            && window.contains_caret_line(line, index.source_bytes)
+                    })
                     .map(|window| {
                         let previous =
                             line == index.source_lines && window.end == index.source_bytes;
@@ -2090,7 +2703,7 @@ impl Reader {
                 adjustment.set_value(adjustment.value());
             }
         }
-        self.stack.set_visible_child_name(mode.name());
+        self.show_mode(mode);
         let keep_editor = {
             let state = self.state.borrow();
             state.editor.as_ref().is_some_and(|page| {
@@ -2123,22 +2736,34 @@ impl Reader {
         self.update();
     }
 
-    fn confirm_open(self: &Rc<Self>, target: OpenTarget) {
+    fn unsaved_dialog(&self, heading: &str) -> adw::MessageDialog {
         let dialog = adw::MessageDialog::builder()
             .transient_for(&self.window)
-            .heading("Save changes before opening another document?")
-            .body("The current edit page has unsaved changes.")
             .build();
-        dialog.add_responses(&[
+        crate::i18n_ui::bind(&dialog, "heading", heading);
+        crate::i18n_ui::bind(
+            &dialog,
+            "body",
+            "The current edit page has unsaved changes.",
+        );
+        for (id, label) in [
             ("cancel", "Cancel"),
             ("discard", "Discard"),
             ("save", "Save"),
-        ]);
+        ] {
+            dialog.add_response(id, label);
+            crate::i18n_ui::response(&dialog, id, label);
+        }
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("save"));
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         dialog.set_response_enabled("save", !self.state.borrow().busy);
+        dialog
+    }
+
+    fn confirm_open(self: &Rc<Self>, target: OpenTarget) {
+        let dialog = self.unsaved_dialog("Save changes before opening another document?");
         let generation = self.state.borrow().generation;
         let target = Rc::new(RefCell::new(Some(target)));
         let weak = Rc::downgrade(self);
@@ -2165,13 +2790,51 @@ impl Reader {
         dialog.present();
     }
 
+    // A wheel or scrollbar gesture moves the viewport without moving the
+    // insertion mark. Prefer an intentional visible caret. Otherwise sample
+    // the reading line with the same context inset used during restoration.
+    fn reading_iter(view: &gtk::TextView) -> gtk::TextIter {
+        let buffer = view.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        let area = view.visible_rect();
+        if !view.is_mapped() || area.height() <= 0 {
+            return cursor;
+        }
+        let glyph = view.iter_location(&cursor);
+        if glyph.y() < area.y() + area.height() && glyph.y() + glyph.height() > area.y() {
+            return cursor;
+        }
+        let context = Self::reading_inset(f64::from(area.height())) as i32;
+        view.line_at_y(area.y() + context).0
+    }
+
+    fn reading_inset(height: f64) -> f64 {
+        (height * 0.12).min(96.0)
+    }
+
     fn current_line(&self) -> usize {
+        self.position_line(false)
+    }
+
+    fn position_line(&self, for_visit: bool) -> usize {
         let state = self.state.borrow();
         if state.mode == Mode::Preview {
             if let Some(view) = self.flow_preview.borrow().as_ref() {
                 let buffer = view.widget.buffer();
-                let cursor = buffer.iter_at_mark(&buffer.get_insert());
+                let cursor = if self.flow_scroll.borrow().is_some() {
+                    buffer.iter_at_mark(&buffer.get_insert())
+                } else {
+                    Self::reading_iter(&view.widget)
+                };
                 let at = cursor.offset() as usize;
+                if let Some((table, _)) = &state.search_table {
+                    if view.document.objects.iter().any(|object| object.characters.start == at
+                        && matches!(object.kind, studio_markdown_native::flow::ObjectKind::Table {
+                            id: Some(id), ..
+                        } if id == *table)) {
+                        return state.anchor_line;
+                    }
+                }
                 let index = view
                     .document
                     .segments
@@ -2179,8 +2842,7 @@ impl Reader {
                     .saturating_sub(1);
                 if let Some(segment) = view.document.segments.get(index) {
                     let start = buffer.iter_at_offset(segment.characters.start as i32);
-                    return (segment.source.line
-                        + cursor.line().saturating_sub(start.line()) as usize)
+                    return (segment.source.line + (cursor.line() - start.line()).max(0) as usize)
                         .min(segment.source.end_line.max(segment.source.line));
                 }
             }
@@ -2191,8 +2853,16 @@ impl Reader {
             _ => None,
         };
         if let Some((view, base)) = view {
-            let buffer = view.buffer();
-            let iter = buffer.iter_at_mark(&buffer.get_insert());
+            // For history, sample the visible text. A mode switch instead
+            // follows the explicit insertion point, even while GTK is still
+            // scrolling there. Picking another source window here would
+            // replace the saved editor buffer and erase its undo history.
+            let iter = if for_visit {
+                Self::reading_iter(view.upcast_ref())
+            } else {
+                let buffer = view.buffer();
+                buffer.iter_at_mark(&buffer.get_insert())
+            };
             base + iter.line() as usize
         } else {
             state.line
@@ -2271,6 +2941,7 @@ impl Reader {
                 let mut state = self.state.borrow_mut();
                 state.busy = true;
                 state.exact_preview = false;
+                state.search_table = None;
                 state.anchor_line = state
                     .index
                     .as_ref()
@@ -2326,6 +2997,14 @@ impl Reader {
         self.load_line_at(line, false);
     }
     fn load_line_at(self: &Rc<Self>, line: usize, exact_preview: bool) {
+        self.load_target(line, exact_preview, None);
+    }
+    fn load_target(
+        self: &Rc<Self>,
+        line: usize,
+        exact_preview: bool,
+        table: Option<(usize, usize)>,
+    ) {
         let (mode, line, page, anchor) = {
             let state = self.state.borrow();
             let Some(index) = &state.index else { return };
@@ -2361,20 +3040,42 @@ impl Reader {
             self.stack.set_visible_child_name("edit");
             return;
         }
-        self.state.borrow_mut().busy = true;
-        self.state.borrow_mut().exact_preview = exact_preview && mode == Mode::Preview;
-        self.state.borrow_mut().anchor_line = anchor;
+        {
+            let mut state = self.state.borrow_mut();
+            state.busy = true;
+            state.exact_preview = exact_preview && mode == Mode::Preview;
+            state.anchor_line = anchor;
+            state.search_table = table.map(|(id, row)| {
+                (
+                    id,
+                    crate::document::TableSearch {
+                        row,
+                        line,
+                        query: self.search.text().to_string(),
+                    },
+                )
+            });
+        }
         crate::i18n_ui::bind(&self.status, "label", "Loading page…");
         match mode {
             Mode::Preview => {
                 self.request("fragment", self.preview_request(page));
             }
             Mode::Source => {
-                self.state.borrow_mut().source_caret = None;
+                // Loading at an exact line starts the page there, hiding
+                // earlier lines even for tiny documents. Load a complete
+                // window on every short-file entry and restore the caret.
+                let complete = self
+                    .state
+                    .borrow()
+                    .index
+                    .as_deref()
+                    .is_some_and(single_source_page);
+                self.state.borrow_mut().source_caret = (complete && line > 1).then_some(line);
                 self.request(
                     "source",
                     Request::Source {
-                        line,
+                        line: if complete { 1 } else { line },
                         offset: None,
                         previous: false,
                     },
@@ -2391,7 +3092,7 @@ impl Reader {
                 );
             }
         }
-        self.stack.set_visible_child_name(mode.name());
+        self.show_mode(mode);
         self.update();
     }
 
@@ -2460,21 +3161,7 @@ impl Reader {
             self.finish_close();
             return;
         }
-        let dialog = adw::MessageDialog::builder()
-            .transient_for(&self.window)
-            .heading("Save changes?")
-            .body("The current edit page has unsaved changes.")
-            .build();
-        dialog.add_responses(&[
-            ("cancel", "Cancel"),
-            ("discard", "Discard"),
-            ("save", "Save"),
-        ]);
-        dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("save"));
-        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("save", !self.state.borrow().busy);
+        let dialog = self.unsaved_dialog("Save changes?");
         let weak = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
             if let Some(reader) = weak.upgrade() {
@@ -2494,27 +3181,15 @@ impl Reader {
     pub fn allow_window_close(self: &Rc<Self>) -> bool {
         self.cancel_picker();
         if self.state.borrow().saving {
-            self.error("Wait for the current document operation before closing");
+            self.error(&crate::language::tr(
+                "Wait for the current document operation before closing",
+            ));
             return false;
         }
         if !self.state.borrow().dirty {
             return true;
         }
-        let dialog = adw::MessageDialog::builder()
-            .transient_for(&self.window)
-            .heading("Save changes before closing?")
-            .body("The current edit page has unsaved changes.")
-            .build();
-        dialog.add_responses(&[
-            ("cancel", "Cancel"),
-            ("discard", "Discard"),
-            ("save", "Save"),
-        ]);
-        dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("save"));
-        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("save", !self.state.borrow().busy);
+        let dialog = self.unsaved_dialog("Save changes before closing?");
         let weak = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
             if let Some(reader) = weak.upgrade() {
@@ -2536,6 +3211,7 @@ impl Reader {
     }
 
     fn finish_close(&self) {
+        self.clear_history();
         if let Some(query) = self.sql_query.borrow_mut().take() {
             query.close();
         }
@@ -2550,7 +3226,7 @@ impl Reader {
         }
         self.widget.set_visible(false);
         self.blocks.remove_all();
-        self.headings.remove_all();
+        self.reset_outline();
         let generation = self.state.borrow().generation + 1;
         *self.state.borrow_mut() = State {
             generation,
@@ -2563,7 +3239,9 @@ impl Reader {
 
     fn reload(self: &Rc<Self>) {
         if self.state.borrow().dirty {
-            self.error("Save or discard the edit page before reloading");
+            self.error(&crate::language::tr(
+                "Save or discard the edit page before reloading",
+            ));
             return;
         }
         if self.state.borrow().busy {
@@ -2571,14 +3249,187 @@ impl Reader {
         }
         let path = self.state.borrow().path.clone();
         let root = self.state.borrow().root.clone();
-        let line = self.current_line();
         if let (Some(path), Some(root)) = (path, root) {
-            self.open_project_path(&root, &path, None, None);
-            self.state.borrow_mut().line = line;
+            self.open_target(OpenTarget {
+                origin: Origin::Reload,
+                root,
+                path,
+                line: None,
+                heading: None,
+                comment: None,
+            });
         }
     }
+    fn capture_outline(&self, state: &State, line: usize) -> Box<OutlineVisit> {
+        let heading = self.heading_selection.selected();
+        let query = self.search.text().to_string();
+        let table = state.search_table.as_ref().and_then(|(id, hit)| {
+            (state.mode == Mode::Preview && hit.line == line && hit.query == query)
+                .then_some((*id, hit.row))
+        });
+        Box::new(OutlineVisit {
+            drawer: self.active_drawer(),
+            filter: self.filter.text().to_string(),
+            query,
+            submitted: state.search_submitted,
+            heading: (heading != gtk::INVALID_LIST_POSITION).then_some(heading),
+            headings_y: self.heading_scroll.value(),
+            hits_y: if state.hits_y > 0.0 {
+                state.hits_y
+            } else {
+                self.hits_scroll.value()
+            },
+            table,
+        })
+    }
+
+    fn reset_outline(&self) {
+        self.hide_drawer();
+        self.headings.remove_all();
+        self.heading_index.take();
+        self.heading_matches.take();
+        self.contents.set_visible(true);
+        self.filter.set_text("");
+        self.search.set_text("");
+        self.clear_search_results();
+        self.heading_scroll.reset();
+        self.hits_scroll.reset();
+    }
+
+    fn invalidate_search(&self) {
+        self.clear_search_results();
+        self.hits_scroll.reset();
+        let mut state = self.state.borrow_mut();
+        state.hits_y = 0.0;
+        state.search_submitted = false;
+        state.search_table = None;
+    }
+
+    fn submit_search(&self) {
+        let query = self.search.text().to_string();
+        if !query.is_empty() {
+            self.request("search", Request::Search(query));
+        }
+    }
+
+    fn clear_search_results(&self) {
+        self.state.borrow_mut().latest.remove("search");
+        while let Some(row) = self.search_rows.first_child() {
+            self.search_rows.remove(&row);
+        }
+    }
+
+    fn open_match(self: &Rc<Self>, hit: &crate::document::SearchHit) {
+        let state = self.state.borrow();
+        if state.busy {
+            return;
+        }
+        let preview = state.mode == Mode::Preview;
+        let target = state
+            .index
+            .as_deref()
+            .and_then(|index| hit.table_target(index));
+        drop(state);
+        self.close_drawer();
+        if preview {
+            // The indexed fragment can cover only the beginning of a table.
+            // Use the gateway's original row number even on later fragments.
+            self.state.borrow_mut().reset_paragraphs = true;
+            self.load_target(hit.line, true, target);
+        } else {
+            self.navigate(Navigation::Line(hit.line));
+        }
+    }
+
+    fn active_drawer(&self) -> Option<Drawer> {
+        self.outline.reveals_child().then(|| {
+            if self.drawer.visible_child_name().as_deref() == Some("search") {
+                Drawer::Search
+            } else {
+                Drawer::Contents
+            }
+        })
+    }
+
+    fn show_drawer(&self, drawer: Drawer, focus: bool) {
+        let search = drawer == Drawer::Search;
+        self.drawer
+            .set_visible_child_name(if search { "search" } else { "contents" });
+        self.outline.set_reveal_child(true);
+        self.contents
+            .update_state(&[gtk::accessible::State::Expanded(Some(!search))]);
+        self.find
+            .update_state(&[gtk::accessible::State::Expanded(Some(search))]);
+        if focus {
+            if search {
+                self.search.grab_focus();
+            } else {
+                self.filter.grab_focus();
+            }
+        }
+    }
+
+    fn hide_drawer(&self) {
+        self.outline.set_reveal_child(false);
+        for button in [&self.contents, &self.find] {
+            button.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+        }
+    }
+
+    fn close_drawer(self: &Rc<Self>) {
+        let previous = self.active_drawer();
+        self.hide_drawer();
+        if let Some(drawer) = previous {
+            if drawer == Drawer::Search {
+                self.find.grab_focus();
+            } else {
+                self.contents.grab_focus();
+            }
+        }
+    }
+
     fn toggle_outline(self: &Rc<Self>) {
-        self.outline.set_reveal_child(!self.outline.reveals_child());
+        self.toggle_drawer(Drawer::Contents);
+    }
+
+    fn toggle_search(self: &Rc<Self>) {
+        self.toggle_drawer(Drawer::Search);
+    }
+
+    fn toggle_drawer(self: &Rc<Self>, drawer: Drawer) {
+        if self.active_drawer() == Some(drawer) {
+            self.close_drawer();
+        } else {
+            self.show_drawer(drawer, true);
+        }
+    }
+
+    fn missing_fragment(&self) {
+        let notice = adw::Toast::new(&crate::language::tr(
+            "Document fragment target is unavailable",
+        ));
+        notice.set_timeout(2);
+        self.toast.add_toast(notice);
+    }
+
+    fn local_anchor(self: &Rc<Self>, heading: Option<&str>, line: Option<usize>) {
+        let state = self.state.borrow();
+        if state.busy || state.mode != Mode::Preview {
+            return;
+        }
+        let heading = heading.filter(|s| !s.is_empty());
+        let destination = heading
+            .and_then(|name| state.index.as_ref()?.fragment_line(name))
+            .or(line);
+        drop(state);
+        if let Some(line) = destination {
+            // Preview reads the saved revision even when Edit holds a draft.
+            // A same-file link must never reopen the document or save that draft.
+            self.state.borrow_mut().reset_paragraphs = true;
+            self.load_line_at(line, true);
+        } else if heading.is_some() {
+            self.missing_fragment();
+        }
     }
 
     pub fn activate_link(self: &Rc<Self>, reference: &str) {
@@ -2588,27 +3439,15 @@ impl Reader {
         };
         let Some(root) = root else { return };
         match crate::links::resolve(reference, &root, path.as_deref()) {
-            Ok(crate::links::Target::Heading(fragment)) => {
-                let line = self.state.borrow().index.as_ref().and_then(|index| {
-                    index
-                        .toc
-                        .iter()
-                        .find(|heading| {
-                            format!("heading-{}", heading.id) == fragment
-                                || crate::links::heading_slug(&heading.label) == fragment
-                        })
-                        .map(|heading| heading.line)
-                });
-                if let Some(line) = line {
-                    self.navigate(Navigation::Line(line));
-                }
-            }
+            Ok(crate::links::Target::Heading(fragment)) => self.local_anchor(Some(&fragment), None),
             Ok(crate::links::Target::Document {
                 path,
                 line,
                 heading,
             }) => {
-                if path
+                if self.state.borrow().path.as_ref() == Some(&path) {
+                    self.local_anchor(heading.as_deref(), line);
+                } else if path
                     .extension()
                     .and_then(|value| value.to_str())
                     .is_some_and(|extension| {
@@ -2618,7 +3457,14 @@ impl Reader {
                         )
                     })
                 {
-                    self.open_project_path(&root, &path, line, heading);
+                    self.open_target(OpenTarget {
+                        origin: Origin::Link,
+                        root,
+                        path,
+                        line,
+                        heading,
+                        comment: None,
+                    });
                 } else if let Some(callback) = self.on_file.borrow().as_ref() {
                     let line = if crate::pdf::supports(&path) {
                         heading
@@ -2654,6 +3500,7 @@ impl Reader {
     }
     fn error(&self, error: &str) {
         self.toast.add_toast(adw::Toast::new(error));
+        self.footer_line.set(None);
         crate::i18n_ui::literal(&self.status, "label", error);
     }
     fn sync_modes(&self) {
@@ -2741,6 +3588,66 @@ impl Reader {
         self.query.replace(Some(query));
     }
 
+    fn bind_position(&self, index: &Index, line: usize, dirty: bool) {
+        self.footer_line.set(Some(line));
+        // Match Files at kB and above. The byte symbol also stays
+        // correct when Studio's language differs from the OS locale.
+        let size = if index.source_bytes < 1000 {
+            format!("{} B", index.source_bytes)
+        } else {
+            glib::format_size(index.source_bytes as u64).to_string()
+        };
+        crate::i18n_ui::bind_summary(
+            &self.status,
+            "label",
+            "{lines} lines · {size} · Line {line}",
+            &[
+                ("lines", &index.source_lines.to_string()),
+                ("size", &size),
+                ("line", &line.to_string()),
+            ],
+            if dirty { &["Unsaved"] } else { &[] },
+        );
+    }
+
+    // Coalesce scroll events after GTK has laid out the text. Reuse the
+    // same source mapping as Back without changing navigation or edit state.
+    fn watch_preview_position(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let frame = crate::viewport::FrameUpdate::new(Rc::new(move |_| {
+            let Some(reader) = weak.upgrade() else { return };
+            let state = reader.state.borrow();
+            let Some(index) = state.index.as_ref() else {
+                return;
+            };
+            if state.mode != Mode::Preview
+                || state.busy
+                || state.locating_quote
+                || reader.footer_line.get().is_none()
+                || reader.flow_scroll.borrow().is_some()
+                || !reader
+                    .flow_preview
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|v| v.widget.is_mapped())
+            {
+                return;
+            }
+            let line = reader.current_line();
+            if reader.footer_line.get() != Some(line) {
+                reader.bind_position(index, line, state.dirty);
+            }
+        }));
+        let widget = self.preview_scroll.downgrade();
+        self.preview_scroll
+            .vadjustment()
+            .connect_value_changed(move |_| {
+                if let Some(widget) = widget.upgrade() {
+                    frame.queue(&widget);
+                }
+            });
+    }
+
     fn update(&self) {
         let state = self.state.borrow();
         let available = self.gateway_available.get() && self.session_valid.get();
@@ -2784,6 +3691,8 @@ impl Reader {
         );
         let loaded = state.index.is_some();
         self.save
+            .set_visible(!self.force_read_only.get() && (state.mode == Mode::Edit || state.dirty));
+        self.save
             .set_sensitive(available && !state.busy && state.dirty);
         self.edit_view
             .set_editable(!state.busy && loaded && !state.read_only);
@@ -2810,21 +3719,7 @@ impl Reader {
         self.modes[2].set_sensitive(available && loaded && !state.busy && !state.read_only);
         let (before, after) = if let Some(index) = &state.index {
             if !state.busy {
-                let line = state.line;
-                crate::i18n_ui::bind_summary(
-                    &self.status,
-                    "label",
-                    "{lines} lines · {size} MB · Line {line}",
-                    &[
-                        ("lines", &index.source_lines.to_string()),
-                        (
-                            "size",
-                            &format!("{:.1}", index.source_bytes as f64 / 1_000_000.0),
-                        ),
-                        ("line", &line.to_string()),
-                    ],
-                    if state.dirty { &["Unsaved"] } else { &[] },
-                );
+                self.bind_position(index, state.line, state.dirty);
             }
             if state.mode == Mode::Preview {
                 if let Some(table) = index
@@ -2954,7 +3849,25 @@ impl Reader {
                     }
                     false
                 }
-                if selected(self.preview.upcast_ref()) {
+                let flow = self
+                    .flow_preview
+                    .borrow()
+                    .as_ref()
+                    .filter(|view| view.widget.is_mapped())
+                    .map(|view| (view.widget.buffer(), view.commenting.clone()));
+                if let Some((buffer, commenting)) = flow {
+                    if let Some((a, b)) = buffer.start_iter().forward_search(
+                        "Source 中文😀 selection.",
+                        gtk::TextSearchFlags::TEXT_ONLY,
+                        None,
+                    ) {
+                        buffer.select_range(&a, &b);
+                        self.comment_selection();
+                        crate::acceptance_wait::until("preview comment", || !commenting.get())
+                            .await?;
+                        return Ok(());
+                    }
+                } else if selected(self.preview.upcast_ref()) {
                     break;
                 }
                 if start.elapsed() > Duration::from_secs(10) {
@@ -3053,6 +3966,14 @@ impl Reader {
                             let mut capture =
                                 reader.capture(s.text, source.line, source.end_line)?;
                             capture.source["anchor"]["textKind"] = "flow".into();
+                            if let Some(range) = reader
+                                .flow_preview
+                                .borrow()
+                                .as_ref()
+                                .and_then(|v| marks::flow_range(&v.document, s.characters))
+                            {
+                                capture.source["anchor"]["nativeRange"] = range;
+                            }
                             Some(capture)
                         });
                         if let Some(capture) = capture {
@@ -3097,7 +4018,7 @@ impl Reader {
                     let table = TableUi::new(&reader, id);
                     reader.flow_tables.borrow_mut().insert(id, table.clone());
                     table.defer_rows();
-                    table.load(row);
+                    table.load_initial(row);
                     Ok(crate::anchored_text_view::NaturalHeightChild::new(&table.widget).upcast())
                 })
             }),
@@ -3456,12 +4377,20 @@ impl Reader {
                     };
                     let buffer = view.buffer();
                     buffer.selection_bounds().and_then(|(start, end)| {
-                        self.capture(
+                        let mut capture = self.capture(
                             buffer.text(&start, &end, false).to_string(),
                             base + start.line() as usize,
                             base + end.line() as usize
                                 - usize::from(end.starts_line() && end.line() > start.line()),
-                        )
+                        )?;
+                        if mode == Mode::Source {
+                            if let Some(range) = self.state.borrow().source.as_ref().and_then(|w| {
+                                marks::source_range(w, start.offset() as usize, &capture.excerpt)
+                            }) {
+                                capture.source["anchor"]["nativeRange"] = range;
+                            }
+                        }
+                        Some(capture)
                     })
                 }
             }
@@ -3474,6 +4403,92 @@ impl Reader {
             self.error("Select a passage of at most 16 KiB in Preview, Source or saved Edit before commenting");
         }
     }
+    #[cfg(debug_assertions)]
+    pub fn smoke_flow_guide(&self) -> Result<bool, String> {
+        let Some((widget, document)) = self
+            .flow_preview
+            .borrow()
+            .as_ref()
+            .filter(|flow| flow.widget.is_mapped())
+            .map(|flow| (flow.widget.clone(), flow.document.clone()))
+        else {
+            return Ok(false);
+        };
+        let link = document
+            .links
+            .iter()
+            .find(|l| l.destination == "guide.md:5")
+            .ok_or("Guide missing from continuous preview")?;
+        let buffer = widget.buffer();
+        buffer.place_cursor(&buffer.iter_at_offset(link.characters.start as i32));
+        widget
+            .activate_action("rich.open-link", None)
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    #[cfg(debug_assertions)]
+    pub async fn smoke_flow_image_comment(
+        &self,
+        expected: &str,
+        line: usize,
+    ) -> Result<bool, String> {
+        let Some((widget, document, busy)) = self
+            .flow_preview
+            .borrow()
+            .as_ref()
+            .filter(|flow| flow.widget.is_mapped())
+            .map(|flow| {
+                (
+                    flow.widget.clone(),
+                    flow.document.clone(),
+                    flow.commenting.clone(),
+                )
+            })
+        else {
+            return Ok(false);
+        };
+        let object = document
+            .objects
+            .iter()
+            .find(|o| {
+                matches!(o.kind, studio_markdown_native::flow::ObjectKind::Image(_))
+                    && o.alternative == expected
+            })
+            .ok_or("Image missing from continuous preview")?;
+        let buffer = widget.buffer();
+        buffer.select_range(
+            &buffer.iter_at_offset(object.characters.start as i32),
+            &buffer.iter_at_offset(object.characters.end as i32),
+        );
+        let captured = Rc::new(RefCell::new(None));
+        let sink = captured.clone();
+        let previous = self
+            .comments
+            .replace(Some(Rc::new(crate::annotations_ui::CaptureTarget {
+                owner: Box::new(|| Some("image-fixture".into())),
+                capture: Box::new(move |owner, capture| {
+                    if owner != "image-fixture" {
+                        return Err("Unexpected image comment owner".into());
+                    }
+                    sink.replace(Some(capture));
+                    Ok(())
+                }),
+            })));
+        self.comment_selection();
+        let result = crate::acceptance_wait::until("image comment", || !busy.get()).await;
+        self.comments.replace(previous);
+        result?;
+        let capture = captured.take().ok_or("Image comment was not dispatched")?;
+        if capture.excerpt != expected
+            || capture.source["anchor"]["startLine"] != line
+            || capture.source["anchor"]["endLine"] != line
+        {
+            return Err(format!("Image comment lost its source line: {capture:?}"));
+        }
+        Ok(true)
+    }
+
     #[cfg(debug_assertions)]
     pub fn smoke_inline_comment(
         &self,
@@ -3786,7 +4801,7 @@ impl Reader {
                 let table = existing.unwrap_or_else(|| {
                     let table = TableUi::new(self, *id);
                     self.state.borrow_mut().tables.insert(*id, table.clone());
-                    table.load(0);
+                    table.load_initial(0);
                     table
                 });
                 // Virtualized rows may be rebound; reparent the stable table to
@@ -3822,15 +4837,45 @@ impl Reader {
     }
 }
 
-fn icon(name: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tooltip)
-        .valign(gtk::Align::Center)
-        .build();
-    crate::i18n_ui::bind(&button, "tooltip-text", tooltip);
-    button
+fn drawer_entry(label: &str) -> gtk::SearchEntry {
+    let entry = gtk::SearchEntry::new();
+    crate::i18n_ui::bind(&entry, "placeholder-text", label);
+    crate::i18n_ui::accessible_label(&entry, label);
+    entry.set_margin_start(12);
+    entry.set_margin_end(12);
+    entry.set_margin_bottom(8);
+    entry
 }
+
+fn drawer_page(
+    title: &str,
+    close_label: &str,
+    entry: &gtk::SearchEntry,
+) -> (gtk::Box, gtk::Button) {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let row = gtk::Box::builder()
+        .spacing(6)
+        .margin_start(16)
+        .margin_end(8)
+        .margin_top(8)
+        .margin_bottom(8)
+        .build();
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    crate::i18n_ui::bind(&label, "label", title);
+    let close = icon("window-close-symbolic", close_label);
+    close.add_css_class("flat");
+    row.append(&label);
+    row.append(&close);
+    page.append(&row);
+    page.append(entry);
+    (page, close)
+}
+
 fn rich(markup: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .xalign(0.0)
@@ -4026,6 +5071,16 @@ use crate::table_layout::{
 };
 const TABLE_PAGE_SIZE: usize = 50;
 
+fn table_page_start(input: &str, size: usize, total: usize) -> Option<usize> {
+    let text = input.trim();
+    if size == 0 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = text.parse::<usize>().ok()?;
+    let start = number.checked_sub(1)?.checked_mul(size)?;
+    (start < total).then_some(start)
+}
+
 struct TableUi {
     widget: gtk::Box,
     view: gtk::ColumnView,
@@ -4039,17 +5094,24 @@ struct TableUi {
     restore: RefCell<Option<Rc<crate::viewport::FrameUpdate>>>,
     scroll_memory: Cell<Option<(f64, f64)>>,
     label: gtk::Label,
+    pager: gtk::Box,
+    number: gtk::Entry,
+    count: gtk::Label,
     previous: gtk::Button,
     next: gtk::Button,
-    #[cfg(debug_assertions)]
     menu: gtk::MenuButton,
     active: Cell<bool>,
     serial: Cell<u64>,
     start: Cell<usize>,
+    reveal_row: Cell<Option<usize>>,
+    chart: Rc<crate::table_chart_ui::View>,
+    matched_cell: Rc<RefCell<Option<crate::document::TableMatch>>>,
     size: Cell<usize>,
     total: Cell<usize>,
     page_height: Cell<Option<i32>>,
     columns: RefCell<Vec<usize>>,
+    // The requested projection can change while the old page is on screen.
+    rendered_columns: RefCell<Vec<usize>>,
     widths: Rc<RefCell<HashMap<usize, i32>>>,
     reader: std::rc::Weak<Reader>,
     generation: u64,
@@ -4110,6 +5172,10 @@ impl TableUi {
             .set_height_request(self.page_height.get().unwrap_or(-1));
         self.scroll
             .set_propagate_natural_height(self.page_height.get().is_none());
+        if self.reveal_row.get().is_some() {
+            self.queue_match();
+            return;
+        }
         let Some((horizontal, vertical)) = self.scroll_memory.get() else {
             return;
         };
@@ -4150,14 +5216,25 @@ impl TableUi {
         update.queue(&self.scroll);
     }
     fn new(reader: &Rc<Reader>, id: usize) -> Rc<Self> {
+        let saved_table = reader
+            .state
+            .borrow_mut()
+            .returning_tables
+            .remove(&id)
+            .unwrap_or_default();
         let (columns, total, generation, revision) = {
             let state = reader.state.borrow();
-            let columns = state
-                .index
-                .as_ref()
-                .and_then(|index| index.tables.get(id))
-                .map(|table| (0..table.columns.len().min(512)).collect::<Vec<_>>())
-                .unwrap_or_default();
+            let columns =
+                state
+                    .index
+                    .as_ref()
+                    .and_then(|index| index.tables.get(id))
+                    .map(|table| {
+                        state.table_filters.peek(&id).cloned().unwrap_or_else(|| {
+                            (0..table.columns.len().min(512)).collect::<Vec<_>>()
+                        })
+                    })
+                    .unwrap_or_default();
             (
                 columns,
                 state
@@ -4175,7 +5252,7 @@ impl TableUi {
         };
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("card");
-        let toolbar = crate::adaptive::toolbar(6);
+        let toolbar = crate::table_columns_ui::toolbar();
         toolbar.set_margin_start(10);
         toolbar.set_margin_end(10);
         toolbar.set_margin_top(6);
@@ -4189,12 +5266,35 @@ impl TableUi {
         let previous = icon("go-previous-symbolic", "Previous table page");
         let next = icon("go-next-symbolic", "Next table page");
         let menu = gtk::MenuButton::builder().label("Columns").build();
-        let sql = icon("system-search-symbolic", "Query table with SQL");
+        let sql = gtk::Button::with_label("SQL");
+        sql.set_valign(gtk::Align::Center);
+        crate::i18n_ui::bind(&sql, "tooltip-text", "Query table with SQL");
+        crate::i18n_ui::accessible_label(&sql, "Query table with SQL");
+        // Keep the page field and both arrows in a single adaptive toolbar item.
+        let pager = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let number = gtk::Entry::builder()
+            .width_chars(2)
+            .max_width_chars(2)
+            .max_length(10)
+            .input_purpose(gtk::InputPurpose::Digits)
+            .valign(gtk::Align::Center)
+            .build();
+        gtk::prelude::EntryExt::set_alignment(&number, 0.5);
+        crate::i18n_ui::bind(&number, "tooltip-text", "Go to page (Enter)");
+        crate::i18n_ui::accessible_label(&number, "Go to page (Enter)");
+        let count = gtk::Label::new(None);
+        count.add_css_class("caption");
+        pager.append(&previous);
+        pager.append(&number);
+        pager.append(&count);
+        pager.append(&next);
+        pager.set_visible(false);
         toolbar.append(&label);
-        toolbar.append(&previous);
-        toolbar.append(&next);
+        toolbar.append(&pager);
         toolbar.append(&menu);
-        toolbar.append(&sql);
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        tools.append(&sql);
+        toolbar.append(&tools);
         widget.append(&toolbar);
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
         let model = gtk::NoSelection::new(Some(rows.clone()));
@@ -4210,7 +5310,9 @@ impl TableUi {
             .max_content_height(TABLE_MAX_HEIGHT)
             .propagate_natural_height(page_height.is_none())
             .build();
-        widget.append(&scroll);
+        let chart = crate::table_chart_ui::View::new(&scroll, true);
+        tools.append(&chart.button);
+        widget.append(&chart.stack);
         let layout = crate::table_layout::Layout::new(&view, &scroll);
         let table = Rc::new(Self {
             widget,
@@ -4225,23 +5327,57 @@ impl TableUi {
             restore: RefCell::new(None),
             scroll_memory: Cell::new(None),
             label,
+            pager,
+            number,
+            count,
             previous,
             next,
-            #[cfg(debug_assertions)]
-            menu: menu.clone(),
+            menu,
             active: Cell::new(true),
             serial: Cell::new(0),
-            start: Cell::new(0),
+            start: Cell::new(saved_table.first),
+            reveal_row: Cell::new(None),
+            chart,
+            matched_cell: Rc::default(),
             size: Cell::new(TABLE_PAGE_SIZE),
             total: Cell::new(0),
             page_height: Cell::new(page_height),
             columns: RefCell::new(columns),
-            widths: Rc::default(),
+            rendered_columns: RefCell::default(),
+            widths: Rc::new(RefCell::new(saved_table.widths)),
             reader: Rc::downgrade(reader),
             generation,
             revision,
             id,
         });
+        let weak = Rc::downgrade(&table);
+        table.view.connect_map(move |_| {
+            if let Some(table) = weak.upgrade() {
+                table.queue_match();
+            }
+        });
+        let weak = Rc::downgrade(&table);
+        table.number.connect_activate(move |entry| {
+            let Some(table) = weak.upgrade() else { return };
+            if table.current_reader().is_none() || !entry.is_editable() {
+                return;
+            }
+            match table_page_start(&entry.text(), table.size.get(), table.total.get()) {
+                Some(start) if start != table.start.get() => table.load(start),
+                _ => {
+                    table.restore_number();
+                    entry.select_region(0, -1);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&table);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            if let Some(table) = weak.upgrade().filter(|table| table.number.is_editable()) {
+                table.restore_number();
+            }
+        });
+        table.number.add_controller(focus);
         let weak = Rc::downgrade(&table);
         table.previous.connect_clicked(move |_| {
             if let Some(table) = weak.upgrade() {
@@ -4262,33 +5398,100 @@ impl TableUi {
                 }
             }
         });
+        let weak = Rc::downgrade(&table);
+        table.chart.connect(move |selection| {
+            let Some(table) = weak.upgrade().filter(|t| t.current_reader().is_some()) else {
+                return;
+            };
+            if table.chart.active() && selection.is_none() {
+                table.chart.reset();
+                return;
+            }
+            let columns = table.view.columns();
+            let headers: Vec<_> = (0..columns.n_items())
+                .filter_map(|i| {
+                    columns
+                        .item(i)
+                        .and_downcast::<gtk::ColumnViewColumn>()
+                        .map(|c| c.title().unwrap_or_default().to_string())
+                })
+                .collect();
+            // Share the original cell text, including content beyond the GTK excerpt.
+            let rows: Vec<Vec<_>> = (0..table.rows.n_items())
+                .filter_map(|i| {
+                    table
+                        .rows
+                        .item(i)
+                        .and_downcast::<glib::BoxedAnyObject>()
+                        .map(|row| {
+                            row.borrow::<Vec<studio_markdown_native::Cell>>()
+                                .iter()
+                                .map(|c| c.content.clone())
+                                .collect()
+                        })
+                })
+                .collect();
+            let offset = table.start.get();
+            table.chart.project(move || {
+                crate::table_chart::project(
+                    headers.len(),
+                    rows.len(),
+                    offset,
+                    |col| &headers[col],
+                    |row, col| rows[row].get(col).map(|text| text.plain.as_str()),
+                    selection,
+                )
+            });
+        });
+        table.install_picker(reader);
+        table
+    }
+
+    fn install_picker(self: &Rc<Self>, reader: &Reader) {
         let names = reader
             .state
             .borrow()
             .index
             .as_ref()
-            .and_then(|index| index.tables.get(id))
+            .and_then(|index| index.tables.get(self.id))
             .map(|table| table.columns.clone())
             .unwrap_or_default();
-        let weak = Rc::downgrade(&table);
-        crate::table_columns_ui::install(
-            &menu,
+        let weak = Rc::downgrade(self);
+        let reset = weak.clone();
+        crate::table_columns_ui::install_reader(
+            &self.menu,
             names,
-            table.columns.borrow().clone(),
+            self.columns.borrow().clone(),
             512,
             Rc::new(move |columns| {
                 let Some(table) = weak.upgrade() else {
                     return false;
                 };
-                if table.current_reader().is_none() {
+                let Some(reader) = table.current_reader() else {
+                    return false;
+                };
+                let original = table.columns.replace(columns.to_vec());
+                if !table.load_page(table.start.get(), None) {
+                    table.columns.replace(original);
                     return false;
                 }
-                *table.columns.borrow_mut() = columns.to_vec();
-                table.load(table.start.get());
+                reader
+                    .state
+                    .borrow_mut()
+                    .table_filters
+                    .put(table.id, columns.to_vec());
                 true
             }),
+            Rc::new(move || {
+                if let Some(table) = reset
+                    .upgrade()
+                    .filter(|table| table.current_reader().is_some())
+                {
+                    table.widths.borrow_mut().clear();
+                    table.layout.reset_widths();
+                }
+            }),
         );
-        table
     }
 
     fn current_reader(&self) -> Option<Rc<Reader>> {
@@ -4302,21 +5505,149 @@ impl TableUi {
                     .is_some_and(|index| index.revision == self.revision)
         })
     }
+    fn restore_number(&self) {
+        let current = self.start.get() / self.size.get().max(1) + 1;
+        self.number.set_text(&current.to_string());
+    }
+    fn update_pager(&self) {
+        let size = self.size.get().max(1);
+        let pages = self.total.get().div_ceil(size);
+        self.pager.set_visible(pages > 1);
+        let width = pages.to_string().len().max(2) as i32;
+        self.number.set_max_width_chars(width);
+        self.number.set_width_chars(width);
+        self.number.set_editable(true);
+        self.chart.button.set_sensitive(self.rows.n_items() > 0);
+        self.restore_number();
+        self.count.set_text(&format!("/ {pages}"));
+        self.previous.set_sensitive(self.start.get() > 0);
+        self.next
+            .set_sensitive(self.start.get().saturating_add(size) < self.total.get());
+    }
+    fn load_initial(&self, default_row: usize) {
+        let target = self.current_reader().and_then(|reader| {
+            let state = reader.state.borrow();
+            let (id, search) = state.search_table.as_ref()?;
+            (*id == self.id).then(|| search.clone())
+        });
+        // Search and explicit source-line destinations take precedence.
+        let first = if default_row == 0 {
+            self.start.get()
+        } else {
+            default_row
+        };
+        self.load_page(target.as_ref().map_or(first, |hit| hit.row), target);
+    }
+    // A newly attached ColumnView can have the previous (or zero) horizontal
+    // extent. Reveal after allocation and supersede any offscreen scroll restore.
+    fn queue_match(self: &Rc<Self>) {
+        if self.reveal_row.get().is_none() || self.rows.n_items() == 0 {
+            return;
+        }
+        self.scroll_memory.set(None);
+        self.restore.borrow_mut().take();
+        if self.view.model().is_none() || !self.view.is_mapped() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let update = crate::viewport::FrameUpdate::new(Rc::new(move |_| {
+            let Some(table) = weak.upgrade() else { return };
+            table.restore.borrow_mut().take();
+            if table.current_reader().is_some() && table.view.is_mapped() {
+                table.reveal_match();
+            }
+        }));
+        self.restore.replace(Some(update.clone()));
+        update.queue(&self.view);
+    }
+    fn reveal_match(&self) {
+        if self.view.model().is_none() || self.rows.n_items() == 0 {
+            return;
+        }
+        if let Some(offset) = self
+            .reveal_row
+            .take()
+            .and_then(|row| row.checked_sub(self.start.get()))
+        {
+            if offset < self.rows.n_items() as usize {
+                let column = self
+                    .matched_cell
+                    .borrow()
+                    .as_ref()
+                    .and_then(|hit| self.columns.borrow().binary_search(&hit.column).ok())
+                    .and_then(|i| self.view.columns().item(i as u32))
+                    .and_downcast::<gtk::ColumnViewColumn>();
+                self.view.scroll_to(
+                    offset as u32,
+                    column.as_ref(),
+                    gtk::ListScrollFlags::NONE,
+                    None,
+                );
+            }
+        }
+    }
     fn load(&self, row: usize) {
+        self.load_page(row, None);
+    }
+    fn load_page(&self, row: usize, search: Option<crate::document::TableSearch>) -> bool {
+        // A new request invalidates any pending reveal on the previous page.
+        self.reveal_row.set(None);
+        self.matched_cell.take();
+        self.chart.reset();
         if let Some(reader) = self.current_reader() {
+            if search.is_none() {
+                // User paging supersedes the old search destination.
+                let mut state = reader.state.borrow_mut();
+                if state
+                    .search_table
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == self.id)
+                {
+                    state.search_table = None;
+                }
+            }
             let request = Request::Table {
                 id: self.id,
                 row,
+                search,
                 columns: self.columns.borrow().clone(),
             };
             if let Some(serial) = reader.request("table", request) {
                 self.serial.set(serial);
+                self.chart.button.set_sensitive(false);
+                self.number.set_editable(false);
                 self.previous.set_sensitive(false);
                 self.next.set_sensitive(false);
+                return true;
+            } else {
+                self.update_pager();
             }
         }
+        false
     }
     fn apply(self: &Rc<Self>, page: TablePage) {
+        if let Some(hit) = page.matched {
+            let column = hit.column;
+            if let Err(position) = page.columns.binary_search(&column) {
+                // The extra column can shrink the page. Ask the existing source
+                // cursor API for its bounded window without changing preferences.
+                if let Some(reader) = self.current_reader().filter(|_| page.columns.len() < 512) {
+                    let mut visible = page.columns.clone();
+                    visible.insert(position, column);
+                    self.columns.replace(visible);
+                    self.install_picker(&reader);
+                    self.load_initial(page.start);
+                    return;
+                }
+            }
+            self.matched_cell.replace(Some(hit));
+        }
+        self.reveal_row
+            .set(self.current_reader().and_then(|reader| {
+                let state = reader.state.borrow();
+                let (id, hit) = state.search_table.as_ref()?;
+                (*id == self.id).then_some(hit.row)
+            }));
         let first_deferred_page =
             self.view.columns().n_items() == 0 && self.visibility.borrow().is_some();
         self.start.set(page.start);
@@ -4340,7 +5671,7 @@ impl TableUi {
         // Rebuild columns only when selection changes, not on every page.
         let current = self.view.columns();
         let same = current.n_items() as usize == page.columns.len()
-            && page.columns == *self.columns.borrow()
+            && page.columns == *self.rendered_columns.borrow()
             && current.n_items() > 0
             && current
                 .item(0)
@@ -4364,6 +5695,8 @@ impl TableUi {
                 self.view.remove_column(&column);
             }
             for (position, cell) in page.header.iter().enumerate() {
+                let original = page.columns[position];
+                let matched_cell = self.matched_cell.clone();
                 let factory = gtk::SignalListItemFactory::new();
                 factory.connect_setup(|_, item| {
                     let item = item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -4395,7 +5728,17 @@ impl TableUi {
                     while let Some(child) = container.first_child() {
                         container.remove(&child);
                     }
+                    // GTK recycles the cell container across rows and page changes.
+                    container.remove_css_class("studio-table-match");
                     if let Some(cell) = row.get(position) {
+                        let selection = matched_cell
+                            .borrow()
+                            .as_ref()
+                            .filter(|hit| hit.line == cell.source.line && hit.column == original)
+                            .and_then(|hit| {
+                                container.add_css_class("studio-table-match");
+                                hit.selection.clone()
+                            });
                         let images = if cell.content.images.is_empty() {
                             None
                         } else {
@@ -4451,8 +5794,13 @@ impl TableUi {
                                 reader.activate_link(uri);
                             }
                         });
-                        let (widget, _) =
-                            crate::table_cell::widget(cell, open, Some(configure), images);
+                        let (widget, _) = crate::table_cell::widget_at(
+                            cell,
+                            open,
+                            Some(configure),
+                            images,
+                            selection,
+                        );
                         container.append(&widget);
                     }
                 });
@@ -4474,7 +5822,6 @@ impl TableUi {
                         },
                     );
                 }
-                let original = page.columns[position];
                 let width = self.widths.borrow().get(&original).copied();
                 let widths = self.widths.clone();
                 self.layout.configure_column(&column, width, move |width| {
@@ -4482,6 +5829,7 @@ impl TableUi {
                 });
                 self.view.append_column(&column);
             }
+            self.rendered_columns.replace(page.columns.clone());
         }
         let rows = page
             .rows
@@ -4492,8 +5840,8 @@ impl TableUi {
         if !same {
             self.view.set_model(model.as_ref());
         }
-        self.previous.set_sensitive(page.start > 0);
-        self.next.set_sensitive(page.end < page.total);
+        self.update_pager();
+        self.queue_match();
         if first_deferred_page {
             // Initial visibility may have been observed before rows arrived.
             // Recheck after GTK lays out this page, including offscreen tables.
@@ -4505,6 +5853,20 @@ impl TableUi {
 #[cfg(test)]
 mod table_height_tests {
     use super::{table_viewport_height, TABLE_MAX_HEIGHT, TABLE_PAGE_SIZE};
+
+    #[test]
+    fn typed_table_page_uses_current_capacity_and_rejects_invalid_input() {
+        use super::table_page_start;
+        assert_eq!(table_page_start(" 339 ", 1, 348), Some(338));
+        assert_eq!(table_page_start("2", 50, 51), Some(50));
+        assert_eq!(table_page_start("2", 42, 51), Some(42));
+        for input in ["", "0", "-1", "3", "1.1", "+2", "2x"] {
+            assert_eq!(table_page_start(input, 50, 51), None);
+        }
+        assert_eq!(table_page_start("3", usize::MAX, 1), None);
+        assert_eq!(table_page_start("1", 0, 51), None);
+        assert_eq!(table_page_start("1", 50, 0), None);
+    }
 
     #[test]
     fn viewport_classification_uses_total_rows_at_the_page_boundary() {

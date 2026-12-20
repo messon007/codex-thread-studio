@@ -52,21 +52,26 @@ mod imp {
             if orientation == gtk::Orientation::Horizontal {
                 return (32, natural, -1, -1);
             }
-            let available = if for_size < 0 {
-                natural
-            } else {
-                for_size.max(1).min(natural)
+            let height_at = |available: i32| {
+                let scaled = (available.max(1).min(natural) as f64 * height as f64 / width as f64)
+                    .ceil() as i32;
+                let limit = self.max_height.get();
+                if limit > 0 {
+                    scaled.min(limit)
+                } else {
+                    scaled
+                }
             };
-            let height = (available as f64 * height as f64 / width as f64)
-                .ceil()
-                .max(1.0) as i32;
-            let maximum = self.max_height.get();
-            let height = if maximum > 0 {
-                height.min(maximum)
+            // GtkBox uses the unconstrained minimum as a floor even when
+            // assigning a narrower column. Only the natural height assumes
+            // the full width. At an allocated width the row needs both bounds
+            // to match so GtkListView cannot collapse the image.
+            if for_size < 0 {
+                (height_at(32), height_at(natural), -1, -1)
             } else {
-                height
-            };
-            (height, height, -1, -1)
+                let height = height_at(for_size);
+                (height, height, -1, -1)
+            }
         }
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             if let Some(child) = self.child.get() {

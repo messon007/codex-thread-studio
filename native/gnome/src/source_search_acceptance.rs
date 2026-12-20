@@ -36,12 +36,34 @@ impl Source {
             }
         });
         let result=async {
-            let started=std::time::Instant::now();
-            self.open(project.to_str().unwrap(),"search.rs");
-            let dispatch_ms = started.elapsed().as_millis();
-            until("large snapshot",||self.text.borrow().is_some() && self.widget.is_mapped()).await?;
-            let open_ms=started.elapsed().as_millis();
-            let open_gap = max_gap.replace(0);
+            // The first request competes with initial window presentation.
+            // Reopen the same bytes in the mapped window, without a cached model.
+            let mut openings = Vec::new();
+            for attempt in 0..4 {
+                if attempt != 0 {
+                    self.clear();
+                    crate::window_capture::ready(&self.widget).await?;
+                }
+                max_gap.set(0);
+                let started = std::time::Instant::now();
+                clock.set(started);
+                self.open(project.to_str().unwrap(), "search.rs");
+                let dispatch_ms = started.elapsed().as_millis();
+                until("large snapshot", || self.text.borrow().is_some() && self.widget.is_mapped()).await?;
+                let open_ms = started.elapsed().as_millis();
+                crate::window_capture::ready(&self.view).await?;
+                let frame_ms = started.elapsed().as_millis();
+                let gap = max_gap.get().max(clock.get().elapsed().as_millis());
+                if self.line.get() != 1 || !self.visible_text().starts_with("// repeat line 1:")
+                    || self.title.text() != "search.rs" || self.directory.as_ref().is_none_or(|v| v.text() != "project")
+                {
+                    return Err("Opening source lost the file header or first page".into());
+                }
+                openings.push(serde_json::json!({"openMs":open_ms, "openDispatchMs":dispatch_ms,
+                    "openingFrameMs":frame_ms, "openHeartbeatGapMs":gap}));
+            }
+            let initial = openings.remove(0);
+            max_gap.set(0);
             clock.set(std::time::Instant::now());
             let bytes=self.text.borrow().as_ref().unwrap().document.bytes();
             self.search.toggle.emit_clicked();
@@ -63,6 +85,13 @@ impl Source {
             until("Source return", || self.widget.is_mapped()).await?;
             if self.search.index.get()!=Some(2) || self.window.borrow().as_ref().unwrap().start!=retained || self.search_selection()!=quote {
                 return Err("Returning to Source reset its selected occurrence or page".into());
+            }
+            let (target, context) = self.session_visit().ok_or("Missing source visit")?;
+            self.clear();
+            self.resume_visit(target, context);
+            until("source visit at final occurrence",||self.search.index.get()==Some(2)).await?;
+            if self.search.entry.text()!=quote || self.search_selection()!=quote || self.window.borrow().as_ref().unwrap().start!=retained {
+                return Err("Session switch lost the selected literal in a long line".into());
             }
             self.search.entry.set_text("été");
             until("Unicode folding",||self.search.index.get().is_some()).await?;
@@ -116,7 +145,7 @@ impl Source {
             self.event(Response {panel:3,generation,serial,kind:"source-search",result:Ok(Reply::SourceMatches(Matches {hits:vec![Hit {start:0,end:1,line:1}],limited:false}))});
             if self.search.index.get().is_some() || self.search.toggle.is_sensitive() { return Err("A stale response reactivated closed Source".into()); }
             if ticks.get()<5 { return Err("Source search did not leave the GTK heartbeat running".into()); }
-            Ok(serde_json::json!({"ok":true,"bytes":bytes,"openMs":open_ms,"openDispatchMs":dispatch_ms,"openHeartbeatGapMs":open_gap,"mainLoopTicks":ticks.get(),"maxHeartbeatGapMs":max_gap.get(),"realFileLine":real_line,"literalWhitespace":true,"caseFolding":true,"crossPage":true,"longLine":true,"viewerReturn":true,"boundedResults":true,"liveLanguage":true,"queryGeneration":true,"fileGeneration":true,"closedGeneration":true}))
+            Ok(serde_json::json!({"ok":true,"bytes":bytes,"openMs":initial["openMs"],"openDispatchMs":initial["openDispatchMs"],"openingFrameMs":initial["openingFrameMs"],"openHeartbeatGapMs":initial["openHeartbeatGapMs"],"reopens":openings,"mainLoopTicks":ticks.get(),"maxHeartbeatGapMs":max_gap.get(),"realFileLine":real_line,"literalWhitespace":true,"caseFolding":true,"crossPage":true,"longLine":true,"viewerReturn":true,"sessionVisit":true,"boundedResults":true,"liveLanguage":true,"queryGeneration":true,"fileGeneration":true,"closedGeneration":true}))
         }.await;
         heartbeat.remove();
         result

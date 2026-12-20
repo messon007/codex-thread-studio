@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 const EFFORTS: [&str; 6] = ["", "minimal", "low", "medium", "high", "xhigh"];
 pub struct Panel {
     pub id: u64,
-    pub dialog: adw::PreferencesDialog,
+    host: std::rc::Weak<crate::settings_ui::Settings>,
     sender: mpsc::Sender<Command>,
     original: RefCell<Option<Snapshot>>,
     draft: RefCell<Option<Preferences>>,
@@ -35,14 +35,12 @@ pub struct Panel {
     guard: RefCell<Option<adw::AlertDialog>>,
 }
 impl Panel {
-    pub fn new(sender: mpsc::Sender<Command>, initial_backend: String) -> Rc<Self> {
-        let dialog = adw::PreferencesDialog::builder()
-            .title("Translation")
-            .content_width(660)
-            .content_height(690)
-            .build()
-            .ui_text("title", "Translation");
-        let page = adw::PreferencesPage::new();
+    pub fn new(
+        host: &Rc<crate::settings_ui::Settings>,
+        page: &adw::PreferencesPage,
+        initial_backend: String,
+    ) -> Rc<Self> {
+        let sender = host.sender.clone();
         let group = adw::PreferencesGroup::builder()
             .title("Translation engine")
             .description(
@@ -129,11 +127,10 @@ impl Panel {
         row.add_suffix(&buttons);
         actions.add(&row);
         page.add(&actions);
-        dialog.add(&page);
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let panel = Rc::new(Self {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            dialog,
+            host: Rc::downgrade(host),
             sender,
             original: RefCell::new(None),
             draft: RefCell::new(None),
@@ -230,31 +227,6 @@ impl Panel {
                 }
             }
         });
-        let weak = Rc::downgrade(&panel);
-        panel.dialog.connect_close_attempt(move |_| {
-            if let Some(p) = weak.upgrade() {
-                if p.busy.get() {
-                    p.notice("Wait for translation settings to finish");
-                } else if p.dirty() {
-                    let weak = Rc::downgrade(&p);
-                    p.confirm("Discard translation settings?", move || {
-                        if let Some(p) = weak.upgrade() {
-                            p.dialog.force_close();
-                        }
-                    });
-                } else {
-                    p.dialog.force_close();
-                }
-            }
-        });
-        let weak = Rc::downgrade(&panel);
-        panel.dialog.connect_closed(move |_| {
-            if let Some(p) = weak.upgrade() {
-                if let Some(g) = p.guard.borrow_mut().take() {
-                    g.force_close();
-                }
-            }
-        });
         panel.request(Request::Read);
         panel
     }
@@ -326,6 +298,9 @@ impl Panel {
             .zip(self.draft.borrow().as_ref())
             .is_some_and(|(s, d)| &s.values != d)
     }
+    pub fn busy(&self) -> bool {
+        self.busy.get()
+    }
     pub fn may_close(&self) -> bool {
         !self.busy.get() && !self.dirty()
     }
@@ -346,26 +321,37 @@ impl Panel {
         self.refresh.set_sensitive(ready);
         self.save.set_sensitive(ready && self.dirty());
         self.reload.set_sensitive(!self.busy.get());
-        self.dialog.set_can_close(self.may_close());
+        if let Some(host) = self.host.upgrade() {
+            host.update_controls();
+        }
     }
     fn changed(&self) {
         if !self.updating.get() {
             self.commit_fields();
-            self.status.set_text(&crate::language::tr(if self.dirty() {
-                "Unsaved changes"
-            } else {
-                "Saved"
-            }));
+            crate::i18n_ui::bind(
+                &self.status,
+                "label",
+                if self.dirty() {
+                    "Unsaved changes"
+                } else {
+                    "Saved"
+                },
+            );
             self.controls();
         }
     }
     fn notice(&self, message: &str) {
         self.status.set_text(message);
-        self.dialog.add_toast(adw::Toast::new(message));
+        if let Some(host) = self.host.upgrade() {
+            host.overlay.add_toast(adw::Toast::new(message));
+        }
     }
     fn confirm(self: &Rc<Self>, title: &str, action: impl Fn() + 'static) {
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
         if let Some(g) = self.guard.borrow().as_ref() {
-            g.present(Some(&self.dialog));
+            g.present(Some(&host.dialog));
             return;
         }
         let dialog = adw::AlertDialog::builder()
@@ -390,14 +376,14 @@ impl Panel {
                 }
             }
         });
-        dialog.present(Some(&self.dialog));
+        dialog.present(Some(&host.dialog));
         self.guard.replace(Some(dialog));
     }
     fn request(&self, request: Request) {
         let serial = self.serial.get().wrapping_add(1);
         self.serial.set(serial);
         self.busy.set(true);
-        self.status.set_text(&crate::language::tr("Loading…"));
+        crate::i18n_ui::bind(&self.status, "label", "Loading…");
         self.controls();
         if self
             .sender

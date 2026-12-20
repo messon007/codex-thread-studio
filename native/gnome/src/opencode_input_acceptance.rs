@@ -170,15 +170,7 @@ async fn reconnect(ui: &Rc<Ui>) -> Result<(), String> {
     .await
 }
 async fn capture(panel: &Panel, path: &Path) -> Result<(), String> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        match super::smoke::capture_mapped_dialog(&panel.dialog, path) {
-            Ok(()) => return Ok(()),
-            Err(e) => last = e,
-        }
-        glib::timeout_future(Duration::from_millis(40)).await;
-    }
-    Err(last)
+    super::smoke::capture_painted_dialog(&panel.dialog, path).await
 }
 fn wire(ui: &Rc<Ui>, backend: &str, generation: u64, mut payload: Value) {
     let prepared = protocol::prepare_presentation(&mut payload);

@@ -40,7 +40,10 @@ def run(native,root,language,sql_mode=False):
         time.sleep(.04)
         for key in reversed(values):owned.call('NotifyKeyboardKeysym',owned.GLib.Variant('(ub)',(key,False)))
         time.sleep(.04)
-    def click(name):return client.click(tr(name))
+    def click(name):
+        if name == 'Query JSON with jq':
+            return client.workspace_action(tr(name), tr('Close source'), tr('More actions'))
+        return client.click(tr(name))
     def field(name):return client.find(lambda n:client.showing(n) and n.get_role_name()=='text' and n.get_name()==tr(name))
     def output():
         node=field('Query output')
@@ -59,7 +62,7 @@ def run(native,root,language,sql_mode=False):
         client.wait('conversation ready',lambda:client.text('Original conversation answer'))
         ready_seconds=time.monotonic()-started
         owned.focus_only_window()
-        composer=client.wait('composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name()==tr('Write a message. Ctrl+Enter sends; Enter starts a new line.')))
+        composer=client.wait('composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name()==tr('Write a message. Enter sends; Shift+Enter starts a new line.')))
         client.edit(composer,DRAFT)
         prefix=Path(native).parent.parent
         entry=GioUnix.DesktopAppInfo.new_from_filename(str(prefix/'share/applications/io.github.messon007.codexthreadstudio.Gnome.desktop'))

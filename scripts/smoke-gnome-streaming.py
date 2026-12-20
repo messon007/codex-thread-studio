@@ -46,7 +46,9 @@ def main():
         return
     base=Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1]/'target/gnome-native-smoke');base.mkdir(parents=True,exist_ok=True)
     root=Path(tempfile.mkdtemp(prefix='streaming-ui-',dir=base));outputs.runtime.create_profile(root)
-    seed='# Streaming preview\n\n'+('Stream paragraph 中文😀 has stable formatting and context. '*350)+'\n\n| Name | Value |\n|---|---|\n'+''.join('| Row '+str(i)+' | value |\n' for i in range(80))+'\n```mermaid\nflowchart LR\n  A --> B\n```\n\n$$\nx=\\frac{1}{2}\n$$\n\nStreaming tail'
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'test-support'))
+    from streaming_input import seed_text
+    seed = seed_text()
     (root/'stream-seed.md').write_text(seed)
     (root/'project/report.md').write_text(seed)
     (root/'raw-items.json').write_text('[]')

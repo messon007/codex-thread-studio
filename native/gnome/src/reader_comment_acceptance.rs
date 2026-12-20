@@ -301,6 +301,7 @@ impl Reader {
             Path::new(&target),
             anchor.clone(),
             &capture.excerpt,
+            None,
         )?;
         until("flow quote verified", || self.is_ready()).await?;
         if self.state.borrow().comment_notice.is_some()
@@ -513,6 +514,7 @@ impl Reader {
             &target,
             anchor.clone(),
             "Target **中文😀** and &amp; code.  ",
+            None,
         )?;
         until(|| dialog().is_some()).await?;
         if !click(dialog().unwrap().upcast_ref(), "Cancel") {
@@ -524,7 +526,13 @@ impl Reader {
         {
             return Err("Cancelling a comment open lost unsaved edits".into());
         }
-        self.open_comment(root, &target, anchor, "Target **中文😀** and &amp; code.  ")?;
+        self.open_comment(
+            root,
+            &target,
+            anchor,
+            "Target **中文😀** and &amp; code.  ",
+            None,
+        )?;
         until(|| dialog().is_some()).await?;
         if !click(dialog().unwrap().upcast_ref(), "Save") {
             return Err("Comment guard Save button missing".into());

@@ -5,7 +5,6 @@ use crate::{
     protocol::Command,
 };
 use adw::prelude::*;
-use gtk::glib;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},

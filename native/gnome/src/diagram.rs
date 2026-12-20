@@ -99,6 +99,14 @@ pub fn render_cancellable(
         return Err("Diagram exceeds 128 KiB".into());
     }
     let svg = match kind {
+        // MarkNoria native SVG fences use the same local renderer as generated
+        // vectors. Never load document bytes in a browser or run a tool on them.
+        "svg" => {
+            if source.bytes().filter(|b| *b == b'<').take(16385).count() > 16384 {
+                return Err("SVG exceeds its element budget".into());
+            }
+            source.to_owned()
+        }
         "mermaid" => mermaid_cancellable(source, dark, style, cancel.clone())?,
         "plantuml" | "d2" => external_cancellable(kind, source, dark, cancel.clone())?,
         "math" => crate::math::render(source, dark, cancel.clone())?,
@@ -110,9 +118,24 @@ pub fn render_cancellable(
     if cancel.load(Ordering::Relaxed) {
         return Err("Diagram rendering cancelled".into());
     }
-    let mut image = rasterize(&svg)?;
+    let mut image = if kind == "svg" {
+        let tree = svg_tree(&svg)?;
+        let size = tree.size();
+        if size.width().max(size.height()) > 1_000_000.0 {
+            return Err("Invalid SVG dimensions".into());
+        }
+        raster_preview(&tree)?
+    } else {
+        rasterize(&svg)?
+    };
     if matches!(kind, "math-inline" | "math-inline-display") {
-        image.math = Some(crate::math::Metrics::from_svg(&svg)?);
+        let mut metrics = crate::math::Metrics::from_svg(&svg)?;
+        // Scan once on the render worker, including for repeated formulas.
+        metrics.inherit_ink = image.pixels.chunks_exact(4).all(|pixel| {
+            let foreground = if dark { pixel[3] } else { 0 };
+            pixel[..3] == [foreground; 3]
+        });
+        image.math = Some(metrics);
     } else {
         if svg.len() > 4 * 1024 * 1024 {
             return Err("Diagram SVG exceeds 4 MiB".into());
@@ -499,6 +522,36 @@ fn raster_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fenced_svg_preserves_authored_color_and_vector_zoom_without_external_images() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="20" height="20" fill="#149178"/><image href="file:///unavailable.png" x="20" width="20" height="20"/></svg>"##;
+        for dark in [false, true] {
+            let image = render("svg", svg, dark).unwrap();
+            let vector = image.vector.as_ref().unwrap();
+            let zoom = vector.rasterize(2., &AtomicBool::new(false)).unwrap();
+            assert_eq!(zoom.width, image.width * 2);
+            for frame in [&image, &zoom] {
+                assert_eq!(&frame.pixels[..4], &[20, 145, 120, 255]);
+                assert_eq!(&frame.pixels[frame.pixels.len() - 4..], &[0; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn fenced_svg_rejects_malformed_and_over_budget_sources() {
+        for bad in [
+            "<svg>",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="2000000" height="1"/>"#,
+            &" ".repeat(128 * 1024 + 1),
+            &format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{}</svg>"#,
+                "<g/>".repeat(16384)
+            ),
+        ] {
+            assert!(render("svg", bad, false).is_err());
+        }
+    }
+
     #[test]
     fn embedded_bitmap_survives_vector_zoom_and_resource_limits_are_reported() {
         let data = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGO4o8H1H4QBEjMEGyP2UiEAAAAASUVORK5CYII=";

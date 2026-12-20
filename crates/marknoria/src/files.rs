@@ -34,6 +34,7 @@ pub struct Document {
 }
 
 pub struct Documents {
+    pub(crate) native_tables: bool,
     pub root: PathBuf,
     current: Mutex<Option<Arc<Document>>>,
     jobs: Mutex<Vec<JoinHandle<()>>>,
@@ -83,6 +84,7 @@ pub fn confined_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
 impl Documents {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            native_tables: false,
             root,
             current: Mutex::new(None),
             jobs: Mutex::new(Vec::new()),
@@ -129,6 +131,7 @@ impl Documents {
             cache: Mutex::new(Some(cache)),
         });
         let worker = document.clone();
+        let native_tables = self.native_tables;
         let index_work = self.index_work.clone();
         let job = thread::Builder::new()
             .name("markdown-index".into())
@@ -142,7 +145,7 @@ impl Documents {
                     }
                     thread::sleep(Duration::from_millis(20));
                 };
-                index_document(&worker, &source);
+                index_document(&worker, &source, native_tables);
                 drop(permit);
             })?;
         let old = self.current.lock().unwrap().replace(document.clone());
@@ -171,10 +174,14 @@ impl Documents {
     }
 }
 
-fn index_document(document: &Document, source: &Path) {
+fn index_document(document: &Document, source: &Path, native_tables: bool) {
     let outcome = (|| -> Result<Index, String> {
         let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
-            .arg("--marknoria-index")
+            .arg(if native_tables {
+                "--marknoria-native-index"
+            } else {
+                "--marknoria-index"
+            })
             .arg(source)
             .arg(&document.directory)
             .stdin(Stdio::null())

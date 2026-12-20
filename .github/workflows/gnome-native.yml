@@ -57,7 +57,9 @@ jobs:
           cargo fmt --all -- --check
           cargo fmt --manifest-path native/gnome/Cargo.toml -- --check
           cargo fmt --manifest-path native/mermaid-worker/Cargo.toml -- --check
-          bash -n scripts/build-gnome.sh scripts/package-gnome.sh scripts/package-gnome-checksums.sh scripts/install-gnome.sh scripts/install-gnome-runtime-deps.sh scripts/install-gnome-dev-deps.sh scripts/install-gnome-diagrams.sh scripts/install-gnome-pdf.sh
+          for script in scripts/download-gnome-runtime.sh scripts/build-gnome.sh scripts/package-gnome.sh scripts/package-gnome-checksums.sh scripts/install-gnome.sh scripts/install-gnome-runtime-deps.sh scripts/install-gnome-dev-deps.sh scripts/install-gnome-diagrams.sh scripts/install-gnome-pdf.sh; do
+            bash -n "$script"
+          done
       - name: Verify shared interface translation snapshot
         run: node scripts/vendor-gnome-i18n.mjs --check
       - name: Check shared Rust services with Clippy
@@ -101,8 +103,10 @@ jobs:
             target/gnome-mermaid-renderer-tests/VALIDATED.json
           if-no-files-found: ignore
           retention-days: 7
-      - name: Verify private desktop mount cleanup boundaries
-        run: python3 scripts/test-support/test-private-wayland.py
+      - name: Verify private desktop cleanup and graphics cache boundaries
+        run: |
+          python3 scripts/test-support/test-private-wayland.py
+          python3 scripts/test-support/test_graphics_cache.py
       - name: Build native application, gateway and bundled renderer
         run: bash scripts/build-gnome.sh --debug
       - name: Verify self-contained installation and declared runtime packages
@@ -119,6 +123,8 @@ jobs:
           retention-days: 7
       - name: Verify bundled Mermaid protocol, provenance and rejection boundaries
         run: python3 scripts/test-gnome-mermaid-package.py target/gnome-native/package --output target/gnome-mermaid-package-tests
+      - name: Verify managed startup and first-use storage on clean and upgraded profiles
+        run: python3 scripts/smoke-gnome-gateway-startup.py target/gnome-native/package/codex-thread-studio-gateway
       - name: Verify native document source, edit and row-cursor bounds without a compositor
         run: python3 scripts/smoke-gnome-documents.py target/gnome-native/package/codex-thread-studio-gateway
       - name: Verify native JSON and Markdown SQL queries and source responsiveness without a compositor

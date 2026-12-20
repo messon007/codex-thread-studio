@@ -36,6 +36,7 @@ def main():
         ('protocol', lambda m: m.update(protocolVersion=m['protocolVersion'] + 1)),
         ('source', lambda m: m['sourceSha256'].update({'src/main.rs': '0' * 64})),
         ('patch', lambda m: m['patchesSha256'].update({next(iter(m['patchesSha256'])): '0' * 64})),
+        ('dependency lock', lambda m: m['filesSha256'].pop('licenses/mermaid/Cargo.lock')),
         ('absolute', lambda m: m['filesSha256'].update({'/tmp/outside': '0' * 64})),
         ('traversal', lambda m: m['filesSha256'].update({'../outside': '0' * 64})),
         ('destination', lambda m: m['filesSha256'].update({'unrelated-file': '0' * 64})),

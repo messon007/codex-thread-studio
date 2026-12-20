@@ -118,9 +118,9 @@ def main():
         'Merman ELK components include EPL-2.0 notices; RaTeX fonts include SIL OFL notices.\n')
     version = int(re.search(r'pub const VERSION: u8 = (\d+);', (worker / 'src/protocol.rs').read_text()).group(1))
     manifest = dict(protocolVersion=version, patchesSha256=patches, binarySha256=digest(dest), patchSha256=digest(patch),
-                    patchedSources={p['name']: dict(
-                        **json.loads((patched[p['name']] / prepare.ORIGIN).read_text()),
-                        cargoPackageId=p['id']) for p in packages if p['name'] in patched},
+                    # Cargo IDs of local patches include the builder's absolute cache path.
+                    patchedSources={name: json.loads((directory / prepare.ORIGIN).read_text())
+                                    for name, directory in sorted(patched.items())},
                     rustc=subprocess.check_output(['rustc', '-vV'], text=True),
                     sourceSha256={str(p.relative_to(worker)): digest(p) for p in sorted((worker / 'src').glob('*.rs'))},
                     components=len(components), componentOnly=True)

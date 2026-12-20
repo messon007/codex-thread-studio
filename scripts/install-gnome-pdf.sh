@@ -9,15 +9,21 @@ case $(uname -m) in
   aarch64|arm64) architecture=arm64; expected=042de247138f96341534cccf24ed21c2550a7245b936bb4a60d2340120000f05 ;;
   *) printf 'Unsupported PDFium architecture\n' >&2; exit 2 ;;
 esac
+# A standalone add-on changes the identity of an existing package.
+if [[ -e "$bundle/SHA256SUMS" ]]; then
+  bash "$root/scripts/install-gnome.sh" --verify "$bundle"
+fi
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/studio-native-pdf.XXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT
-curl --fail --location --silent --show-error --max-time 120 \
+bash "$root/scripts/download-gnome-runtime.sh" \
   "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8111/pdfium-linux-$architecture.tgz" \
-  --output "$temporary/pdfium.tgz"
-printf '%s  %s\n' "$expected" "$temporary/pdfium.tgz" | sha256sum --check --status
+  "$expected" "$temporary/pdfium.tgz"
 tar -xzf "$temporary/pdfium.tgz" -C "$temporary"
 mkdir -p -- "$bundle/licenses/pdfium"
 install -m 644 "$temporary/lib/libpdfium.so" "$bundle/libpdfium.so"
 cp -R -- "$temporary/licenses/." "$bundle/licenses/pdfium/"
 printf 'PDFium 158.0.8111.0 (no V8): https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8111\n' > "$bundle/licenses/pdfium/SOURCE.txt"
 printf 'Installed checked PDFium 158.0.8111.0 into %s\n' "$bundle"
+if [[ -e "$bundle/SHA256SUMS" ]]; then
+  bash "$root/scripts/package-gnome-checksums.sh" "$bundle"
+fi

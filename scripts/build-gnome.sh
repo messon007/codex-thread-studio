@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 profile=release
 flags=(--release)
-if [[ ${1:-} == --debug ]]; then
+if [[ $# == 1 && ${1:-} == --debug ]]; then
   profile=debug
   flags=()
 elif [[ $# -gt 0 ]]; then
@@ -14,6 +14,8 @@ fi
 output=${CARGO_TARGET_DIR:-"$root/target/gnome-native"}
 mkdir -p -- "$output"
 output=$(cd -- "$output" && pwd)
+
+export STUDIO_GNOME_RUNTIME_CACHE=${STUDIO_GNOME_RUNTIME_CACHE-"$output/runtime-cache"}
 
 # The worker has an independent Rust >=1.95 graph; the frontend remains 1.92.
 # A separately built, verified component supports building the parent with 1.92.

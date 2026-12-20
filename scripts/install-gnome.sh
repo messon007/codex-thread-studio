@@ -8,18 +8,44 @@ if [[ -f "$script_dir/SHA256SUMS" ]]; then
 else
   default_bundle=${CARGO_TARGET_DIR:-$root/target/gnome-native}/package
 fi
-if [[ $# -gt 2 ]]; then printf 'Usage: %s [BUNDLE_DIRECTORY [PREFIX]]\n' "$0" >&2; exit 2; fi
+# Verify the exact file set, including optional engines. sha256sum -c alone
+# accepts unlisted files, which would then be copied into the installed version.
+verify_bundle() (
+  cd -- "$1"
+  local special actual expected
+  special=$(find . ! -type d ! -type f -print -quit)
+  if [[ -n $special || ! -f SHA256SUMS ]]; then
+    printf 'Expected a regular bundle with SHA256SUMS in %s\n' "$1" >&2
+    exit 2
+  fi
+  for executable in codex-thread-studio-gnome codex-thread-studio-gateway codex-thread-studio-mermaid; do
+    if [[ ! -f $executable || ! -x $executable ]]; then
+      printf 'Missing executable: %s\n' "$executable" >&2; exit 2
+    fi
+  done
+  if [[ -e d2 && ! -x d2 ]]; then
+    printf 'Missing executable permission for d2\n' >&2
+    exit 2
+  fi
+  # Same canonical order and binary format as package-gnome-checksums.sh.
+  actual=$(find . -type f ! -path './SHA256SUMS' -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum --binary | sha256sum)
+  expected=$(sha256sum < SHA256SUMS)
+  if [[ $actual != "$expected" ]]; then
+    printf 'Bundle contents differ from SHA256SUMS in %s\n' "$1" >&2
+    exit 2
+  fi
+)
+
+if [[ $# -ge 1 && $1 == --verify ]]; then
+  if [[ $# -gt 2 ]]; then printf 'Usage: %s --verify [BUNDLE_DIRECTORY]\n' "$0" >&2; exit 2; fi
+  verify_bundle "${2:-$default_bundle}"
+  exit
+fi
+if [[ $# -gt 2 ]]; then printf 'Usage: %s [BUNDLE_DIRECTORY [PREFIX]] or --verify [BUNDLE_DIRECTORY]\n' "$0" >&2; exit 2; fi
 bundle=$(cd -- "${1:-$default_bundle}" && pwd)
 prefix=${2:-"$HOME/.local"}
-if [[ ! -f "$bundle/SHA256SUMS" ]]; then
-  printf 'Bundle has no SHA256SUMS; rebuild it with the current native packager.\n' >&2; exit 2
-fi
-(cd -- "$bundle" && sha256sum --check --strict --quiet SHA256SUMS)
-for executable in codex-thread-studio-gnome codex-thread-studio-gateway codex-thread-studio-mermaid; do
-  if [[ ! -f "$bundle/$executable" || ! -x "$bundle/$executable" ]]; then
-    printf 'Missing executable: %s\n' "$executable" >&2; exit 2
-  fi
-done
+verify_bundle "$bundle"
 mkdir -p -- "$prefix/bin" "$prefix/libexec/codex-thread-studio-gnome" "$prefix/share/applications" "$prefix/share/icons/hicolor/128x128/apps" "$prefix/share/dbus-1/services"
 prefix=$(cd -- "$prefix" && pwd)
 managed="$prefix/libexec/codex-thread-studio-gnome"
@@ -29,16 +55,22 @@ release_id=${checksum%% *}
 version_dir="$managed/$release_id"
 staging=
 trap 'if [[ -n "$staging" ]]; then rm -rf -- "$staging"; fi' EXIT
+if [[ -L "$version_dir" ]]; then
+  printf 'Refusing linked version directory: %s\n' "$version_dir" >&2; exit 2
+fi
 if [[ -d "$version_dir" ]]; then
   installed_checksum=$(sha256sum < "$version_dir/SHA256SUMS")
   if [[ ${installed_checksum%% *} != "$release_id" ]]; then
     printf 'Installed manifest differs: %s\n' "$version_dir" >&2; exit 2
   fi
-  (cd -- "$version_dir" && sha256sum --check --strict --quiet SHA256SUMS)
+  verify_bundle "$version_dir"
 else
   staging=$(mktemp -d "$managed/.install.XXXXXX")
   cp -R -- "$bundle/." "$staging/"
-  (cd -- "$staging" && sha256sum --check --strict --quiet SHA256SUMS)
+  verify_bundle "$staging"
+  if [[ $(sha256sum < "$staging/SHA256SUMS") != "$checksum" ]]; then
+    printf 'Bundle changed during installation.\n' >&2; exit 2
+  fi
   chmod 755 "$staging"
   mv -T -- "$staging" "$version_dir"
   staging=

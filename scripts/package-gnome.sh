@@ -9,7 +9,10 @@ if [[ $# -lt 3 || $# -gt 4 ]]; then
 fi
 native_binary=$1
 gateway_binary=$2
-bundle=$3
+destination=$3
+if [[ -z $destination || -L $destination ]]; then
+  printf 'Expected an output directory, got %s\n' "$destination" >&2; exit 2
+fi
 component=${4:-${STUDIO_GNOME_MERMAID_COMPONENT:-}}
 if [[ -z $component ]]; then
   printf 'Provide the bundled Mermaid component as argument 4 or STUDIO_GNOME_MERMAID_COMPONENT.\n' >&2
@@ -22,7 +25,12 @@ for executable in "$native_binary" "$gateway_binary"; do
     exit 2
   fi
 done
-mkdir -p -- "$bundle"
+# Assemble from an empty directory. Never mix skipped or removed engines
+# with a previous build. Downloads and verification finish before publication.
+mkdir -p -- "$(dirname -- "$destination")"
+destination=$(realpath -m -- "$destination")
+bundle=$(mktemp -d "$(dirname -- "$destination")/.studio-package.XXXXXX")
+trap 'rm -rf -- "$bundle"' EXIT
 python3 "$root/scripts/verify-gnome-mermaid.py" "$component" --install-to "$bundle"
 install -m 755 "$native_binary" "$bundle/codex-thread-studio-gnome"
 install -m 755 "$gateway_binary" "$bundle/codex-thread-studio-gateway"
@@ -57,4 +65,22 @@ install -m 755 "$root/scripts/install-gnome.sh" "$bundle/install.sh"
 install -m 755 "$root/scripts/install-gnome-runtime-deps.sh" "$bundle/install-runtime-deps.sh"
 install -m 644 "$root/native/gnome/data/PACKAGE-README.txt" "$bundle/README.txt"
 bash "$root/scripts/package-gnome-checksums.sh" "$bundle"
-printf '\nNative GNOME package: %s/codex-thread-studio-gnome\n' "$bundle"
+bash "$root/scripts/install-gnome.sh" --verify "$bundle"
+chmod 755 "$bundle"
+if [[ -e $destination ]]; then
+  if [[ ! -d $destination ]]; then printf 'Expected a directory: %s\n' "$destination" >&2; exit 2; fi
+  entry=$(find "$destination" -mindepth 1 -print -quit)
+  if [[ -n $entry ]]; then
+    # Do not replace a review bundle, a manually edited tree or an arbitrary directory.
+    if [[ ! -f "$destination/install.sh" || ! -f "$destination/io.github.messon007.codexthreadstudio.Gnome.desktop" || -e "$destination/review" ]]; then
+      printf 'Choose an empty directory or an existing build package: %s\n' "$destination" >&2
+      exit 2
+    fi
+    bash "$root/scripts/install-gnome.sh" --verify "$destination"
+  fi
+  # Both trees share the same parent. GNU and Ubuntu uutils support exchange.
+  mv --exchange -T -- "$bundle" "$destination"
+else
+  mv -T -- "$bundle" "$destination"
+fi
+printf '\nNative GNOME package: %s/codex-thread-studio-gnome\n' "$destination"

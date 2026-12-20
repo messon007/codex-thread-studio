@@ -6,6 +6,10 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bundle=${1:-"${CARGO_TARGET_DIR:-$root/target/gnome-native}/package"}
 mkdir -p -- "$bundle"
+# A standalone add-on changes the identity of an existing package.
+if [[ -e "$bundle/SHA256SUMS" ]]; then
+  bash "$root/scripts/install-gnome.sh" --verify "$bundle"
+fi
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/studio-native-diagrams.XXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT
 case $(uname -m) in
@@ -13,14 +17,12 @@ case $(uname -m) in
   aarch64|arm64) architecture=arm64; d2_hash=ac2c028697199479acb321db1e3d68caee9f2ba492ed73caa3cd13f3829bf913 ;;
   *) printf 'Unsupported D2 architecture\n' >&2; exit 2 ;;
 esac
-curl --fail --location --silent --show-error --max-time 120 \
+bash "$root/scripts/download-gnome-runtime.sh" \
   https://github.com/plantuml/plantuml/releases/download/v1.2026.9/plantuml-mit-1.2026.9.jar \
-  --output "$temporary/plantuml.jar"
-printf '%s  %s\n' 835b2f2eb1d756da3f03bffdbd0baf252b4b858547a741ac8e972958a09c7f91 "$temporary/plantuml.jar" | sha256sum --check --status
-curl --fail --location --silent --show-error --max-time 120 \
+  835b2f2eb1d756da3f03bffdbd0baf252b4b858547a741ac8e972958a09c7f91 "$temporary/plantuml.jar"
+bash "$root/scripts/download-gnome-runtime.sh" \
   "https://github.com/d2lang/d2/releases/download/v0.9.0/d2-v0.9.0-linux-$architecture.tar.gz" \
-  --output "$temporary/d2.tar.gz"
-printf '%s  %s\n' "$d2_hash" "$temporary/d2.tar.gz" | sha256sum --check --status
+  "$d2_hash" "$temporary/d2.tar.gz"
 tar -xzf "$temporary/d2.tar.gz" -C "$temporary"
 install -m 644 "$temporary/plantuml.jar" "$bundle/plantuml.jar"
 install -m 755 "$temporary/d2-v0.9.0/bin/d2" "$bundle/d2"
@@ -30,3 +32,6 @@ install -m 644 "$root/native/gnome/vendor/pele/LICENSE" "$bundle/licenses/pele/"
 printf 'D2 source: https://github.com/d2lang/d2/tree/v0.9.0\nPlantUML MIT source: https://github.com/plantuml/plantuml/tree/v1.2026.9\n' > "$bundle/licenses/SOURCES.txt"
 printf 'Installed checked PlantUML MIT 1.2026.9 and D2 0.9.0 into %s\n' "$bundle"
 printf 'Runtime system packages: bubblewrap graphviz default-jre-headless fonts-dejavu-core\n'
+if [[ -e "$bundle/SHA256SUMS" ]]; then
+  bash "$root/scripts/package-gnome-checksums.sh" "$bundle"
+fi

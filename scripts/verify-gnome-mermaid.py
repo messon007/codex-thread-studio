@@ -34,6 +34,8 @@ def verify(component):
         files.append(relative)
     if 'codex-thread-studio-mermaid' not in files or not os.access(component / 'codex-thread-studio-mermaid', os.X_OK) or digest(component / 'codex-thread-studio-mermaid') != manifest['binarySha256']:
         raise RuntimeError('Missing or changed Mermaid executable')
+    if manifest['filesSha256'].get('licenses/mermaid/Cargo.lock') != digest(source / 'Cargo.lock'):
+        raise RuntimeError('Worker dependency lock differs from this checkout')
     for relative, expected in manifest['sourceSha256'].items():
         if relative not in {str(p.relative_to(source)) for p in (source / 'src').glob('*.rs')} or digest(source / relative) != expected:
             raise RuntimeError(f'Mermaid worker source does not match this checkout: {relative}')

@@ -8,8 +8,9 @@ for executable in codex-thread-studio-gnome codex-thread-studio-gateway codex-th
     printf 'Missing executable: %s\n' "$executable" >&2; exit 2
   fi
 done
-if [[ -n $(find "$bundle" -type l -print -quit) ]]; then
-  printf 'Native bundles must contain regular files, not symlinks.\n' >&2; exit 2
+special=$(find "$bundle" ! -type d ! -type f -print -quit)
+if [[ -n $special ]]; then
+  printf 'Native bundles must contain only directories and regular files.\n' >&2; exit 2
 fi
 manifest=$(mktemp "$(dirname -- "$bundle")/.studio-checksums.XXXXXX")
 trap 'rm -f -- "$manifest"' EXIT

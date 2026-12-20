@@ -37,7 +37,7 @@ def main():
     tools = root / 'tools'
     tools.mkdir()
     for name in ['bash', 'sha256sum', 'mkdir', 'cp', 'chmod', 'mktemp', 'mv',
-                 'rm', 'ln', 'install', 'dirname', 'update-desktop-database']:
+                 'rm', 'ln', 'install', 'dirname', 'find', 'sort', 'xargs', 'update-desktop-database']:
         executable = shutil.which(name)
         if executable:
             (tools/name).symlink_to(executable)
@@ -57,6 +57,7 @@ def main():
                                     env=env, stdout=log, stderr=log)
         assert (result.returncode == 0) == success, (result.returncode, root)
 
+    subprocess.run([str(tools/'bash'), str(bundle/'install.sh'), '--verify'], cwd=root, env=env, check=True)
     install(bundle, prefix)
     native = prefix/'bin/codex-thread-studio-gnome'
     first = native.resolve(strict=True).parent
@@ -76,6 +77,23 @@ def main():
     if (changed/'d2').exists():
         (changed/'d2').unlink()
     subprocess.run(['bash', str(repo/'scripts/package-gnome-checksums.sh'), str(changed)], check=True)
+    rejected = root/'must not be created'
+    for name in ['d2', 'licenses/extra notice']:
+        extra = changed/name
+        extra.write_text('Unlisted file')
+        install(changed, rejected, success=False)
+        assert not rejected.exists()
+        extra.unlink()
+    extra = changed/'unexpected link'
+    extra.symlink_to('README.txt')
+    install(changed, rejected, success=False)
+    assert not rejected.exists()
+    extra.unlink()
+    extra = first/'unexpected file'
+    extra.write_text('Unlisted installed file')
+    install(bundle, prefix, success=False)
+    assert native.resolve().parent == first
+    extra.unlink()
     install(changed, prefix)
     second = native.resolve(strict=True).parent
     assert second != first and not (second/'d2').exists(), 'Update retained a stale optional engine'
@@ -84,17 +102,68 @@ def main():
         assert sha(prefix/'bin'/name) == digest, 'Installer overwrote an unrelated executable'
     (changed/'README.txt').unlink()
     (changed/'README.txt').write_text('Unverified modification.\n')
-    rejected = root/'must not be created'
     install(changed, rejected, success=False)
     assert not rejected.exists(), 'Corrupt bundle changed the installation prefix'
     assert not list((prefix/'libexec/codex-thread-studio-gnome').glob('.install.*'))
     subprocess.run(['sha256sum', '--check', '--strict', '--quiet', 'SHA256SUMS'], cwd=bundle, check=True)
+    # Repackage this same output with all optional runtime downloads disabled.
+    # Refuse unrelated files, preserve the last good package on a late failure,
+    # and never carry an old engine or its notices into a successful rebuild.
+    output = root/'build output'
+    shutil.copytree(bundle, output, copy_function=immutable_copy, ignore=shutil.ignore_patterns('review'))
+    for name in ['d2', 'plantuml.jar', 'libpdfium.so', 'licenses/pdfium/old notice']:
+        path = output/name
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('Previous build')
+            if name == 'd2':
+                path.chmod(0o755)
+    subprocess.run(['bash', str(repo/'scripts/package-gnome-checksums.sh'), str(output)], check=True)
+    manifest = sha(output/'SHA256SUMS')
+    package = ['bash', str(repo/'scripts/package-gnome.sh'), str(bundle/'codex-thread-studio-gnome'),
+               str(bundle/'codex-thread-studio-gateway'), str(output), str(bundle)]
+    offline = dict(os.environ, STUDIO_GNOME_RUNTIME_CACHE='', STUDIO_GNOME_SKIP_DIAGRAM_DOWNLOAD='1', STUDIO_GNOME_SKIP_PDF_DOWNLOAD='1')
+    marker = output/'keep me'
+    marker.write_text('Unrelated')
+    assert subprocess.run(package, env=offline, capture_output=True).returncode != 0
+    assert marker.read_text() == 'Unrelated'
+    marker.unlink()
+    # Fail in the download step after copying the native executables.
+    curl = tools/'curl'
+    curl.write_text('#!/bin/sh\nexit 42\n')
+    curl.chmod(0o755)
+    failed_env = dict(offline, STUDIO_GNOME_SKIP_PDF_DOWNLOAD='0',
+                      PATH=str(tools)+os.pathsep+os.environ['PATH'])
+    failed = subprocess.run(package, env=failed_env, capture_output=True)
+    assert failed.returncode == 42 and sha(output/'SHA256SUMS') == manifest
+    cache = root/'runtime cache'
+    cache.mkdir()
+    archive = b'known runtime'
+    digest = hashlib.sha256(archive).hexdigest()
+    cached = cache/digest
+    cached.write_bytes(archive)
+    download = ['bash', str(repo/'scripts/download-gnome-runtime.sh'),
+                'https://example.invalid/runtime', digest, str(root/'download')]
+    blocked = dict(failed_env, STUDIO_GNOME_RUNTIME_CACHE=str(cache))
+    subprocess.run(download, env=blocked, check=True, capture_output=True)
+    assert (root/'download').read_bytes() == archive
+    cached.write_bytes(b'corrupt')
+    assert subprocess.run(download, env=blocked, capture_output=True).returncode == 42
+    subprocess.run(['bash', str(output/'install.sh'), '--verify'], check=True)
+    subprocess.run(package, env=offline, check=True, capture_output=True)
+    for name in ['d2', 'plantuml.jar', 'libpdfium.so', 'licenses/pdfium', 'licenses/d2']:
+        assert not (output/name).exists(), name
+    assert not list(root.glob('.studio-package.*'))
+    subprocess.run(['bash', str(output/'install.sh'), '--verify'], check=True)
     validator = shutil.which('desktop-file-validate')
     if validator:
         subprocess.run([validator, str(prefix/'share/applications/io.github.messon007.codexthreadstudio.Gnome.desktop')], check=True)
     result = dict(ok=True, standaloneInstall=True, installerNeedsNoPython=True,
                   privateSiblings=True, unrelatedToolsRetained=True, reinstallReusesVersion=True,
                   updateRetainsOldVersion=True, noStaleOptionalRuntime=True, corruptionRejected=True,
+                  verifiedCacheHit=True, damagedCacheRejected=True,
+                  failedBuildPreserved=True, cleanRebuild=True, unrelatedFilesPreserved=True,
+                  extrasRejected=True, linksRejected=True, existingExtrasRejected=True,
                   desktopEntryValidated=bool(validator), originalBundleUnchanged=True, artifacts=str(root))
     (root/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(result))

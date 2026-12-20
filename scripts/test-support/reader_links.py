@@ -15,7 +15,7 @@ NOTES = '# Verification\n\n## Details\n\nEarlier checks.\n\n## Details\n\nReleas
 
 def check(root, bundle, client, owned, keys, focus, shot, composer, click, chinese):
     labels = {
-        'Back to index.md': '返回 index.md', 'Preview': '预览', 'Edit': '编辑',
+        'Back to index.md': '返回 index.md', 'Preview': '预览', 'Edit': '编辑', 'Source': '源码',
         'Close document': '关闭文档', 'Reload saved document': '重新加载已保存的文档',
         'Unsaved': '未保存', 'Cancel': '取消', 'Discard': '放弃', 'Save': '保存',
         'Document fragment target is unavailable': '找不到文档中的链接目标',
@@ -216,4 +216,99 @@ def check(root, bundle, client, owned, keys, focus, shot, composer, click, chine
     shot('revised')
     client.click(tr('Close document'))
     client.wait('reader closed', lambda: not visible('Close document'))
+    # Scroll a read-only source view without moving the insertion mark.
+    # On returning to Preview we should see the heading of the page we read.
+    sections = base/'chapters.md'
+    source = ''.join(f'## Section {i:02} 安装与验证\n\n' +
+                     ''.join(f'Check {i:02}.{j:02} 结果记录\n\n' for j in range(14))
+                     for i in range(6))
+    sections.write_text(source)
+    launch(sections)
+    preview('Check 00.00')
+    mode('Source')
+    raw = client.wait('source chapters', lambda: client.find(lambda n: n.get_role_name() == 'text'
+                      and client.showing(n) and client.contents(n) == source))
+    time.sleep(.35)
+    start = text.get_character_extents(raw.get_text_iface(), 4, coords)
+    click(client, owned, start, 272)
+    mark = caret(raw)
+    for _ in range(22):
+        owned.call('NotifyPointerAxisDiscrete', owned.GLib.Variant('(ui)', (0, 1)))
+        time.sleep(.045)
+    time.sleep(.55)
+    viewport = raw.get_component_iface().get_extents(coords)
+    def glyph_y(node, offset):
+        return text.get_character_extents(node.get_text_iface(), offset, coords).y
+    assert caret(raw) == mark and glyph_y(raw, mark) < viewport.y, mark
+    rows = [i+1 for i, line in enumerate(source.splitlines()) if line
+            and viewport.y <= glyph_y(raw, source.index(line)) < viewport.y+viewport.height]
+    assert rows and rows[0] > 30, rows
+    def current_footer():
+        label = client.find(lambda n: n.get_role_name() == 'label' and client.showing(n)
+                            and (' 行 · ' if chinese else ' lines · ') in n.get_name())
+        return label.get_name() if label else ''
+
+    def footer_at(line, total, dirty=False):
+        value = current_footer()
+        suffix = f' · 第 {line} 行' if chinese else f' · Line {line}'
+        if dirty:
+            suffix += ' · ' + tr('Unsaved')
+        if value.startswith(f'{total} 行 · ' if chinese else f'{total} lines · ') and value.endswith(suffix):
+            return value
+    footer = current_footer()
+    shot('source-wheel')
+    mode('Preview')
+    page = preview('Check 00.00')
+    time.sleep(.55)
+    header = client.contents(page)[caret(page):].splitlines()[0]
+    observed('sourceWheel', dict(mark=mark, rows=rows, footer=footer, header=header))
+    shot('source-preview')
+    valid = [line for line in range(rows[0]-1, rows[-1]+2)
+             if footer.endswith(f' · 第 {line} 行' if chinese else f' · Line {line}')]
+    assert valid, report
+    expected = next(line[3:] for line in reversed(source.splitlines()[:valid[0]]) if line.startswith('## '))
+    assert header == expected and header.startswith('Section ') and not header.startswith('Section 00'), report
+    bounds = page.get_component_iface().get_extents(coords)
+    assert bounds.y <= glyph_y(page, caret(page)) < bounds.y + bounds.height, report
+    mode('Source')
+    raw = client.wait('source after preview', lambda: client.find(lambda n:
+                      n.get_role_name() == 'text' and client.showing(n) and client.contents(n) == source))
+    first = source[:source.index('## ' + header)].count('\n') + 1
+    total = source.count('\n') + 1
+    client.wait('return to section source', lambda: footer_at(first, total))
+    time.sleep(.5)
+    offset = source.index('Check ' + header.split()[1] + '.03') + 2
+    click(client, owned, text.get_character_extents(raw.get_text_iface(), offset, coords), 272)
+    line = source[:offset].count('\n') + 1
+    observed('sourceClick', client.wait('source caret footer', lambda: footer_at(line, total)))
+    mode('Edit')
+    expected_page = ''.join(source.splitlines(keepends=True)[line-1:])
+    edit = client.wait('edit at clicked line', lambda: client.find(lambda n:
+        n.get_role_name() == 'text' and client.showing(n) and n.get_state_set().contains(role.EDITABLE)
+        and client.contents(n) == expected_page))
+    saved = client.contents(edit)
+    offset = saved.index('\n') + 1
+    assert text.set_caret_offset(edit.get_text_iface(), offset)
+    observed('editCaret', client.wait('edit caret footer', lambda: footer_at(line+1, total)))
+    extra = '测试 notes\n'
+    assert client.api.EditableText.insert_text(edit.get_editable_text_iface(), offset, extra, len(extra.encode()))
+    assert text.set_caret_offset(edit.get_text_iface(), offset+len(extra))
+    observed('dirtyLine', client.wait('dirty live lines', lambda: footer_at(line+2, total+1, True)))
+    shot('edit-line')
+    mode('Source')
+    client.wait('saved source while dirty', lambda: client.find(lambda n: n.get_role_name() == 'text'
+                and client.showing(n) and client.contents(n) == source))
+    assert sections.read_text() == source
+    mode('Edit')
+    edit = client.wait('edit retained', lambda: client.find(lambda n: n.get_role_name() == 'text'
+                  and client.showing(n) and client.contents(n) == saved[:offset]+extra+saved[offset:]))
+    action = edit.get_action_iface()
+    names = [client.api.Action.get_action_name(action, i) for i in range(client.api.Action.get_n_actions(action))]
+    assert client.api.Action.do_action(action, names.index('text.undo'))
+    client.wait('original line count after undo', lambda: client.contents(edit) == saved
+                and footer_at(line+1, total))
+    observed('undoAfterSource', True)
+    assert sections.read_text() == source and client.contents(composer) == 'interface review'
+    client.click(tr('Close document'))
+    client.wait('chapters closed', lambda: not visible('Close document'))
     observed('ok', True)

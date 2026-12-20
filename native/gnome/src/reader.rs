@@ -318,6 +318,9 @@ pub struct Reader {
     source_view: sourceview::View,
     source_scroll: gtk::ScrolledWindow,
     source_layout: Rc<crate::viewport::FrameUpdate>,
+    // During reveal GTK may still report the previous page's viewport.
+    source_revealing: Cell<bool>,
+    saved_edit_lines: Cell<usize>,
     edit_view: sourceview::View,
     source_line: Rc<Cell<usize>>,
     edit_line: Rc<Cell<usize>>,
@@ -1258,6 +1261,8 @@ impl Reader {
             source_view,
             source_scroll,
             source_layout,
+            source_revealing: Cell::new(false),
+            saved_edit_lines: Cell::new(1),
             edit_view,
             source_line,
             edit_line,
@@ -1280,7 +1285,7 @@ impl Reader {
             selection: RefCell::new(Vec::new()),
             selection_clock: Rc::new(Cell::new(0)),
         });
-        reader.watch_preview_position();
+        reader.watch_reading_position();
         let weak = Rc::downgrade(&reader);
         query_button.connect_clicked(move |_| {
             if let Some(reader) = weak.upgrade() {
@@ -2478,6 +2483,7 @@ impl Reader {
                 buffer.place_cursor(&buffer.start_iter());
                 self.edit_view
                     .scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.0);
+                self.saved_edit_lines.set(buffer.line_count() as usize);
                 buffer.set_enable_undo(true);
                 buffer.set_modified(false);
                 let mut state = self.state.borrow_mut();
@@ -2490,6 +2496,8 @@ impl Reader {
                 self.rebuild_edit_marks();
             }
             Reply::Saved(page) => {
+                self.saved_edit_lines
+                    .set(self.edit_view.buffer().line_count() as usize);
                 self.invalidate_search();
                 let warning = page.warning.clone();
                 let (close, quit) = {
@@ -2590,6 +2598,7 @@ impl Reader {
     fn apply_source_window(self: &Rc<Self>, window: SourceWindow, line: usize) {
         self.marks.clear();
         self.source_layout.clear();
+        self.source_revealing.set(true);
         self.source_scroll
             .set_vscrollbar_policy(gtk::PolicyType::External);
         self.source_line.set(window.line);
@@ -2638,7 +2647,14 @@ impl Reader {
             self.sync_modes();
             return;
         }
-        let line = self.current_line();
+        // Preserve a return to an existing edit buffer, including its undo
+        // history. A fresh edit opens where the user is reading.
+        let line =
+            if mode == Mode::Edit && self.source_mode() && self.state.borrow().editor.is_some() {
+                self.source_line.get() + Self::caret_line(&self.source_view)
+            } else {
+                self.current_line()
+            };
         let (source, source_context) = if mode == Mode::Source {
             let state = self.state.borrow();
             state.index.as_ref().map_or((None, None), |index| {
@@ -2812,6 +2828,11 @@ impl Reader {
         (height * 0.12).min(96.0)
     }
 
+    fn caret_line(view: &sourceview::View) -> usize {
+        let buffer = view.buffer();
+        buffer.iter_at_mark(&buffer.get_insert()).line() as usize
+    }
+
     fn current_line(&self) -> usize {
         self.position_line(false)
     }
@@ -2847,25 +2868,21 @@ impl Reader {
                 }
             }
         }
-        let view = match state.mode {
-            Mode::Source => Some((&self.source_view, self.source_line.get())),
-            Mode::Edit => Some((&self.edit_view, self.edit_line.get())),
-            _ => None,
+        // A newly loaded page can still have the previous allocation. Edit
+        // follows the insertion point except when recording a reading visit.
+        let (view, base, sample) = match state.mode {
+            Mode::Source => (
+                &self.source_view,
+                self.source_line.get(),
+                !self.source_revealing.get(),
+            ),
+            Mode::Edit => (&self.edit_view, self.edit_line.get(), for_visit),
+            Mode::Preview => return state.line,
         };
-        if let Some((view, base)) = view {
-            // For history, sample the visible text. A mode switch instead
-            // follows the explicit insertion point, even while GTK is still
-            // scrolling there. Picking another source window here would
-            // replace the saved editor buffer and erase its undo history.
-            let iter = if for_visit {
-                Self::reading_iter(view.upcast_ref())
-            } else {
-                let buffer = view.buffer();
-                buffer.iter_at_mark(&buffer.get_insert())
-            };
-            base + iter.line() as usize
+        base + if sample {
+            Self::reading_iter(view.upcast_ref()).line() as usize
         } else {
-            state.line
+            Self::caret_line(view)
         }
     }
 
@@ -3588,7 +3605,18 @@ impl Reader {
         self.query.replace(Some(query));
     }
 
-    fn bind_position(&self, index: &Index, line: usize, dirty: bool) {
+    fn bind_position(&self, index: &Index, line: usize, state: &State) {
+        // The editor only owns a bounded page. Use its logical line delta
+        // without scanning the page or mutating the saved index.
+        let lines = if state.mode == Mode::Edit && state.dirty {
+            index
+                .source_lines
+                .saturating_add(self.edit_view.buffer().line_count() as usize)
+                .saturating_sub(self.saved_edit_lines.get())
+                .max(1)
+        } else {
+            index.source_lines
+        };
         self.footer_line.set(Some(line));
         // Match Files at kB and above. The byte symbol also stays
         // correct when Studio's language differs from the OS locale.
@@ -3602,17 +3630,17 @@ impl Reader {
             "label",
             "{lines} lines · {size} · Line {line}",
             &[
-                ("lines", &index.source_lines.to_string()),
+                ("lines", &lines.to_string()),
                 ("size", &size),
                 ("line", &line.to_string()),
             ],
-            if dirty { &["Unsaved"] } else { &[] },
+            if state.dirty { &["Unsaved"] } else { &[] },
         );
     }
 
     // Coalesce scroll events after GTK has laid out the text. Reuse the
     // same source mapping as Back without changing navigation or edit state.
-    fn watch_preview_position(self: &Rc<Self>) {
+    fn watch_reading_position(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let frame = crate::viewport::FrameUpdate::new(Rc::new(move |_| {
             let Some(reader) = weak.upgrade() else { return };
@@ -3620,32 +3648,51 @@ impl Reader {
             let Some(index) = state.index.as_ref() else {
                 return;
             };
-            if state.mode != Mode::Preview
-                || state.busy
-                || state.locating_quote
-                || reader.footer_line.get().is_none()
-                || reader.flow_scroll.borrow().is_some()
-                || !reader
-                    .flow_preview
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|v| v.widget.is_mapped())
-            {
+            if state.busy || state.locating_quote || reader.footer_line.get().is_none() {
                 return;
+            }
+            let mapped = match state.mode {
+                Mode::Preview => {
+                    reader.flow_scroll.borrow().is_none()
+                        && reader
+                            .flow_preview
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|v| v.widget.is_mapped())
+                }
+                Mode::Source => reader.source_view.is_mapped(),
+                Mode::Edit => reader.edit_view.is_mapped(),
+            };
+            if !mapped {
+                return;
+            }
+            if state.mode == Mode::Source {
+                reader.source_revealing.set(false);
             }
             let line = reader.current_line();
             if reader.footer_line.get() != Some(line) {
-                reader.bind_position(index, line, state.dirty);
+                reader.bind_position(index, line, &state);
             }
         }));
-        let widget = self.preview_scroll.downgrade();
-        self.preview_scroll
-            .vadjustment()
-            .connect_value_changed(move |_| {
+        for scroll in [&self.preview_scroll, &self.source_scroll] {
+            let widget = scroll.downgrade();
+            let frame = frame.clone();
+            scroll.vadjustment().connect_value_changed(move |_| {
                 if let Some(widget) = widget.upgrade() {
                     frame.queue(&widget);
                 }
             });
+        }
+        for view in [&self.source_view, &self.edit_view] {
+            let widget = view.downgrade();
+            let frame = frame.clone();
+            view.buffer().connect_cursor_position_notify(move |_| {
+                if let Some(widget) = widget.upgrade() {
+                    frame.queue(&widget);
+                }
+            });
+        }
+        self.source_view.connect_map(move |view| frame.queue(view));
     }
 
     fn update(&self) {
@@ -3719,7 +3766,12 @@ impl Reader {
         self.modes[2].set_sensitive(available && loaded && !state.busy && !state.read_only);
         let (before, after) = if let Some(index) = &state.index {
             if !state.busy {
-                self.bind_position(index, state.line, state.dirty);
+                let line = if state.mode == Mode::Preview {
+                    state.line
+                } else {
+                    self.current_line()
+                };
+                self.bind_position(index, line, &state);
             }
             if state.mode == Mode::Preview {
                 if let Some(table) = index

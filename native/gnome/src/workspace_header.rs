@@ -40,6 +40,47 @@ pub fn close_button() -> gtk::Button {
         .upcast()
 }
 
+/// Capture handlers must leave candidate navigation to the input method.
+pub fn search_preedit(entry: &gtk::SearchEntry) -> std::rc::Rc<std::cell::Cell<bool>> {
+    let composing = std::rc::Rc::new(std::cell::Cell::new(false));
+    if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+        let active = composing.clone();
+        text.connect_preedit_changed(move |_, s| active.set(!s.is_empty()));
+    }
+    composing
+}
+
+pub fn step_result(current: u32, count: u32, forward: bool) -> Option<u32> {
+    if count == 0 {
+        return None;
+    }
+    Some(if current >= count {
+        if forward {
+            0
+        } else {
+            count - 1
+        }
+    } else if forward {
+        (current + 1) % count
+    } else if current == 0 {
+        count - 1
+    } else {
+        current - 1
+    })
+}
+
+#[test]
+fn keyboard_result_navigation_wraps_without_a_selection() {
+    let none = gtk::INVALID_LIST_POSITION;
+    assert_eq!(step_result(none, 0, true), None);
+    assert_eq!(step_result(none, 3, true), Some(0));
+    assert_eq!(step_result(none, 3, false), Some(2));
+    assert_eq!(step_result(0, 3, false), Some(2));
+    assert_eq!(step_result(2, 3, true), Some(0));
+    assert_eq!(step_result(0, 1, true), Some(0));
+    assert_eq!(step_result(1, 3, false), Some(0));
+}
+
 /// The focused pane owns Ctrl+F. Leave combinations such as the global
 /// Ctrl+Shift+F and unrelated accelerators to the window.
 pub fn bind_find(pane: &impl IsA<gtk::Widget>, open: impl Fn() + 'static) {

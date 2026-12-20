@@ -507,6 +507,108 @@ def outline_visit(root, bundle, client, titles, visible, select, composer, shot,
           client.contents(composer()) == 'Check release readiness')
     shot('jumped')
 
+    def visible_in_preview(needle):
+        view = visible('Preview', 'text')
+        if not view:
+            return False
+        offset = (client.contents(view) or '').find(needle)
+        if offset < 0:
+            return False
+        coords = client.api.CoordType.WINDOW
+        text = view.get_text_iface()
+        viewport = view.get_component_iface().get_extents(coords)
+        for index in (offset, offset + len(needle) - 1):
+            glyph = client.api.Text.get_character_extents(text, index, coords)
+            if not (glyph.height > 0 and viewport.y <= glyph.y
+                    and glyph.y + glyph.height <= viewport.y + viewport.height):
+                return False
+        return True
+
+    def at_line(line):
+        return client.find(lambda n: client.showing(n) and (n.get_name() or '').endswith(f'Line {line}'))
+
+    def focused(node):
+        if node is None:
+            return False
+        node.clear_cache()
+        return node.get_state_set().contains(client.api.StateType.FOCUSED)
+
+    client.click('Table of contents')
+    field = client.wait('return to filter', contents_entry)
+    client.wait('section filter focused', lambda: focused(field))
+    client.edit(field, 'no such heading')
+    client.wait('no target', lambda: visible('No matching sections', 'label'))
+    keys([0xff0d])
+    check('no match leaves the document and focus alone', focused(field) and at_line(291))
+    client.edit(field, ' PHASE 42 ')
+    client.wait('matched child and parent', lambda: visible('Phase 42', 'label')
+                and visible('Deployment review', 'label'))
+    check('filtering alone does not jump', at_line(291))
+    keys([0xff0d])
+    client.wait('Enter goes to child line 167, not the context parent', lambda: at_line(167), seconds=5)
+    check('filter Enter retains filter and draft', focused(field) and client.contents(field) == ' PHASE 42 '
+          and client.contents(composer()) == 'Check release readiness')
+    shot('filter-enter')
+    keys([0xff1b])
+    client.wait('return to Contents button', lambda: not contents_entry() and focused(visible('Table of contents', 'button')))
+    client.wait('visible chapter and paragraph', lambda: visible_in_preview('Phase 42')
+                and visible_in_preview('Ready for check 42'), seconds=5)
+    check('heading and body visible after Escape', at_line(167))
+    shot('chapter')
+    keys([0xffe3, ord('f')])
+    field = client.wait('restore exact query', entry)
+    client.wait('find selects old query', lambda: focused(field)
+                and client.api.Text.get_n_selections(field.get_text_iface()) == 1, seconds=4)
+    selection = client.api.Text.get_selection(field.get_text_iface(), 0)
+    check('Ctrl+F selects the complete literal query', client.contents(field) == query
+          and (selection.start_offset, selection.end_offset) == (0, len(query)))
+    client.edit(field, 'no such result')
+    keys([0xff0d])
+    client.wait('no results', lambda: visible('No matches found', 'label'))
+    keys([0xff54])
+    check('empty search cannot reopen a stale hit', focused(field) and at_line(167) and not hit(5))
+    client.edit(field, 'Ready for check')
+    keys([0xff0d])
+    client.wait('result rows', lambda: hit(5) and hit(9))
+    check('submitting search does not move the document', at_line(167))
+
+    def selected_match(line):
+        button = hit(line)
+        if not button:
+            return False
+        parent = button.get_parent()
+        parent.clear_cache()
+        bounds = button.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+        return (parent.get_state_set().contains(client.api.StateType.SELECTED)
+                and 100 < bounds.y and bounds.y + bounds.height < 1000)
+
+    # Keep pointer hover distinct from keyboard selection in the captures.
+    pointer(client, owned, field.get_component_iface().get_extents(client.api.CoordType.WINDOW),
+            0x110, hover_only=True)
+    client.wait('first result selected', lambda: selected_match(5))
+    keys([0xff52])
+    client.wait('Up reveals last result', lambda: selected_match(321), seconds=5)
+    check('wrap to last result retains entry focus', focused(field) and at_line(167))
+    shot('search-end')
+    keys([0xff54])
+    client.wait('Down reveals first result', lambda: selected_match(5), seconds=5)
+    keys([0xff54])
+    client.wait('Down highlights second result', lambda: selected_match(9))
+    check('wrap and selection keep document still', focused(field) and at_line(167))
+    shot('search-selected')
+    switch('other', '')
+    switch('target', 'Check release readiness')
+    client.wait('restored second result', lambda: entry() and selected_match(9) and at_line(167))
+    field = entry()
+    pointer(client, owned, field.get_component_iface().get_extents(client.api.CoordType.WINDOW), 0x110)
+    client.wait('returned query', lambda: focused(field) and selected_match(9))
+    check('session restores the selected result', client.contents(field) == 'Ready for check')
+    keys([0xff0d])
+    client.wait('Enter opens second result', lambda: not entry() and at_line(9), seconds=5)
+    client.wait('visible second result in document', lambda: visible_in_preview('Ready for check 02'), seconds=5)
+    check('second result activated and draft intact', client.contents(composer()) == 'Check release readiness')
+    shot('search-enter')
+
 
 def seed_favorites(root, bundle, fixture, titles):
     gateway = fixture.Gateway(bundle / 'codex-thread-studio-gateway', root, 'codex')

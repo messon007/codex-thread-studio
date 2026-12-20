@@ -53,6 +53,12 @@ impl ListPosition {
             .unwrap_or_else(|| self.adjustment.value())
     }
 
+    pub(crate) fn reveal(&self, top: f64, bottom: f64) {
+        self.pending.set(None);
+        self.frame.clear();
+        self.adjustment.clamp_page(top, bottom);
+    }
+
     pub(crate) fn reset(&self) {
         self.pending.set(None);
         self.frame.clear();

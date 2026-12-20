@@ -173,6 +173,19 @@ pub struct Index {
     pub tables: Vec<Table>,
 }
 
+#[derive(Default)]
+pub struct HeadingFilter {
+    visible: Vec<bool>,
+    /// Position in the filtered model, excluding context-only ancestors as targets.
+    pub first: Option<u32>,
+}
+
+impl HeadingFilter {
+    pub fn shows(&self, row: usize) -> bool {
+        self.visible.is_empty() || self.visible[row]
+    }
+}
+
 impl Index {
     pub fn fragment_line(&self, fragment: &str) -> Option<usize> {
         self.fragments.get(fragment).copied().or_else(|| {
@@ -183,19 +196,27 @@ impl Index {
 
     // Match the Web outline. Propagating matches upwards in reverse order
     // includes ancestors once, regardless of repeated labels or skipped levels.
-    pub fn filter_headings(&self, filter: &str) -> Vec<bool> {
+    pub fn filter_headings(&self, filter: &str) -> HeadingFilter {
         let needle = filter.trim().to_lowercase();
         if needle.is_empty() {
-            return Vec::new();
+            return HeadingFilter {
+                visible: Vec::new(),
+                first: (!self.toc.is_empty()).then_some(0),
+            };
         }
+        let mut first = None;
         let mut visible = vec![false; self.heading_keys.len()];
         for (i, (label, parent)) in self.heading_keys.iter().enumerate().rev() {
-            visible[i] |= label.contains(&needle);
+            if label.contains(&needle) {
+                visible[i] = true;
+                first = Some(i);
+            }
             if let Some(parent) = parent {
                 visible[*parent] |= visible[i];
             }
         }
-        visible
+        let first = first.map(|i| visible[..i].iter().filter(|&&v| v).count() as u32);
+        HeadingFilter { visible, first }
     }
 
     fn validate(mut self) -> Result<Self, String> {
@@ -1440,15 +1461,26 @@ mod tests {
             "tables":[]});
         let index = decode::<Index>(raw).unwrap().validate().unwrap();
         assert_eq!(
-            index.filter_headings(" 检查 a "),
+            index.filter_headings(" 检查 a ").visible,
             [true, true, true, false, true, true, false]
         );
         assert_eq!(
-            index.filter_headings("Setup"),
+            index.filter_headings("Setup").visible,
             [true, true, false, true, false, false, false]
         );
-        assert_eq!(index.filter_headings("missing"), [false; 7]);
-        assert!(index.filter_headings(" ").is_empty());
+        assert_eq!(index.filter_headings("missing").visible, [false; 7]);
+        assert!(index.filter_headings(" ").visible.is_empty());
+        for (query, position) in [
+            (" 检查 a ", Some(2)),
+            ("Setup", Some(1)),
+            ("End", Some(1)),
+            ("Build", Some(0)),
+            ("e", Some(0)),
+            ("missing", None),
+            (" ", Some(0)),
+        ] {
+            assert_eq!(index.filter_headings(query).first, position, "{query}");
+        }
     }
 
     #[test]

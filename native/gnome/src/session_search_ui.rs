@@ -252,11 +252,7 @@ impl Search {
     }
 
     fn connect_navigation(self: &Rc<Self>) {
-        let composing = Rc::new(Cell::new(false));
-        if let Some(text) = self.entry.delegate().and_downcast::<gtk::Text>() {
-            let active = composing.clone();
-            text.connect_preedit_changed(move |_, s| active.set(!s.is_empty()));
-        }
+        let composing = crate::workspace_header::search_preedit(&self.entry);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -274,15 +270,12 @@ impl Search {
                     search.escape();
                 }
                 Key::Up | Key::Down if state.is_empty() && search.results.is_visible() => {
-                    let count = search.model.n_items();
-                    if count == 0 {
+                    let Some(index) = crate::workspace_header::step_result(
+                        search.selection.selected(),
+                        search.model.n_items(),
+                        key == Key::Down,
+                    ) else {
                         return glib::Propagation::Proceed;
-                    }
-                    let current = search.selection.selected().min(count - 1);
-                    let index = if key == Key::Down {
-                        (current + 1) % count
-                    } else {
-                        (current + count - 1) % count
                     };
                     search.selection.set_selected(index);
                     search

@@ -117,6 +117,7 @@ struct OutlineVisit {
     heading: Option<u32>,
     headings_y: f64,
     hits_y: f64,
+    selected_hit: Option<i32>,
     table: Option<(usize, usize)>,
 }
 
@@ -175,6 +176,7 @@ struct State {
     anchor_line: usize,
     exact_preview: bool,
     hits_y: f64,
+    selected_hit: Option<i32>,
     search_submitted: bool,
     search_table: Option<(usize, crate::document::TableSearch)>,
     table_filters: lru::LruCache<usize, Vec<usize>>,
@@ -225,6 +227,7 @@ impl Default for State {
             anchor_line: 1,
             exact_preview: false,
             hits_y: 0.0,
+            selected_hit: None,
             search_submitted: false,
             search_table: None,
             returning_tables: HashMap::new(),
@@ -310,7 +313,7 @@ pub struct Reader {
     heading_selection: gtk::SingleSelection,
     heading_index: Rc<RefCell<Option<Arc<Index>>>>,
     heading_filter: gtk::CustomFilter,
-    heading_matches: Rc<RefCell<Vec<bool>>>,
+    heading_matches: Rc<RefCell<crate::document::HeadingFilter>>,
     heading_scroll: ListPosition,
     hits_scroll: ListPosition,
     search: gtk::SearchEntry,
@@ -1087,16 +1090,16 @@ impl Reader {
         let search = drawer_entry("Search exact source text");
         let filter = drawer_entry("Filter sections…");
         let headings = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let heading_matches = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let heading_matches = Rc::new(RefCell::new(crate::document::HeadingFilter::default()));
         let heading_filter = gtk::CustomFilter::new({
             let matches = heading_matches.clone();
             move |object| {
-                let matches = matches.borrow();
-                matches.is_empty()
-                    || matches[*object
+                matches.borrow().shows(
+                    *object
                         .downcast_ref::<glib::BoxedAnyObject>()
                         .unwrap()
-                        .borrow::<usize>()]
+                        .borrow::<usize>(),
+                )
             }
         });
         let filtered =
@@ -1386,21 +1389,16 @@ impl Reader {
         // click on the same heading or Enter from the keyboard.
         heading_view.connect_activate(move |_, position| {
             let Some(reader) = weak.upgrade() else { return };
-            if let Some(item) = reader
-                .heading_selection
-                .item(position)
-                .and_downcast::<glib::BoxedAnyObject>()
-            {
-                let row = *item.borrow::<usize>();
-                let line = reader
-                    .heading_index
-                    .borrow()
-                    .as_ref()
-                    .and_then(|i| i.toc.get(row))
-                    .map(|h| h.line);
-                if let Some(line) = line {
-                    reader.navigate(Navigation::Line(line));
-                }
+            reader.activate_heading(position);
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.filter.connect_activate(move |_| {
+            let Some(reader) = weak.upgrade() else { return };
+            let first = reader.heading_matches.borrow().first;
+            if let Some(position) = first.filter(|&p| p < reader.heading_selection.n_items()) {
+                reader.heading_selection.set_selected(position);
+                heading_view.scroll_to(position, gtk::ListScrollFlags::NONE, None);
+                reader.activate_heading(position);
             }
         });
         let weak = Rc::downgrade(&reader);
@@ -1425,7 +1423,14 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.search.connect_activate(move |entry| {
             if let Some(reader) = weak.upgrade() {
-                if !entry.text().is_empty() {
+                if let Some(button) = reader
+                    .search_rows
+                    .selected_row()
+                    .and_then(|row| row.child())
+                    .and_downcast::<gtk::Button>()
+                {
+                    button.emit_clicked();
+                } else if !entry.text().is_empty() {
                     reader.state.borrow_mut().search_submitted = true;
                     if reader.state.borrow().index.is_some() {
                         reader.submit_search();
@@ -1433,20 +1438,48 @@ impl Reader {
                 }
             }
         });
+        let composing = crate::workspace_header::search_preedit(&reader.search);
+        let filtering = crate::workspace_header::search_preedit(&reader.filter);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&reader);
+        let preedit = composing.clone();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            use gtk::gdk::Key;
+            if matches!(key, Key::Up | Key::Down)
+                && (state & gtk::accelerator_get_default_mod_mask()).is_empty()
+                && !preedit.get()
+            {
+                // Don't let GTK move focus out of an empty or pending list.
+                if let Some(reader) = weak.upgrade() {
+                    reader.step_match(key == Key::Down);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        reader.search.add_controller(keys);
+        let weak = Rc::downgrade(&reader);
+        crate::workspace_header::bind_find(&reader.widget, move || {
+            if let Some(reader) = weak.upgrade() {
+                reader.show_drawer(Drawer::Search, true);
+                reader.search.select_region(0, -1);
+            }
+        });
         connect_edits(&reader);
         let shortcuts = gtk::EventControllerKey::new();
         shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&reader);
-        shortcuts.connect_key_pressed(move |_, key, _, modifiers| {
+        shortcuts.connect_key_pressed(move |_, key, _, _| {
             let Some(reader) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if key == gtk::gdk::Key::Escape && reader.active_drawer().is_some() {
+            if key == gtk::gdk::Key::Escape
+                && reader.active_drawer().is_some()
+                && !composing.get()
+                && !filtering.get()
+            {
                 reader.close_drawer();
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::Key::f && modifiers == gtk::gdk::ModifierType::CONTROL_MASK {
-                reader.show_drawer(Drawer::Search, true);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -1801,6 +1834,7 @@ impl Reader {
             if pending.outline.query != text.as_str() || !state.search_submitted {
                 pending.outline.query = text.to_string();
                 pending.outline.hits_y = 0.0;
+                pending.outline.selected_hit = None;
                 pending.outline.table = None;
             }
             pending.outline.submitted = state.search_submitted;
@@ -2223,7 +2257,9 @@ impl Reader {
                     if self.state.borrow().search_submitted
                         && self.search.text().as_str() == saved.query
                     {
-                        self.state.borrow_mut().hits_y = saved.hits_y;
+                        let mut state = self.state.borrow_mut();
+                        state.hits_y = saved.hits_y;
+                        state.selected_hit = saved.selected_hit;
                         matched_table = saved.table;
                     }
                 }
@@ -2563,13 +2599,22 @@ impl Reader {
                         .css_classes(["dim-label"])
                         .build();
                     crate::i18n_ui::bind(&empty, "label", "No matches found");
-                    self.search_rows.append(&empty);
+                    let row = gtk::ListBoxRow::builder()
+                        .selectable(false)
+                        .activatable(false)
+                        .child(&empty)
+                        .build();
+                    self.search_rows.append(&row);
                 }
                 for hit in hits {
                     let button = gtk::Button::builder()
                         .child(
                             &gtk::Label::builder()
-                                .label(format!("{} · {}", hit.line, hit.preview))
+                                .label(format!(
+                                    "{} · {}",
+                                    hit.line,
+                                    hit.preview.trim_end_matches(['\r', '\n'])
+                                ))
                                 .wrap(true)
                                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                                 .lines(3)
@@ -2581,15 +2626,28 @@ impl Reader {
                         .build();
                     button.add_css_class("flat");
                     let weak = Rc::downgrade(self);
-                    button.connect_clicked(move |_| {
-                        if let Some(reader) = weak.upgrade() {
+                    button.connect_clicked(move |button| {
+                        if let Some(reader) = weak.upgrade().filter(|r| {
+                            button.is_ancestor(&r.search_rows)
+                                && r.active_drawer() == Some(Drawer::Search)
+                        }) {
                             reader.open_match(&hit);
                         }
                     });
                     self.search_rows.append(&button);
                 }
-                self.hits_scroll
-                    .restore(std::mem::take(&mut self.state.borrow_mut().hits_y));
+                let (y, selected) = {
+                    let mut state = self.state.borrow_mut();
+                    (std::mem::take(&mut state.hits_y), state.selected_hit.take())
+                };
+                if let Some(row) = self
+                    .search_rows
+                    .row_at_index(selected.unwrap_or(0))
+                    .filter(|r| r.is_selectable())
+                {
+                    self.search_rows.select_row(Some(&row));
+                }
+                self.hits_scroll.restore(y);
             }
             Reply::Ack => {}
         }
@@ -3292,6 +3350,9 @@ impl Reader {
             submitted: state.search_submitted,
             heading: (heading != gtk::INVALID_LIST_POSITION).then_some(heading),
             headings_y: self.heading_scroll.value(),
+            selected_hit: state
+                .selected_hit
+                .or_else(|| self.search_rows.selected_row().map(|row| row.index())),
             hits_y: if state.hits_y > 0.0 {
                 state.hits_y
             } else {
@@ -3314,11 +3375,57 @@ impl Reader {
         self.hits_scroll.reset();
     }
 
+    fn activate_heading(self: &Rc<Self>, position: u32) {
+        if let Some(item) = self
+            .heading_selection
+            .item(position)
+            .and_downcast::<glib::BoxedAnyObject>()
+        {
+            let row = *item.borrow::<usize>();
+            let line = self
+                .heading_index
+                .borrow()
+                .as_ref()
+                .and_then(|i| i.toc.get(row))
+                .map(|h| h.line);
+            if let Some(line) = line {
+                self.navigate(Navigation::Line(line));
+            }
+        }
+    }
+
+    fn step_match(&self, forward: bool) {
+        let rows = &self.search_rows;
+        let Some(last) = rows.last_child().and_downcast::<gtk::ListBoxRow>() else {
+            return;
+        };
+        if !last.is_selectable() {
+            return;
+        }
+        let current = rows
+            .selected_row()
+            .map_or(gtk::INVALID_LIST_POSITION, |row| row.index() as u32);
+        let Some(position) =
+            crate::workspace_header::step_result(current, last.index() as u32 + 1, forward)
+        else {
+            return;
+        };
+        let Some(row) = rows.row_at_index(position as i32) else {
+            return;
+        };
+        rows.select_row(Some(&row));
+        if let Some(bounds) = row.compute_bounds(rows) {
+            self.hits_scroll
+                .reveal(bounds.y().into(), (bounds.y() + bounds.height()).into());
+        }
+    }
+
     fn invalidate_search(&self) {
         self.clear_search_results();
         self.hits_scroll.reset();
         let mut state = self.state.borrow_mut();
         state.hits_y = 0.0;
+        state.selected_hit = None;
         state.search_submitted = false;
         state.search_table = None;
     }

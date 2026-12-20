@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-file-chooser-selection--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-stop-and-steer-recovery--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#portal-focus`. Select part of an unsent
+Start with `review/index.html#stale-turn`. In a disposable Codex session,
+keep a draft while stopping a reply. Confirm that Stop and Steer give way
+to Send when the turn ends. Check the draft and the queue after switching
+away and back. If the backend has already ended the turn, wait for the
+history refresh before sending manually. The scripted checks reproduce
+late replies without requiring a particular network delay.
+
+For `review/index.html#portal-focus`, select part of an unsent
 draft, press Ctrl+O and use Ctrl+L to enter a local folder in Nautilus.
 Select its path and cancel the dialog. Type a letter without clicking.
 It should replace only the initial selection. Undo to restore the draft.

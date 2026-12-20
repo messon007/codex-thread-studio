@@ -23,7 +23,7 @@ This is an independent native version on its own development branch. Main keeps
 the Web Desktop application. Native-to-main integration is not an acceptance gate.
 
 The user authorized continued development and consolidated review after
-the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-file-chooser-selection--2026-12-20)
+the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-stop-and-steer-recovery--2026-12-20)
 records the installed GTK and gateway builds and outstanding physical
 desktop checks. The [cross-page search checkpoint](gnome-native-status.md#r43-cross-page-search--2026-12-20)
 includes local Web regression results for this branch. The

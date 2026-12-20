@@ -31,9 +31,49 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Stop and Steer recovery — 2026-12-20
+
+The [review build](gnome-native-desktop-check.md) uses `33e1b86` with
+the existing gateway and document engines. The optimized GTK SHA-256 is
+`253e80aeb5e36bec625b7162056ceb5a47c60f15e6c3cbba8b66f03182dc12f1`.
+The 2,070-entry manifest SHA-256 is
+`b4d362e807996a2e1a90ab6c26da9a3216941234ea8865bb0bc55630eb32cb67`. The gallery and reports are under `review/stale-turn/`.
+
+The previous build reproduced the missing Send button on a private
+Ubuntu 26.04.1 GNOME Wayland desktop. After Stop reported that the turn
+had ended, history still reported that same ID as running. The native
+client now checks the ID requested by Stop or Steer against the live
+turn for that backend and session. It uses the existing bounded record
+of finished turns to reject stale history. Failed verification keeps
+sending disabled. A late rejection for an older turn leaves the current
+turn alone. Explicit idle and error notifications also settle the visible
+and cached composer state. Neither path synthesizes successful delivery.
+
+The optimized package passed 22 checks each with normal and large text.
+These include permission errors, out-of-order responses, session changes,
+paused follow-ups and unsent drafts. Run both cases with a private profile
+on a GNOME test host.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --stale-turn
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --stale-turn --large-type
+```
+
+Codex CLI 0.174.0 and OpenCode 1.18.31 passed the installed client tests
+with private local model endpoints. Both stopped streaming, resumed one
+queued message exactly once, retained an unrelated draft and restarted
+without replay. The debug history test used 20,000 items, initially
+displayed 120 and checked invalid history, concurrent events and reconnect.
+The native suite passed 489 regular tests and four environment-dependent
+checks. The first installed run exited with signal 15 before reporting. The complete
+isolated rerun passed and covered Git, viewers, language changes and
+all four diagram engines. These checks used virtual displays. Physical
+devices, user accounts, fresh cross-platform CI and consolidated user
+acceptance remain open.
+
 ## R4.3 File chooser selection — 2026-12-20
 
-The [review build](gnome-native-desktop-check.md) uses `8a99248` with the
+The earlier [review build](gnome-native-desktop-check.md) used `8a99248` with the
 previous gateway and engines. Its optimized GTK executable SHA-256 is
 `11feb2da7ee546f8c41aafaae4f47de77b9dd6b1b16bb722381b41275c2f2331`.
 The 2,057-entry manifest SHA-256 is
@@ -4206,6 +4246,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Stop and Steer recovery](#r43-stop-and-steer-recovery--2026-12-20),
 [File chooser selection](#r43-file-chooser-selection--2026-12-20),
 [Reader accessibility and scaling](#r43-reader-accessibility-and-scaling--2026-12-20),
 [Markdown source position](#r43-markdown-source-position--2026-12-20),

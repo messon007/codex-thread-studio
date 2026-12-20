@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-chinese-input--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-conversation-find--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#ime`. Type a prefix, then compose a Chinese
+Start with `review/index.html#chat-find`. Leave the caret inside a draft and
+press Ctrl+F. Search for a repeated word, press Down and Enter and check
+that the second result is marked in the transcript. Use Shift+Enter to
+go back. Open a document alongside chat and use separate search terms.
+Check both terms, the document width and the original draft caret after
+dismissing the chat results and closing conversation search.
+
+For `review/index.html#ime`, type a prefix, then compose a Chinese
 word. Before choosing the candidate, try Send. In an active reply try
 Steer and Queue. Check that the committed prefix stays in the composer,
 nothing is sent or queued and Stop is available during the reply. Some
@@ -353,6 +360,29 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce conversation find
+
+From the native checkout, use the complete bundle and a private GNOME
+Shell session. The test creates an isolated profile and an eight-turn
+local conversation. It needs the same virtual monitor and accessibility
+dependencies as the navigation checks.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-navigation.py "$bundle" --chat-find
+python3 scripts/smoke-gnome-navigation.py "$bundle" --chat-find --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --compact-find
+python3 scripts/smoke-gnome-control-language.py "$bundle"
+```
+
+Also select the current EPUB section number with Ctrl+A. Restore and
+maximize the window. Typing 2 should replace the number and Enter
+should open section 2.
+
+Check all three `navigation.json` files and the screenshots. The count in
+the search strip is a match index. The bottom indicator is a turn index.
+Only the fixture with one matching message per turn expects them to agree.
 
 ## Reproduce Chinese composition checks
 

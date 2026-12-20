@@ -31,6 +31,57 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 conversation find — 2026-12-20
+
+The [review package](gnome-native-desktop-check.md#reproduce-conversation-find)
+includes `6aa37af` and the EPUB fix `02a24cf`. The GTK SHA-256 is
+`1949aa183d536d5b859dc955152fff9b0c6df8b4593d98d3141bb398602341c5`.
+The gateway and diagram worker are unchanged. The 2,120-entry manifest
+SHA-256 is `245e9f8b38fbf6d640168822a10b72195c6fee52c497b108484e8887a11f2944`. See `review/chat-find/` for the reports
+and fifteen screenshots. GitHub main was still `015a585` at this check.
+The local Web reference is `7f8241e`. Both main branches are unchanged.
+
+On the previous build, Ctrl+F in the composer missed the conversation
+search. Using the older shortcut and pressing Down and Enter opened
+result one instead of two. Excerpts included neighboring Markdown tables.
+The new list floats over the transcript. It shows the matching line,
+the role and a turn ordinal if the loaded conversation provides one.
+The result highlights the literal text. Live chat marks the target block
+and tracks its model object so recycled GTK widgets lose the marker.
+A changed query invalidates old results immediately, before debounce.
+
+On Ubuntu 26.04.1, private Wayland GNOME Shell runs each passed 15 checks
+using the optimized bundle in 1600×1000 light and large dark profiles
+and 1280×800 large dark high contrast (test revision `ea40f95`). All covered
+selection by keyboard and pointer, wrapping, visible turn position,
+stable message geometry, independent document search, draft caret and
+zero model calls. Initial pointer runs opened Loupe through screenshot
+notifications. The test now disables banners in its private Shell profile
+only. Both 1600×1000 profiles then passed using the same button coordinates.
+For the smaller display the last question was already above the viewport.
+The test now checks the position of the final reply heading in all three
+profiles, before and after the list opens.
+
+A separate failure in the installed language test led to a reproducible
+EPUB input bug. With section 1 selected, restoring and maximizing the
+window could clear the selection. A subsequent 2 produced 21. The
+reader now skips redundant text writes when the displayed section is
+unchanged. The extended test checks actual AT-SPI selections across
+both resizes before typing and performs another resize before Enter.
+See `epub.json` for the before and after values. Both the debug and optimized installations
+opened section 2, changed reading mode and searched in both languages.
+The optimized test also preserved filtered conversation search and
+trailing spaces, table inputs, terminal PID and the original draft.
+
+The debug workflow exercised Codex and OpenCode history with local
+providers, unsupported method fallback, stale results, Unicode source
+anchors and a table hit at row 67. All 489 default Rust tests and the
+four opt-in checks passed. The Web EPUB reader, EPUB comments, session
+management and session search suites passed 12 tests. The installer,
+manifest and gallery checks passed. This checkpoint uses virtual
+monitors and injected input. A physical GNOME login, GPU, real accounts,
+fresh cross-platform CI and consolidated user review remain open.
+
 ## R4.3 Chinese input — 2026-12-20
 
 The [review bundle](gnome-native-desktop-check.md#reproduce-chinese-composition-checks)
@@ -4334,6 +4385,9 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Conversation find](#r43-conversation-find--2026-12-20),
+[Chinese input](#r43-chinese-input--2026-12-20),
+[Offline startup](#r43-offline-startup--2026-12-20),
 [Stop and Steer recovery](#r43-stop-and-steer-recovery--2026-12-20),
 [File chooser selection](#r43-file-chooser-selection--2026-12-20),
 [Reader accessibility and scaling](#r43-reader-accessibility-and-scaling--2026-12-20),

@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-chinese-input--2026-12-20).
+[current inventory](gnome-native-status.md#r43-conversation-find--2026-12-20).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -35,7 +35,8 @@ The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
 and `review/index.html` for the combined gallery. The latest screenshots and
-checks are in `review/ime/`. Offline startup evidence is in
+checks are in `review/chat-find/`. Chinese input evidence is in
+`review/ime/`. Offline startup evidence is in
 `review/clean-runtime/`. The Stop and Steer captures are in
 `review/stale-turn/`. File chooser evidence is in
 `review/portal-focus/`. Earlier speech and scale checks are
@@ -345,7 +346,9 @@ than taking the concatenated option text.
 
 An actual resize-during-entry check reproduced the EPUB section field losing an
 unsubmitted number: asynchronous layout/save refreshes unconditionally reset it.
-The field now refreshes only the value last displayed by the controller. Enter
+A later check also caught the selection disappearing when the same
+value was written again. The field now refreshes only when the displayed section
+changes and the prior displayed value is still present. Enter
 commits navigation, leaving the field restores the current section number, and a
 new document resets the input. The existing document generation, CFI and read-only
 save/ownership guards remain unchanged. The pre-fix assertion and real mapped
@@ -2162,7 +2165,15 @@ Implemented native workflows:
   fabricates idle. The known upstream stuck-busy behavior is left to OpenCode.
 - Paginated session catalog, local title/path filtering, project-folder chooser,
   new sessions, and history/resume.
-- Native conversation find (`Ctrl+Shift+F`) uses Codex occurrence search or
+- Use `Ctrl+F` in chat or `Ctrl+Shift+F` from elsewhere in the window.
+  The results overlay leaves the transcript in place. Each result includes
+  the role, a turn number when available and a snippet from the matching
+  line. Use Up/Down and Enter to choose a result. With results hidden,
+  Enter and Shift+Enter move forward and back. Escape hides the results
+  first, then closes search and returns to the draft. The live transcript
+  marks the target block and clears the mark when search closes or the
+  query changes.
+  Conversation find uses Codex occurrence search or
   cursor-paged OpenCode reads on bounded Rust workers. Literal whitespace, Unicode-safe source ranges,
   case sensitivity, user/assistant/activity filters and previous/next navigation
   are supported. Matches navigate to the corresponding block and table cell.
@@ -2368,7 +2379,8 @@ Implemented native workflows:
   activity/unread summaries rather than hidden transcript trees. Retrying an
   uncertain delivery keeps its original UUID even after another controller
   becomes active.
-  **Find in conversation** (header or Ctrl+Shift+F) opens persisted Router search
+  **Find in conversation** (header, Ctrl+F in chat or Ctrl+Shift+F)
+  opens persisted Router search
   when viewing a Router; its history toolbar also has a search button. The entry
   searches saved requests, reply excerpts, response-item text and saved response
   tails, errors,

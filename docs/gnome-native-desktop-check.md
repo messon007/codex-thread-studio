@@ -4,12 +4,25 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-wayland-activation-and-icon-scaling--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-unsaved-markdown--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#monitor-scale`. Inspect the original images at
+Start with `review/index.html#reader-guard`. Use three disposable Markdown
+copies. Type in chat, edit the first file, then open the second and third
+from Files without answering the first prompt. Check for one prompt naming
+the third file. Cancel preserves both drafts. Save writes the first page
+and opens the third file. Repeat with Discard and verify all files are
+unchanged. Repeat during a document close or Alt+F4 and press Escape.
+The original close question and both drafts should survive the other Open.
+
+Edit the file externally while the prompt is visible and choose Save.
+Check the warning under the reader header, the unsaved text and the
+external file. Keep copies of both revisions before resolving the conflict.
+Try the same steps with a compact header and Save under More actions.
+
+Continue with `review/index.html#monitor-scale`. Inspect the original images at
 100% zoom. On a physical mixed-scale setup, start at 100% and move the same
 window to a 200% display without resizing it manually. Compare the chat
 search, Files and Git icons with the reader controls. Move back and repeat.
@@ -719,13 +732,18 @@ column menus with SQL in `toolbar-fonts.json`.
 Use the installed release and a fresh output path. The first fixture
 makes consecutive standard Open calls on a private GNOME session bus,
 after confirming that the test app owns the service. It exercises an
-uncached 32 MiB Markdown table followed by a short document. The other
+uncached 32 MiB Markdown table followed by a short document. It also
+issues two Open calls while the short document has unsaved edits and
+counts visible Discard buttons through AT-SPI. It tests Alt+F4, Escape,
+external file changes, retrying Save from the toolbar or its overflow,
+and a subsequent explicit Save or Discard before opening. The other
 fixtures cover session changes, pending edits, reading position and undo.
 
 ```sh
 bundle=/media/rui/studio-native-quality-build/r43-workspace
 qa=$(mktemp -d)
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open" --replace-opening
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open-large" --replace-opening --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/workspace" --session-workspace
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/links" --link-visit
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/git-return" --git-visit

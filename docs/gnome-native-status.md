@@ -31,6 +31,54 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Unsaved Markdown — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) uses the optimized
+GTK executable from `842a7b9` with the previous gateway and renderer.
+Its SHA-256 is
+`87598ed251238f34983d36094711b80a60e8c127b7561fc4729931c20b0d839a`.
+See `review/index.html#reader-guard` and `review/reader-guard/` for
+screenshots, build hashes and the per-workflow results.
+
+Desktop Open events on GTK `9d3eebc` created two overlapping prompts.
+The accessibility tree exposed two Discard buttons. The reader now
+owns one prompt per edited page. A newer Open updates its destination.
+A pending close or quit keeps its original meaning. Save arms one
+follow-up action only after the worker accepts the request. Failure
+clears that action. Revalidating the same page after reconnect keeps
+the dialog usable. The known external-change warning now wraps below
+the document header. Other save diagnostics retain the backend wording.
+
+The [consecutive document checks](gnome-native-desktop-check.md#reproduce-consecutive-document-opens)
+ran on Ubuntu 26.04.1 in private GNOME Wayland sessions with simulated
+providers. Each navigation profile passed 17 checks. The test replaced an indexing
+request, retained a chat draft and checked Cancel, Save, Discard, document
+close, Alt+F4 and Escape. A conflicting disk write preserved both versions.
+After restoring the fixture revision, a separate Save stayed in the editor.
+The first large-type driver expected Save on the header. The 20 px
+interface and 24 px content profile moves it under More actions. The
+rerun exercised the overflow using the shared workspace driver.
+The two visits runs verified the destination and inline conflict notice,
+kept Back usable, retried Save and opened the updated destination.
+
+The debug discovery probes `runtime-recover` and `runtime-conflict`
+stopped an owned gateway, held a close question across reconnection and
+checked Save availability, cancellation, undo and stale replies.
+The default and optional `reader-sdk-check` library runs passed 503 and
+508 tests respectively, with four opt-in tests ignored in each.
+Formatting and catalog checks passed. The optimized build emitted 158
+warnings including deprecated libadwaita dialog methods. The package
+passed verification for 2,521 entries. Its manifest SHA-256 is
+`2f0c3825ff982ce340d93167a657f0ae7c3dc39b5431ab7fa79baa01997fdd96`.
+All 670 links resolved. The gallery loaded 582 images at 1320 and 420 px
+without horizontal overflow. The previous bundle and the initial failed
+runs are under `/media/rui/studio-native-quality-build/tmp/r43-reader-guard-dec21/`.
+
+
+The workflow used private files and virtual displays. Physical hardware,
+live provider accounts, a new hosted matrix and consolidated user review
+remain open. Main stays on Web Desktop.
+
 ## R4.3 Wayland activation and icon scaling — 2026-12-21
 
 The [review bundle](gnome-native-desktop-check.md) uses GTK `9d3eebc`

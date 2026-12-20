@@ -317,7 +317,8 @@ def inspect(root,bundle):
     def check(name,value):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
-    with fixture.owned_gnome_shell(root,monitors=('1600x1000',)) as (_,owned):
+    monitor = (1280, 800) if (root/'compact-find').exists() else (1600, 1000)
+    with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
         if (root/'chat-find').exists():
             # Alt+Print generates a stack of screenshot banners over the
             # split view's Next button. Only change the owned Shell profile,
@@ -500,7 +501,7 @@ def inspect(root,bundle):
                     if (root/'chat-find').exists():
                         import conversation_find
                         conversation_find.exercise(root, bundle, client, visible, composer, shot, check, keys,
-                            lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                            lambda rect: fixture.click_window_rect(client, owned, rect, 0x110, monitor=monitor))
                         check('no model turn started', not outputs.runtime.starts(root))
                         return
                     if (root/'stale-turn').exists():
@@ -786,6 +787,8 @@ def main():
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
     parser.add_argument('--outline-visit', action='store_true', help='Check session-local contents and exact search')
+    parser.add_argument('--compact-find', action='store_true',
+                        help='Run chat find at 1280x800 with large type and high contrast')
     parser.add_argument('--chat-find', action='store_true', help='Check scoped search keys and result navigation beside a document')
     parser.add_argument('--workspace-focus', action='store_true', help='Check keyboard focus after closing a viewer and its parent workspace')
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
@@ -877,6 +880,9 @@ def main():
     if args.outline_visit:
         args.session_workspace=True
         (root / 'outline-visit').touch()
+    if args.compact_find:
+        args.chat_find = args.large_type = True
+        (root/'compact-find').touch()
     if args.chat_find:
         args.session_workspace = True
         (root / 'chat-find').touch()
@@ -907,7 +913,7 @@ def main():
         raw['typography']=dict(uiFontFamily='DejaVu Sans',uiFontSize=20,uiFontWeight=400,
             contentFontFamily='DejaVu Sans',contentFontSize=24,contentFontWeight=400,
             workspaceFontFamily='DejaVu Sans',workspaceFontSize=20,
-            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=False)
+            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=args.compact_find)
         save(settings,raw)
     env=dict(os.environ,HOME=str(root/'home'),CODEX_HOME=str(root/'codex'),CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_THREAD_STUDIO_BACKENDS_CONFIG=str(root/'config/codex-thread-studio/backends.json'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',GTK_A11Y='atspi',GTK_USE_PORTAL='1',GIO_USE_VFS='local',GIO_USE_VOLUME_MONITOR='unix')
     if args.session_workspace:

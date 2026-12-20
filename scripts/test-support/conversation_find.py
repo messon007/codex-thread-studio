@@ -29,8 +29,9 @@ def exercise(root, bundle, client, visible, composer, shot, check, keys, click):
     check('Ctrl+F finds conversation from composer', focus(query))
 
     def anchor():
-        row = client.wait('last question', lambda: client.find(lambda n: client.showing(n) and
-            (n.get_name() or '').startswith('第 8 轮：检查这个项目')))
+        # The last question can be above the viewport at large text sizes.
+        # The unique heading stays visible when the transcript is at the end.
+        row = client.wait('last response heading', lambda: visible('第 8 轮检查结果', 'label'))
         box = bounds(row)
         return box.x, box.y, box.width
 

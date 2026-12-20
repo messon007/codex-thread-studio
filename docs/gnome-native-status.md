@@ -31,6 +31,56 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Outline tree — 2026-12-20
+
+The [Wayland checks](gnome-native-desktop-check.md#reproduce-outline-controls)
+use code `e43d150`. The optimized GTK SHA-256 is
+`3af15d16b2a488ceca209fc405332fed98312406fbcf32c30f83948152a573d0`.
+The gateway and diagram worker are unchanged. The 2,183-entry manifest
+SHA-256 is `8b91e9f87b9957feb7ac318e9fabfe447ca53c6e30cf0bf9a424a96355a23eba`. See
+`review/outline-tree/` for eight screenshots of synthetic data and the
+scoped reports. The installer and integrity checks passed. All 451 gallery
+images loaded at 420 and 1320 pixels without horizontal overflow.
+
+The previous build had a flat, indented list. This version reuses the
+gateway heading index and creates GTK model objects on demand. The
+100,000-heading model test requested the first and last rows and observed
+two cached entries. This counts requests in the test, not viewport objects
+or process memory. Filtering and folding still traverse the source index.
+
+Click an arrow to fold a section without moving the document. Activate its
+title to jump. Left and Right navigate parents and children as well as
+collapsing and expanding. Filtering reveals matches under collapsed parents.
+Clearing the filter or returning to the same revision restores the folds.
+A changed document starts with its sections expanded. The first pointer
+run caught GTK reusing the old parent arrow. Replacing the parent item
+refreshes its icon and accessible action together.
+
+On Ubuntu 26.04.1, private Shell sessions passed 13 checks each at standard
+and large dark settings and 11 at 1280 × 800 in Chinese high contrast.
+The compact test now checks the actual sidebar state. A combined run
+ended with signal 15 and the independent rerun passed. The earlier
+keyboard and session restoration suite passed 23 checks. With 10,000
+headings, the two English runs observed 1167 and 837 ms to open Contents,
+466 and 447 ms to filter and 279 and 270 ms from Return to line 19,999.
+These are individual observations including accessibility polling.
+
+The installed pair opened a 15,393,870-byte report copy and two 32 MiB
+fixtures with LF and CRLF endings. Return to the exact destination took
+198, 464 and 466 ms by footer observation. The original digest was unchanged.
+The table test copied all 215,284 bytes of line 1812, column 2. Both
+generated documents passed explicit page saves. Sampled peak RSS was
+385,004 KiB for GTK and 68,760 KiB for the gateway. No model turn or
+Web content process was observed in this test.
+
+All 492 default native tests, four separate diagram and HTTPS checks and
+753 Web tests passed. All-target Clippy completed with warnings and the
+optimized build emitted 154 warnings. No Clippy diagnostic pointed at the
+changed Rust lines. GitHub main remained at `015a585`, included in the
+local Web reference `7f8241e`. Physical hardware, external accounts,
+a fresh remote CI run and user review remain open. The GTK SDK limitations
+in the [snapshot review](#r43-markdown-snapshots--2026-12-20) still apply.
+
 ## R4.3 Reader keyboard — 2026-12-20
 
 The [installed checks](gnome-native-desktop-check.md#reproduce-reader-keyboard-navigation)

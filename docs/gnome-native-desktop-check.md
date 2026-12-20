@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-reader-keyboard--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-outline-tree--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#reader-keys`. Keep a chat draft open and
+Start with `review/index.html#outline-tree`. Open a Markdown document
+with nested headings. Click the arrow beside a chapter and verify that the
+page stays still. Filter for a hidden heading, press Enter and verify the
+source line. Clear the filter and confirm the chapter stays folded. Focus
+the outline and use Left and Right to fold and unfold it. Activate the
+heading text to jump. Check the same actions with the sidebar hidden.
+
+Continue with `review/index.html#reader-keys`. Keep a chat draft open and
 filter Contents by a nested heading. Press Enter and check the selected
 chapter and line. Press Escape to see the whole paragraph. Press Ctrl+F
 and search for repeated text. Use Up and Down to wrap around the list.
@@ -383,6 +390,21 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce outline controls
+
+Run these private Wayland sessions one at a time. The English fixtures
+also open ten thousand headings, hide 99 children and navigate to the last
+heading on line 19,999. Inspect `navigation.json`, `large-outline.json` and
+the screenshots under each output directory.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+qa=$(mktemp -d)
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/light" --outline-tree
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/dark" --outline-tree --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/zh" --outline-tree-zh
+```
 
 ## Reproduce reader keyboard navigation
 

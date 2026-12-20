@@ -2473,11 +2473,14 @@ impl Epub {
         // Layout and save replies arrive while a user may be typing a new
         // section. Refresh only the value we last displayed; Enter commits
         // navigation and leaving the field cancels an unsubmitted value.
-        let unchanged = self.position.text().as_str() == self.position_display.borrow().as_str();
         let value = (state.current + 1).to_string();
-        self.position_display.replace(value.clone());
-        if unchanged {
-            self.position.set_text(&value);
+        // Even writing the same string resets GtkEntry's selection and
+        // caret. A resize between Select All and typing would append a digit.
+        if *self.position_display.borrow() != value {
+            let previous = self.position_display.replace(value.clone());
+            if self.position.text().as_str() == previous {
+                self.position.set_text(&value);
+            }
         }
         self.total.set_text(&format!(
             "/ {}",

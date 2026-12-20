@@ -135,7 +135,28 @@ def run(native,root):
         assert box.width>0 and box.height>0
         owned.pointer(box.x+box.width/2,box.y+box.height/2)
         client.wait('actual section input focus',lambda:client.find(lambda n:n.get_state_set().contains(client.api.StateType.FOCUSED) and client.within(n,section_number)))
-        keys([0xffe3,ord('a')]);keys([ord('2')])
+        iface = section_number.get_text_iface()
+        def read_input(stage):
+            data = dict(stage=stage, text=client.contents(section_number),
+                        selections=client.api.Text.get_n_selections(iface),
+                        caret=client.api.Text.get_caret_offset(iface))
+            with (root/'section-actions.jsonl').open('a') as out:
+                print(json.dumps(data), file=out)
+            return data
+        read_input('focus')
+        keys([0xffe3,ord('a')])
+        client.wait('selected current chapter', lambda: client.api.Text.get_n_selections(iface) == 1)
+        selected = read_input('select')
+        keys([0xffe9,0xffc7])
+        client.wait('restore width while text selected',lambda:not maximized())
+        time.sleep(.75)
+        assert read_input('resized')['selections'] == selected['selections'], 'EPUB relayout cleared selection'
+        keys([0xffe9,0xffc7])
+        client.wait('maximize selection',maximized)
+        time.sleep(.75)
+        assert read_input('maximized')['selections'] == selected['selections'], 'EPUB relayout cleared selection'
+        keys([ord('2')])
+        read_input('replace')
         (root/'section-focus.json').write_text(json.dumps([dict(name=n.get_name(),role=n.get_role_name()) for n in client.tree() if n.get_state_set().contains(client.api.StateType.FOCUSED)]))
         if capture:
             (root/'native-capture-request').write_text('epub-section-after')

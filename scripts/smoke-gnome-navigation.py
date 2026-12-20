@@ -317,7 +317,8 @@ def inspect(root,bundle):
     def check(name,value):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
-    monitor = (1280, 800) if (root/'compact-find').exists() else (1600, 1000)
+    chinese = (root/'outline-tree-zh').exists()
+    monitor = (1280, 800) if chinese or (root/'compact-find').exists() else (1600, 1000)
     with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
         if any((root / kind).exists() for kind in ('chat-find', 'pdf-visit', 'outline-visit')):
             # Alt+Print generates a stack of screenshot banners over the
@@ -396,7 +397,7 @@ def inspect(root,bundle):
                     headings=[n for n in tree if n.get_role_name()=='heading' and client.showing(n)]
                     return {n.get_name() for n in tree if n.get_role_name()=='label' and any(client.within(n,h) for h in headings)}
                 def composer():
-                    return client.wait('composer',lambda:client.find(lambda n:n.get_name().startswith('Write a message.') and n.get_role_name()=='text' and client.showing(n)))
+                    return client.wait('composer',lambda:client.find(lambda n:n.get_name().startswith('输入消息。' if chinese else 'Write a message.') and n.get_role_name()=='text' and client.showing(n)))
                 def session_row(title):
                     # The selected title is also shown in the chat header.
                     for label in client.tree():
@@ -494,7 +495,7 @@ def inspect(root,bundle):
                         check('only restored history loaded',loaded_requests()=={'target'})
                         check('no model turn started',not outputs.runtime.starts(root))
                         return
-                    client.wait('connected idle session',lambda:visible('Connected','label'),seconds=40)
+                    client.wait('connected idle session',lambda:visible('已连接' if chinese else 'Connected','label'),seconds=40)
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
@@ -557,7 +558,8 @@ def inspect(root,bundle):
                             session_workspace.favorites_visit(root, client, TITLES, visible, select, composer, shot, check,
                                 lambda rect: fixture.click_window_rect(client, owned, rect, 0x110), wheel)
                         elif (root / 'outline-visit').exists():
-                            session_workspace.outline_visit(root, bundle, client, TITLES, visible, select, composer,
+                            run_case = session_workspace.outline_tree if (root / 'outline-tree').exists() else session_workspace.outline_visit
+                            run_case(root, bundle, client, TITLES, visible, select, composer,
                                 shot, check, keys, owned, fixture.click_window_rect)
                         elif (root / 'workspace-focus').exists():
                             session_workspace.workspace_focus(root, bundle, client, visible, composer, shot, check, keys,
@@ -787,6 +789,8 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
+    parser.add_argument('--outline-tree-zh', action='store_true', help='Check the Chinese outline at 1280x800 with high contrast')
+    parser.add_argument('--outline-tree', action='store_true', help='Check collapsing and filtering Markdown sections')
     parser.add_argument('--outline-visit', action='store_true', help='Check session-local contents and exact search')
     parser.add_argument('--compact-find', action='store_true',
                         help='Run chat find at 1280x800 with large type and high contrast')
@@ -878,6 +882,14 @@ def main():
         (root / 'favorites-visit').touch()
         import session_workspace
         session_workspace.seed_favorites(root, bundle, outputs.runtime.fixture, TITLES)
+    if args.outline_tree_zh:
+        args.outline_tree = args.large_type = True
+        (root/'outline-tree-zh').touch()
+        prefs = root / 'config/codex-thread-studio/settings.json'
+        save(prefs, dict(json.loads(prefs.read_text()), language='zh-CN'))
+    if args.outline_tree:
+        args.outline_visit = True
+        (root / 'outline-tree').touch()
     if args.outline_visit:
         args.session_workspace=True
         (root / 'outline-visit').touch()
@@ -914,7 +926,7 @@ def main():
         raw['typography']=dict(uiFontFamily='DejaVu Sans',uiFontSize=20,uiFontWeight=400,
             contentFontFamily='DejaVu Sans',contentFontSize=24,contentFontWeight=400,
             workspaceFontFamily='DejaVu Sans',workspaceFontSize=20,
-            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=args.compact_find)
+            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=args.compact_find or args.outline_tree_zh)
         save(settings,raw)
     env=dict(os.environ,HOME=str(root/'home'),CODEX_HOME=str(root/'codex'),CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_THREAD_STUDIO_BACKENDS_CONFIG=str(root/'config/codex-thread-studio/backends.json'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',GTK_A11Y='atspi',GTK_USE_PORTAL='1',GIO_USE_VFS='local',GIO_USE_VOLUME_MONITOR='unix')
     if args.session_workspace:

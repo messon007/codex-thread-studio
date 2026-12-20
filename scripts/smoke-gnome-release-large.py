@@ -110,15 +110,21 @@ def run(bundle, root):
         # the viewport are deliberately absent from the accessibility tree.
         before = wait('outline initial line', status).get_name()
         desktop.click('Table of contents')
+        def heading_row(node):
+            if not desktop.showing(node) or node.get_role_name() != 'label':
+                return None
+            parent = node.get_parent()
+            while parent and parent.get_role_name() in ('panel', 'grouping'):
+                parent = parent.get_parent()
+            return parent if parent and parent.get_role_name() == 'list item' else None
+
         def item():
-            node = desktop.find(lambda node: node.get_name() == title and node.get_role_name() == 'label' and desktop.showing(node)
-                                and node.get_parent() and node.get_parent().get_role_name() == 'list item')
-            return node.get_parent() if node else None
+            node = desktop.find(lambda n: n.get_name() == title and heading_row(n))
+            return heading_row(node) if node else None
+
         label = wait('realized outline row', lambda: desktop.find(lambda node:
-            desktop.showing(node) and node.get_role_name() == 'label'
-            and node.get_name() in metadata[filename]['headingLabels']
-            and node.get_parent() and node.get_parent().get_role_name() == 'list item'))
-        outline_list = label.get_parent().get_parent()
+            node.get_name() in metadata[filename]['headingLabels'] and heading_row(node)))
+        outline_list = heading_row(label).get_parent()
         for _ in range(80):
             if desktop.find(lambda node: node.get_state_set().contains(desktop.api.StateType.FOCUSED)
                             and desktop.within(node, outline_list)):

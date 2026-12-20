@@ -48,6 +48,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "reader_outline.rs"]
+mod reader_outline;
 use crate::workspace_ui::button as icon;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -114,7 +116,8 @@ struct OutlineVisit {
     filter: String,
     query: String,
     submitted: bool,
-    heading: Option<u32>,
+    heading: Option<usize>,
+    folded: Vec<u32>,
     headings_y: f64,
     hits_y: f64,
     selected_hit: Option<i32>,
@@ -309,11 +312,8 @@ pub struct Reader {
     contents: gtk::Button,
     find: gtk::Button,
     filter: gtk::SearchEntry,
-    headings: gio::ListStore,
+    headings: reader_outline::Outline,
     heading_selection: gtk::SingleSelection,
-    heading_index: Rc<RefCell<Option<Arc<Index>>>>,
-    heading_filter: gtk::CustomFilter,
-    heading_matches: Rc<RefCell<crate::document::HeadingFilter>>,
     heading_scroll: ListPosition,
     hits_scroll: ListPosition,
     search: gtk::SearchEntry,
@@ -1089,76 +1089,21 @@ impl Reader {
         );
         let search = drawer_entry("Search exact source text");
         let filter = drawer_entry("Filter sections…");
-        let headings = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let heading_matches = Rc::new(RefCell::new(crate::document::HeadingFilter::default()));
-        let heading_filter = gtk::CustomFilter::new({
-            let matches = heading_matches.clone();
-            move |object| {
-                matches.borrow().shows(
-                    *object
-                        .downcast_ref::<glib::BoxedAnyObject>()
-                        .unwrap()
-                        .borrow::<usize>(),
-                )
-            }
-        });
-        let filtered =
-            gtk::FilterListModel::new(Some(headings.clone()), Some(heading_filter.clone()));
+        let headings = reader_outline::Outline::new();
         let empty = gtk::Label::builder()
             .margin_top(12)
             .wrap(true)
             .css_classes(["dim-label"])
             .build();
         crate::i18n_ui::bind(&empty, "label", "No matching sections");
-        filtered.connect_items_changed({
+        headings.connect_items_changed({
             let empty = empty.clone();
             move |model, _, _, _| empty.set_visible(model.n_items() == 0)
         });
-        let heading_selection = gtk::SingleSelection::new(Some(filtered));
+        let heading_selection = gtk::SingleSelection::new(Some(headings.clone()));
         heading_selection.set_autoselect(false);
         heading_selection.set_can_unselect(true);
-        let heading_factory = gtk::SignalListItemFactory::new();
-        heading_factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            item.set_child(Some(
-                &gtk::Label::builder()
-                    .xalign(0.0)
-                    .wrap(true)
-                    .wrap_mode(gtk::pango::WrapMode::WordChar)
-                    .lines(3)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .margin_top(7)
-                    .margin_bottom(7)
-                    .margin_end(8)
-                    .build(),
-            ));
-        });
-        let heading_index: Rc<RefCell<Option<Arc<Index>>>> = Rc::default();
-        let current_index = heading_index.clone();
-        heading_factory.connect_bind(move |_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let object = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
-            let index = current_index.borrow();
-            let Some(heading) = index
-                .as_ref()
-                .and_then(|i| i.toc.get(*object.borrow::<usize>()))
-            else {
-                return;
-            };
-            let label = item.child().and_downcast::<gtk::Label>().unwrap();
-            label.set_text(&heading.label);
-            label.set_margin_start(12 + heading.level.saturating_sub(1) as i32 * 12);
-            crate::i18n_ui::bind_format(
-                &label,
-                "tooltip-text",
-                "Line {line}",
-                &[("line", &heading.line.to_string())],
-            );
-        });
-        let heading_view =
-            gtk::ListView::new(Some(heading_selection.clone()), Some(heading_factory));
-        heading_view.set_single_click_activate(true);
-        heading_view.add_css_class("navigation-sidebar");
+        let heading_view = headings.view(&heading_selection);
         let search_rows = gtk::ListBox::new();
         search_rows.add_css_class("navigation-sidebar");
         let drawer = gtk::Stack::builder().width_request(300).build();
@@ -1255,9 +1200,6 @@ impl Reader {
             find: find.clone(),
             headings,
             heading_selection,
-            heading_index,
-            heading_filter,
-            heading_matches,
             heading_scroll: ListPosition::new(&headings_window),
             hits_scroll: ListPosition::new(&hits_window),
             search,
@@ -1394,7 +1336,7 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.filter.connect_activate(move |_| {
             let Some(reader) = weak.upgrade() else { return };
-            let first = reader.heading_matches.borrow().first;
+            let first = reader.headings.first();
             if let Some(position) = first.filter(|&p| p < reader.heading_selection.n_items()) {
                 reader.heading_selection.set_selected(position);
                 heading_view.scroll_to(position, gtk::ListScrollFlags::NONE, None);
@@ -1404,14 +1346,11 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.filter.connect_changed(move |entry| {
             let Some(reader) = weak.upgrade() else { return };
-            let matches = reader
-                .heading_index
-                .borrow()
-                .as_ref()
-                .map(|i| i.filter_headings(&entry.text()))
-                .unwrap_or_default();
-            reader.heading_matches.replace(matches);
-            reader.heading_filter.changed(gtk::FilterChange::Different);
+            let selected = reader.headings.source(reader.heading_selection.selected());
+            reader.headings.filter(&entry.text());
+            if let Some(position) = selected.and_then(|row| reader.headings.position(row)) {
+                reader.heading_selection.set_selected(position);
+            }
             reader.heading_scroll.reset();
         });
         let weak = Rc::downgrade(&reader);
@@ -2213,16 +2152,15 @@ impl Reader {
                     }
                 }
                 crate::i18n_ui::literal(&self.title, "label", &index.name);
-                self.headings.remove_all();
-                self.heading_index.replace(Some(index.clone()));
-                self.heading_matches
-                    .replace(index.filter_headings(&self.filter.text()));
-                let headings = (0..index.toc.len())
-                    .map(glib::BoxedAnyObject::new)
-                    .collect::<Vec<_>>();
-                self.headings.splice(0, 0, &headings);
-                self.contents.set_visible(!headings.is_empty());
-                if headings.is_empty() && self.active_drawer() == Some(Drawer::Contents) {
+                self.headings.load(
+                    Some(index.clone()),
+                    &self.filter.text(),
+                    outline
+                        .as_ref()
+                        .map_or(&[][..], |visit| visit.folded.as_slice()),
+                );
+                self.contents.set_visible(!index.toc.is_empty());
+                if index.toc.is_empty() && self.active_drawer() == Some(Drawer::Contents) {
                     self.hide_drawer();
                 }
                 let line = self.state.borrow().line;
@@ -2249,7 +2187,9 @@ impl Reader {
                 let mut matched_table = None;
                 if let Some(saved) = outline {
                     if self.filter.text().as_str() == saved.filter {
-                        if let Some(position) = saved.heading {
+                        if let Some(position) =
+                            saved.heading.and_then(|row| self.headings.position(row))
+                        {
                             self.heading_selection.set_selected(position);
                         }
                         self.heading_scroll.restore(saved.headings_y);
@@ -3348,7 +3288,8 @@ impl Reader {
             filter: self.filter.text().to_string(),
             query,
             submitted: state.search_submitted,
-            heading: (heading != gtk::INVALID_LIST_POSITION).then_some(heading),
+            heading: self.headings.source(heading),
+            folded: self.headings.folds(),
             headings_y: self.heading_scroll.value(),
             selected_hit: state
                 .selected_hit
@@ -3364,9 +3305,7 @@ impl Reader {
 
     fn reset_outline(&self) {
         self.hide_drawer();
-        self.headings.remove_all();
-        self.heading_index.take();
-        self.heading_matches.take();
+        self.headings.load(None, "", &[]);
         self.contents.set_visible(true);
         self.filter.set_text("");
         self.search.set_text("");
@@ -3376,21 +3315,18 @@ impl Reader {
     }
 
     fn activate_heading(self: &Rc<Self>, position: u32) {
-        if let Some(item) = self
-            .heading_selection
-            .item(position)
-            .and_downcast::<glib::BoxedAnyObject>()
-        {
-            let row = *item.borrow::<usize>();
-            let line = self
-                .heading_index
-                .borrow()
-                .as_ref()
-                .and_then(|i| i.toc.get(row))
-                .map(|h| h.line);
-            if let Some(line) = line {
-                self.navigate(Navigation::Line(line));
-            }
+        let Some(row) = self.headings.source(position) else {
+            return;
+        };
+        let line = self
+            .state
+            .borrow()
+            .index
+            .as_ref()
+            .and_then(|i| i.toc.get(row))
+            .map(|h| h.line);
+        if let Some(line) = line {
+            self.navigate(Navigation::Line(line));
         }
     }
 

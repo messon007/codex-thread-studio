@@ -335,6 +335,157 @@ def tree_visit(root, client, titles, visible, select, shot, check, keys, click):
     check('same directory sessions keep independent positions', abs(bounds('build-80.md').y - end) <= 2)
 
 
+def outline_tree(root, bundle, client, titles, visible, select, composer, shot, check, keys, owned, pointer):
+    zh = (root/'outline-tree-zh').exists()
+    monitor = (1280, 800) if zh else (1600, 1000)
+    expand_label = '展开章节' if zh else 'Expand section'
+    collapse_label = '收起章节' if zh else 'Collapse section'
+    path = root / 'project' / 'deployment.md'
+    path.write_text('# Release review\n\nSummary of the validation report.\n\n'
+                    '## Power supply\n\n### Startup\n\n#### 充电电流与温度保护\n\n'
+                    'Verify the maximum current at low temperature.\n\n'
+                    '### Shutdown\n\n## Controller\n\n### Startup\n\n'
+                    '#### Thermal limits\n\n### Recovery\n\n'
+                    '# Release checklist\n\n## 量产前验证与检查结果 · Review of the final production readiness report\n\n'
+                    '## Sign off\n')
+    draft = 'Check the thermal limits before release'
+    client.edit(composer(), draft)
+    subprocess.run([str(bundle / 'codex-thread-studio-gnome'), str(path)], check=True, timeout=12, capture_output=True)
+    client.wait('preview ready', lambda: visible('关闭文档' if zh else 'Close document') and client.contains_text('Summary of the validation report.'))
+
+    def field():
+        return client.find(lambda n: n.get_name() == ('筛选章节…' if zh else 'Filter sections…') and client.showing(n) and n.get_editable_text_iface())
+
+    def row(name):
+        return visible(name, 'label')
+
+    def line(number):
+        return client.find(lambda n: client.showing(n) and (n.get_name() or '').endswith(f'第 {number} 行' if zh else f'Line {number}'))
+
+    def toggle(name, expand=False):
+        action = (expand_label if expand else collapse_label) + ' · ' + name
+        button = client.wait(action, lambda: visible(action, 'button'), seconds=4)
+        rect = button.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+        pointer(client, owned, rect, 0x110, monitor=monitor)
+        client.wait('changed ' + name, lambda: visible((collapse_label if expand else expand_label)
+                    + ' · ' + name, 'button'))
+
+    sidebar = '显示或隐藏会话侧栏' if zh else 'Toggle session sidebar'
+    search = '搜索会话或目录' if zh else 'Search sessions or paths'
+
+    def show_sessions(show):
+        # In compact mode opening a document or selecting a session can
+        # dismiss the overlay. Wait for its actual state before switching.
+        time.sleep(.35)
+        if bool(visible(search)) != show:
+            client.click(sidebar)
+            client.wait('session sidebar changed', lambda: bool(visible(search)) == show)
+            time.sleep(.35)
+
+    def switch(key):
+        show_sessions(True)
+        select(titles[key])
+        client.wait('switched to ' + key, lambda: visible('已连接' if zh else 'Connected', 'label')
+                    and client.contents(composer()) == (draft if key == 'target' else ''))
+        time.sleep(.35)
+
+    client.click('目录' if zh else 'Table of contents')
+    client.wait('full tree', lambda: row('Thermal limits') and row('充电电流与温度保护') and field())
+    shot('expanded')
+    toggle('Power supply')
+    check('collapsing a section keeps siblings and document position',
+          not row('Shutdown') and row('Thermal limits') and line(1))
+    toggle('Release review')
+    check('collapse root leaves second root visible', row('Release checklist') and not row('Controller'))
+    toggle('Release review', True)
+    check('expanding the root preserves the nested fold', not row('Shutdown') and row('Controller'))
+    shot('folded')
+    show_sessions(True)
+    show_sessions(False)
+    client.wait('collapsed sidebar', lambda: not row(titles['other']) and row('Controller'))
+    shot('sidebar-hidden')
+    show_sessions(True)
+    client.wait('session list restored', lambda: row(titles['other']) and row('Controller'))
+    check('sidebar toggling retains fold and source position', line(1) and not row('Shutdown'))
+    switch('other')
+    switch('target')
+    client.wait('folded branch restored', lambda: field() and row('Controller')
+                and visible(expand_label + ' · Power supply', 'button'))
+    check('restored document has its own folds', not row('Shutdown') and line(1))
+    entry = field()
+    pointer(client, owned, entry.get_component_iface().get_extents(client.api.CoordType.WINDOW), 0x110, monitor=monitor)
+    client.edit(entry, '充电电流')
+    client.wait('folded descendant visible in filter', lambda: row('充电电流与温度保护'))
+    check('filter reveals exact branch', row('Power supply') and row('Startup') and not row('Controller'))
+    keys([0xff0d])
+    client.wait('filtered source line', lambda: line(9))
+    shot('filtered')
+    client.edit(entry, '')
+    client.wait('clearing restores folds', lambda: row('Controller') and not row('充电电流与温度保护'))
+    check('clearing leaves the reading anchor and chat intact', line(9) and client.contents(composer()) == draft)
+    keys([0xff09])
+    keys([0xff50])
+    keys([0xff51])
+    client.wait('Left collapses focused branch', lambda: not row('Controller') and row('Release checklist'), seconds=5)
+    keys([0xff53])
+    client.wait('Right expands focused branch', lambda: row('Controller') and not row('Shutdown'), seconds=5)
+    check('keyboard folding preserves the document', line(9))
+    item = row('Thermal limits')
+    pointer(client, owned, item.get_component_iface().get_extents(client.api.CoordType.WINDOW), 0x110, monitor=monitor)
+    client.wait('pointer target after hidden headings', lambda: line(19))
+    check('heading activation preserves the draft', client.contents(composer()) == draft)
+    shot('jumped')
+    switch('other')
+    path.write_text(path.read_text() + '\nUpdated scope\n')
+    switch('target')
+    client.wait('new revision expanded', lambda: row('Shutdown') and row('Thermal limits'))
+    check('revision invalidates prior folds', row('充电电流与温度保护') and client.contents(composer()) == draft)
+
+    # Exercise a real indexed document, not just the ListModel. There are 100
+    # roots, each with 99 children. Fold the first group before finding the last child.
+    if not zh:
+        import json
+        report = root / 'project' / 'validation.md'
+        count = 10_000
+        report.write_text(''.join(
+            f'# Group {i // 100:02}\n\n' if i % 100 == 0 else f'## Check {i:04}\n\n'
+            for i in range(count)))
+        timings = dict(headings=count, bytes=report.stat().st_size)
+
+        def measure(key, start):
+            timings[key] = round(1000 * (time.monotonic() - start))
+
+        start = time.monotonic()
+        subprocess.run([str(bundle / 'codex-thread-studio-gnome'), str(report)],
+                       check=True, timeout=12, capture_output=True)
+        client.wait('large document ready', lambda: not field() and line(1) and client.contains_text('Group 00'))
+        measure('openMs', start)
+        start = time.monotonic()
+        client.click('Table of contents')
+        client.wait('realized outline start', lambda: row('Check 0001') and field())
+        measure('drawerMs', start)
+        client.wait('no unrequested jump', lambda: not row('Check 9999') and line(1))
+        toggle('Group 00')
+        client.wait('second group', lambda: row('Group 01') and not row('Check 0001'))
+        check('folded 99 children without moving the document', line(1))
+        entry = field()
+        pointer(client, owned, entry.get_component_iface().get_extents(client.api.CoordType.WINDOW), 0x110)
+        start = time.monotonic()
+        client.edit(entry, 'Check 9999')
+        client.wait('last matching section', lambda: row('Group 99') and row('Check 9999'))
+        measure('filterMs', start)
+        start = time.monotonic()
+        keys([0xff0d])
+        client.wait('last section source line', lambda: line(19_999))
+        measure('activationMs', start)
+        shot('large-match')
+        keys([0xff1b])
+        client.wait('last heading in preview', lambda: not field() and client.contains_text('Check 9999'))
+        check('last of ten thousand headings and intact draft', line(19_999) and client.contents(composer()) == draft)
+        shot('large-jump')
+        (root / 'large-outline.json').write_text(json.dumps(timings, indent=2) + '\n')
+
+
 def outline_visit(root, bundle, client, titles, visible, select, composer, shot, check, keys, owned, pointer):
     first = root / 'project' / 'checkpoints.md'
     second = root / 'protocol' / 'handoff.md'

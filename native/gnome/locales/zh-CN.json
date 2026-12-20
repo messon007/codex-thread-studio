@@ -1047,6 +1047,8 @@
   "Stop terminal?": "停止终端？",
   "Stop this session’s terminal before deleting it": "请先停止此会话的终端，再删除会话",
   "Table changed. Showing the new data without running the previous query.": "表格已更改，已显示新数据，未执行之前的查询。",
+  "Collapse section": "收起章节",
+  "Expand section": "展开章节",
   "Table of contents": "目录",
   "Table settings": "表格设置",
   "Template language": "模板语言",

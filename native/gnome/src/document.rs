@@ -173,17 +173,13 @@ pub struct Index {
     pub tables: Vec<Table>,
 }
 
+/// Source positions for GTK's virtual list. A query temporarily reveals matches
+/// inside folded sections without touching the user's expansion state.
 #[derive(Default)]
 pub struct HeadingFilter {
-    visible: Vec<bool>,
-    /// Position in the filtered model, excluding context-only ancestors as targets.
+    pub rows: Vec<usize>,
     pub first: Option<u32>,
-}
-
-impl HeadingFilter {
-    pub fn shows(&self, row: usize) -> bool {
-        self.visible.is_empty() || self.visible[row]
-    }
+    pub searching: bool,
 }
 
 impl Index {
@@ -196,12 +192,26 @@ impl Index {
 
     // Match the Web outline. Propagating matches upwards in reverse order
     // includes ancestors once, regardless of repeated labels or skipped levels.
-    pub fn filter_headings(&self, filter: &str) -> HeadingFilter {
+    pub fn filter_headings(&self, filter: &str, folded: &[bool]) -> HeadingFilter {
         let needle = filter.trim().to_lowercase();
         if needle.is_empty() {
+            let mut rows = Vec::with_capacity(self.toc.len());
+            let mut hidden_below = None;
+            for (i, heading) in self.toc.iter().enumerate() {
+                if hidden_below.is_some_and(|level| heading.level > level) {
+                    continue;
+                }
+                rows.push(i);
+                hidden_below = folded
+                    .get(i)
+                    .copied()
+                    .unwrap_or(false)
+                    .then_some(heading.level);
+            }
             return HeadingFilter {
-                visible: Vec::new(),
+                rows,
                 first: (!self.toc.is_empty()).then_some(0),
+                searching: false,
             };
         }
         let mut first = None;
@@ -215,11 +225,30 @@ impl Index {
                 visible[*parent] |= visible[i];
             }
         }
-        let first = first.map(|i| visible[..i].iter().filter(|&&v| v).count() as u32);
-        HeadingFilter { visible, first }
+        let rows = visible
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.then_some(i))
+            .collect::<Vec<_>>();
+        let first = first
+            .and_then(|i| rows.binary_search(&i).ok())
+            .map(|i| i as u32);
+        HeadingFilter {
+            rows,
+            first,
+            searching: true,
+        }
     }
 
-    fn validate(mut self) -> Result<Self, String> {
+    pub fn heading_parent(&self, row: usize) -> Option<usize> {
+        self.heading_keys.get(row)?.1
+    }
+
+    pub fn has_children(&self, row: usize) -> bool {
+        self.heading_parent(row + 1) == Some(row)
+    }
+
+    pub(crate) fn validate(mut self) -> Result<Self, String> {
         if self.source_bytes > 128 * 1024 * 1024
             || self.pages.len() > 100_000
             || self.toc.len() > 100_000
@@ -1460,16 +1489,10 @@ mod tests {
                 .iter().enumerate().map(|(i,(level,s))|json!({"id":50+i,"line":1+i,"level":level,"label":s,"page":0})).collect::<Vec<_>>()),
             "tables":[]});
         let index = decode::<Index>(raw).unwrap().validate().unwrap();
-        assert_eq!(
-            index.filter_headings(" 检查 a ").visible,
-            [true, true, true, false, true, true, false]
-        );
-        assert_eq!(
-            index.filter_headings("Setup").visible,
-            [true, true, false, true, false, false, false]
-        );
-        assert_eq!(index.filter_headings("missing").visible, [false; 7]);
-        assert!(index.filter_headings(" ").visible.is_empty());
+        assert_eq!(index.filter_headings(" 检查 a ", &[]).rows, [0, 1, 2, 4, 5]);
+        assert_eq!(index.filter_headings("Setup", &[]).rows, [0, 1, 3]);
+        assert!(index.filter_headings("missing", &[]).rows.is_empty());
+        assert_eq!(index.filter_headings(" ", &[]).rows, [0, 1, 2, 3, 4, 5, 6]);
         for (query, position) in [
             (" 检查 a ", Some(2)),
             ("Setup", Some(1)),
@@ -1479,8 +1502,16 @@ mod tests {
             ("missing", None),
             (" ", Some(0)),
         ] {
-            assert_eq!(index.filter_headings(query).first, position, "{query}");
+            assert_eq!(index.filter_headings(query, &[]).first, position, "{query}");
         }
+
+        assert!(index.has_children(1));
+        assert!(!index.has_children(3)); // repeated label on another branch
+        let mut folded = vec![true, true, false, false, false, false, false];
+        assert_eq!(index.filter_headings(" ", &folded).rows, [0, 4, 5, 6]);
+        assert_eq!(index.filter_headings("检查", &folded).rows, [0, 1, 2, 4, 5]);
+        folded[0] = false;
+        assert_eq!(index.filter_headings("", &folded).rows, [0, 1, 3, 4, 5, 6]);
     }
 
     #[test]

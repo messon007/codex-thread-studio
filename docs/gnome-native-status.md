@@ -31,6 +31,62 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Code inset — 2026-12-20
+
+The previous package put the entire table 55 px from the reading edge
+when a document also contained code. GTK now reserves line-number space
+only inside the code, measuring the current font and painting visible
+logical numbers with the code background. The Rust projection groups the
+header with a layout break for nonempty blocks. This keeps initial spaces
+and blank lines visible. Selection, quote resolution and bounded prefixes
+exclude the break. Empty fences still have a single anchor.
+
+On Ubuntu 26.04.1, three private Wayland runs of optimized GTK each passed
+18 checks. The table started at 24 px in light, dark and Chinese high
+contrast modes. At UI 20 and body 24 the code caption changed from 19 to
+18, matching SQL and the column menu. Both wide-table visits passed all
+nine checks, including scroll position and pager coordinates.
+
+The debug GTK build with the same optimized gateway checked actual pixels,
+blank lines, wrapping, source copies, accessible offsets and selection.
+Initial injected drags timed out on Vulkan and OpenGL. One protocol trace
+showed a delayed press followed by movement 13 ms later with no drag offer.
+The private driver now allows time at each end of a held drag. This changes
+test timing only. A normal run and both simulated offline runs then
+transferred all 70 rows with 50 visible, from text and the leading margin.
+Physical mouse, touchpad and compositor timing remain desktop checks.
+
+The installed pair opened the 15,393,870-byte report copy in 2,783 ms
+and the generated 32 MiB LF and CRLF cases in 826 and 678 ms. Time from
+outline confirmation to the updated footer was 195, 471 and 467 ms.
+These are individual observations, excluding outline browsing. Destinations
+matched lines 1,837 and 19,818. The reference cell at line 1,812, column 2
+copied all 215,284 bytes. Both generated documents passed explicit paged
+save and draft retention. The original report hash was unchanged.
+Peak sampled RSS was 376,540 KiB for GTK and 72,564 KiB for the gateway.
+No Web content process or model turn was observed in the reader run.
+
+The native suite passed 495 tests and four separate diagram and HTTPS
+checks. The Rust workspace without default features passed 444 tests with
+two ignored entries, a process helper and a CLI test. The latter passed
+separately with Codex 0.174.0 and a private mock provider. Native Markdown
+with highlighting and structured preview passed 118 tests. Web passed 753.
+These counts overlap. Formatting passed. Clippy completed with warnings.
+Private installation and the local gallery at widths 420 and 1,320 passed.
+Physical GNOME sessions, real accounts, other platforms and current remote
+CI remain unverified. This change uses Studio's existing GTK reader. The
+[MarkNoria GTK SDK checks](design/gnome/marknoria-sdk-review.md) are separate.
+
+Local package from `5b587a1` has three optimized split views and two
+instrumented images under `review/index.html#code-inset`. The associated
+measurements are in `review/code-inset/`. SHA-256 values follow.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `7b2749c43495dd5b1f99d87986fb71e0acfd233f0070d615461fdc90329064fe` |
+| Gateway | `62a2fd38fcfc9e1950d8544cce2e9e5617d7d6b0eece51d741dfd7baf4a8ac35` |
+| Manifest with 2,259 entries | `cf5eb0407e839aff1d140a275c5c85b6b85c70da940d2f006f585ad52f94b5fb` |
+
 ## R4.3 Table viewport — 2026-12-20
 
 The [installed table checks](gnome-native-desktop-check.md#reproduce-table-viewport-checks)
@@ -4740,6 +4796,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Code inset](#r43-code-inset--2026-12-20),
 [Table viewport](#r43-table-viewport--2026-12-20),
 [Replacing an opening document](#r43-replacing-an-opening-document--2026-12-20),
 [Font roles](#r43-font-roles--2026-12-20),

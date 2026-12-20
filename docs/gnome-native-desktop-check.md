@@ -4,12 +4,22 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-table-viewport--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-code-inset--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#table-viewport`. On page two of a wide Markdown
+Start with `review/index.html#code-inset`. Open a Markdown file with prose, a
+code block and a table. Change the interface, code and reading sizes. Check
+the prose, code header and table share the same left edge. Compare the code
+language with the column menu and SQL label. Try light, dark and high contrast.
+Use an indented first line, a blank first line and a wrapped long line.
+Each logical line should have one number. Copy and drag the selection into
+an unsent draft. Verify the whitespace and absence of numbers or extra breaks.
+Select a table of more than 50 rows and drag from its selected heading,
+then from the leading margin. Verify the last row made it into the draft.
+
+Continue with `review/index.html#table-viewport`. On page two of a wide Markdown
 table, scroll right and down. Note a row and column near the center. Switch
 sessions and return. Switch to Source and back without moving the caret.
 Verify the same row and column are still visible, along with the chat draft.

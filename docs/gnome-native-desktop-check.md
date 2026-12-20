@@ -4,12 +4,18 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-font-roles--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-replacing-an-opening-document--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#font-roles`. Keep a draft in chat and open
+Start with `review/index.html#replace-opening`. Open a large Markdown file
+and immediately open a different one. Confirm the second title and text
+remain visible and that the chat draft is intact. In a disposable document
+edit a line and open another Markdown file. Cancel and check the editor,
+then repeat with Save. Verify only the edited file changed.
+
+Continue with `review/index.html#font-roles`. Keep a draft in chat and open
 a Markdown document containing a numbered code block and a table. Change
 the content and code weights independently. Compare headings, emphasized
 words, inline code, syntax and table cells across chat and Preview.
@@ -398,6 +404,23 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce consecutive document opens
+
+Use the installed release and a fresh output path. The first fixture
+makes consecutive standard Open calls on a private GNOME session bus,
+after confirming that the test app owns the service. It exercises an
+uncached 32 MiB Markdown table followed by a short document. The other
+fixtures cover session changes, pending edits, reading position and undo.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+qa=$(mktemp -d)
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open" --replace-opening
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/workspace" --session-workspace
+python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/en" --phase visits
+python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/zh" --phase visits-zh
+```
 
 ## Reproduce text weight and split checks
 

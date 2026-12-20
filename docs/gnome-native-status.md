@@ -31,6 +31,53 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Replacing an opening document — 2026-12-20
+
+The [installed checks](gnome-native-desktop-check.md#reproduce-consecutive-document-opens)
+cover `6c24086` with unchanged gateway and diagram worker. Optimized GTK
+SHA-256 is `db2d184d4681341ec685d3cdbcca03a0a63faca8fe0076545ed23ca39e7524b8`.
+The 2,218-entry manifest SHA-256 is
+`964aae587cb513f626686502e90f48c8e09cb07670c3a8637d9d67916d1dca90`.
+See `review/index.html#replace-opening` for eight new captures and
+`review/replace-opening/` for results. Earlier groups identify older builds.
+
+The first attempt with shell processes and accessibility polling missed
+the overlap. Two desktop Open calls on a private GNOME bus reproduced a
+lost request on the previous release. The first 32 MiB file remained
+visible. The reader now queues closure behind the previous read and
+rejects stale replies. Earlier work may still take time to finish.
+The installed release displayed the second document, preserved the
+composer draft and passed the cancel and explicit-save checks. Both
+languages passed navigation, changed revision, source position and undo
+checks. A separate session test exercised Files and two terminal sessions.
+
+One Ubuntu 26.04.1 private Wayland run measured the following times in
+milliseconds. The outline sequence includes opening, keyboard traversal,
+activation and dismissal. The last column isolates Return until the
+accessible footer reports the expected line. It does not measure paint.
+
+| Input | Open | Outline sequence | Target line | Return to footer |
+| --- | ---: | ---: | ---: | ---: |
+| 15,393,870-byte report copy | 2652 | 5853 | 1837 | 209 |
+| 32 MiB LF table | 814 | 2850 | 19818 | 481 |
+| 32 MiB CRLF table | 1045 | 2429 | 19818 | 472 |
+
+Search and full copy at line 1812, column 2 returned 215,284 bytes.
+The original checksum stayed unchanged. The generated documents passed
+paged editing and explicit save. Peak samples were 386,560 KiB for GTK
+and 70,320 KiB for the gateway. No Web content process or model turn
+was observed in this run.
+
+Native tests passed 495 default or 498 with the optional SDK check.
+Four opt-in diagram and HTTPS checks passed separately. Both Clippy
+runs completed with warnings. The local Web suite passed 753 tests.
+Installation, tamper detection and gallery checks passed at this build.
+Physical devices, real accounts and updated remote CI remain outside
+these checks. The [GTK SDK experiment](design/gnome/marknoria-sdk-review.md)
+at `5d9aed0` separately tests cancellable snapshot export. The standard
+application retains its native reader pending binding, long-row and
+narrow-toolbar compatibility.
+
 ## R4.3 Font roles — 2026-12-20
 
 The [Wayland checks](gnome-native-desktop-check.md#reproduce-text-weight-and-split-checks)
@@ -4633,6 +4680,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Replacing an opening document](#r43-replacing-an-opening-document--2026-12-20),
 [Font roles](#r43-font-roles--2026-12-20),
 [Outline tree](#r43-outline-tree--2026-12-20),
 [Reader keyboard](#r43-reader-keyboard--2026-12-20),

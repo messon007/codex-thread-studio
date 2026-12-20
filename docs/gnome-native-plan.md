@@ -115,8 +115,9 @@ The first acceptance dataset must include at least three projects, multiple
 backend identities including duplicate Thread ids, long and Chinese names,
 pinned/running/idle/unread sessions, and at least eight Turns with tool activity,
 a failure, code and a table. Test cold startup, filter changes, repeated session
-switches, returning to a loaded idle session, a background completion, explicit
-release, and restart. Metadata-only discovery must not load hidden histories.
+switches, returning to a loaded idle session, a background completion and
+restart. The Web reference has retired the manual release action. Metadata-only
+discovery must not load hidden histories.
 Observe draft retention, selection correctness and actual reading/navigation
 behavior as well as containment and resource budgets. Use private fixtures and
 copies of the user's previously specified large reports; no real session mutation
@@ -141,7 +142,7 @@ indexed ownership metadata before evaluation; it does not load hidden replies
 or start a provider. Current-turn menu status and Stop remain scoped to their
 actual source and generation.
 
-The [current R4.3 work](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
+The [current R4.3 work](gnome-native-status.md#r43-file-chooser-selection--2026-12-20)
 is a selective port of [main through `7f8241e`](gnome-native-status.md#main-sync-checkpoint-1--2026-12-18)
 to the independent native branch. The earlier [full integration](gnome-native-status.md#main-integration-and-initial-remote-checks)
 used `c73fdf4` on 2026-11-05.

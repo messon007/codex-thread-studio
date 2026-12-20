@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-file-chooser-selection--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#reader-access`. Move a window with a draft and
+Start with `review/index.html#portal-focus`. Select part of an unsent
+draft, press Ctrl+O and use Ctrl+L to enter a local folder in Nautilus.
+Select its path and cancel the dialog. Type a letter without clicking.
+It should replace only the initial selection. Undo to restore the draft.
+Repeat from an edited Markdown copy, choose a different Markdown file
+and cancel the save prompt. Confirm the original selection, unsaved text
+and file on disk before typing again.
+
+For `review/index.html#reader-access`, use two displays. Move a window with a draft and
 a Markdown table between displays. Check the reading modes at narrow and
 wide widths. Close the document and confirm that the draft remains intact.
 The gallery records virtual displays. Use the physical checks below for

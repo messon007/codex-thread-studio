@@ -14,33 +14,70 @@ fixes belong in shared components; UI-specific behavior stays in the native
 frontend. The [closing audit](gnome-native-acceptance.md#reuse-and-static-analysis-review)
 records the checked implementation boundary and static-analysis results.
 
-## Current acceptance state: redesign in progress after rejection
+## Current acceptance state
 
-The user rejected the native candidate as unusable and explicitly assessed this
-attempt as a failed delivery. The implementation inventory and green automated
-checks below do not establish a usable desktop application. Concrete reproduction
-and correction of the usability failures are required; this is not merely a wait
-for the remaining physical-device checklist. The user identified interface design
-as the primary problem. The review below records reproduced defects; additional
-user workflows remain subject to independent review.
+The user rejected the earlier native interface and approved the first
+[R4.3 checkpoint](#main-sync-checkpoint-1--2026-12-18). The subsequent
+instruction was to continue development for a consolidated review.
+User acceptance of the redesigned application is still open.
 
-The native application is an independent version developed on
-`feat/ubuntu-26-04-gnome-native`. The main branch retains the Web Desktop version;
-merging the native version into main is not a deliverable or an acceptance gate.
-The current work is diagnosis, focused repairs and independent review of ordinary
-user workflows. Earlier qualification records retain only their stated scope.
+The independent `feat/ubuntu-26-04-gnome-native` version uses GTK4 and
+libadwaita. Main stays on Web Desktop. The [navigation and conversation
+changes](#r43-checkpoint-2--2026-12-19) restored the process-local Attention
+workset and unified project list. The [shared workspace](#r43-shared-workspace--2026-12-19)
+keeps the conversation in the center. Later checks below cover specific
+repairs. See the [desktop checklist](gnome-native-desktop-check.md) for
+physical-device and account checks, the [workflow inventory](gnome-native-acceptance.md)
+for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
+for the separate GTK widget's compatibility limits.
 
-The user has renewed the usability rejection after the first repairs. The
-[current interaction redesign](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
-records concrete navigation and Attention-semantic differences from the Web
-reference, plus the missing representative-workflow review. These are active
-implementation tasks, so physical-desktop feedback is not the sole blocker.
-Astra owns their design and complex implementation; Sol receives only precisely
-specified small tasks. Earlier passing checks remain valid only within scope.
+## R4.3 File chooser selection — 2026-12-20
+
+The [review build](gnome-native-desktop-check.md) uses `8a99248` with the
+previous gateway and engines. Its optimized GTK executable SHA-256 is
+`11feb2da7ee546f8c41aafaae4f47de77b9dd6b1b16bb722381b41275c2f2331`.
+The 2,057-entry manifest SHA-256 is
+`399b78f4e9d6e56d222d9b33960fb756461945f0bd2b151364b45b271e228035`.
+See `review/portal-focus/` for the two installed runs,
+the previous failure, debug checks and reader captures.
+
+On Ubuntu 26.04.1 Wayland, selecting a path in Nautilus took PRIMARY and
+collapsed Studio's selection. Cancel returned focus to the correct caret,
+but typing inserted text instead of replacing the selection. The previous
+package reproduced this in a draft and a dirty Markdown editor. Both Open
+actions now retain directional character offsets for the focused editable
+view until the matching chooser completes. No document text is copied.
+A different buffer, text change, moved caret, new selection, hidden view
+or retired request prevents restoration.
+
+- Two fresh profiles with the installed release each passed 11 chooser calls
+  on private Mutter with Nautilus and real GNOME portal services. Typing after
+  cancellation replaced the exact selected characters. Draft undo, Markdown
+  discard, chart and image exports, settings and source hashes passed. No
+  model turn ran and no Web content process started during these checks.
+- A debug run checked a foreign PRIMARY offer and a same-length draft
+  replacement, plus 18 private portal calls including seven cancellations
+  and two late responses. The release workflow separately covered viewer
+  returns, Git Review, language, save, process recovery and all three
+  diagram engines. English light and Chinese dark visits checked dirty
+  navigation, undo and saving.
+- Formatting, 487 native tests and four environment tests passed. The
+  optimized build still emitted 154 warnings. Installation, upgrades and
+  verification of all 2,057 entries passed.
+  The gallery loaded 392 images at 420 and 1,320 px without overflow.
+  Previous Linux Web and default workspace results below cover the
+  unchanged inputs. No new macOS or Windows CI ran. Physical GNOME,
+  live provider configuration
+  and consolidated usability review remain open.
+
+```sh
+python3 scripts/smoke-gnome-desktop-portal.py "$BUNDLE/codex-thread-studio-gnome" "$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/smoke-gnome-file-portal.py "$DEBUG/codex-thread-studio-gnome" "$DEBUG/codex-thread-studio-gateway"
+```
 
 ## R4.3 Reader accessibility and scaling — 2026-12-20
 
-The [review build](gnome-native-desktop-check.md) uses `cf464ae` on the
+The previous build used `cf464ae` on the
 independent GNOME branch. It retains the gateway and engines from the
 previous package. Local main stayed at `7f8241e`. GitHub main was `015a585`
 when checked. The GTK executable SHA-256 is
@@ -4169,6 +4206,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[File chooser selection](#r43-file-chooser-selection--2026-12-20),
 [Reader accessibility and scaling](#r43-reader-accessibility-and-scaling--2026-12-20),
 [Markdown source position](#r43-markdown-source-position--2026-12-20),
 [Independent build](#r43-independent-build--2026-12-20),
@@ -4240,8 +4278,8 @@ Remaining validation is explicit:
    published. Application/workflow inputs at `4788ce3` pass the existing
    three-platform CI and complete Native GNOME push workflow, including the
    fresh independent runtime job. The [remote qualification](#remote-qualification-of-4788ce3)
-   identifies exact runs and scope. Subsequent documentation-only commits do
-   not change those tested inputs; their PR check status remains visible separately.
+   identifies exact runs and scope. The December application and packaging
+   changes still need fresh remote checks.
 3. Physical GNOME pointer interaction, input-method/device combinations beyond
    the real IBus pinyin check below, physical Orca use beyond the automated
    composer, menu and Markdown checks above, physical display/GPU behavior beyond the virtual

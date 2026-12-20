@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20).
+[current inventory](gnome-native-status.md#r43-file-chooser-selection--2026-12-20).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -35,7 +35,8 @@ The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
 and `review/index.html` for the combined gallery. The latest screenshots and
-checks are in `review/reader-access/`. Earlier source navigation checks are in
+checks are in `review/portal-focus/`. Earlier speech and scale checks are
+in `review/reader-access/`. Earlier source navigation checks are in
 `review/source-scroll/`, workspace focus in `review/workspace-focus/` and draft checks in
 `review/draft-caret/`. Typing latency samples are in
 `review/typing-stream/`. Earlier session and launch checks are in
@@ -8072,17 +8073,20 @@ Python with PyGObject/AT-SPI, and `dbus-run-session`. These Python dependencies
 belong to the test harness, not the application runtime. No portal backend is
 replaced and no forced widget allocation or application test action is used.
 
-Seven chooser calls cover Open cancellation, opening a Unicode/space/`#` Markdown
-path, shared-folder cancellation/selection with explicit Save, and original-image
-Save cancellation/selection. The suggested Unicode image filename is retained in
-a private export directory; its bytes must match the source exactly. A nonempty
-Unicode composer draft and all source files remain unchanged. Shared-folder
-selection stays in memory before Save, and unrelated settings survive that Save.
+Eleven chooser calls cover opening Markdown and images with Unicode names,
+the editor's unsaved-change prompt, SVG chart export, shared-folder selection
+and saving original images. The test selects a location in Nautilus to take
+PRIMARY away from the composer. It cancels and types immediately, verifies the
+exact replacement and undoes it. In Edit it checks both Escape and cancellation
+of the unsaved-change prompt after choosing another file. It verifies the
+original files by hash, compares exported content and requires explicit Save
+before the shared folder is recorded. The profile, home and state are private.
+Adjacent installed binaries must work without a gateway override.
 The fixture closes preferences through their actual controls and uses ordinary
 keyboard activation for preference rows without an AT-SPI action.
 
-The development pair passes `desktop-portal-544nkk1l`; the frozen optimized
-context pair passes `desktop-portal-4g7opkoo`. The latter records all seven chooser
+The earlier development pair passed `desktop-portal-544nkk1l`; the frozen optimized
+context pair passed `desktop-portal-4g7opkoo`. The latter records all seven chooser
 calls, exact source/export hashes, real service identities and unchanged unrelated
 settings. No model turn or application WebKit content process is started, and
 owned providers are reaped. Sampled native/gateway peaks for this small-document

@@ -23,21 +23,21 @@ This is an independent native version on its own development branch. Main keeps
 the Web Desktop application. Native-to-main integration is not an acceptance gate.
 
 The user authorized continued development and consolidated review after
-the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
+the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-file-chooser-selection--2026-12-20)
 records the installed GTK and gateway builds and outstanding physical
 desktop checks. The [cross-page search checkpoint](gnome-native-status.md#r43-cross-page-search--2026-12-20)
 includes local Web regression results for this branch. The
 historical remote matrix below covers older commits. Standalone document
 comparison is excluded from Studio. Git Review remains in scope.
 
-The renewed user rejection reopens interaction design and implementation.
-Baseline source review found that native Attention meant unread background
-completion, while the Web reference used a process-local loaded workset; project
-grouping and primary filter presentation also differed. The current navigation
-record tracks repairs and their bounded validation. The
-[redesign contract](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
-tracks this actionable work. The earlier conclusion that only physical acceptance
-remained was not justified by the bounded visual checks.
+The [redesign](gnome-native-plan.md#interaction-redesign-after-renewed-user-rejection--2026-11-06)
+addressed the original Attention, session grouping and conversation layout
+differences. The [R4.3 checks](gnome-native-status.md#r43-checkpoint-2--2026-12-19)
+cover the loaded workset, duplicate session IDs across backends, draft
+retention, action placement, keyboard navigation and restart. Later
+workflow checks cover the shared workspace and reader. Remaining
+[desktop checks](gnome-native-desktop-check.md) include real devices,
+user configuration and consolidated usability review.
 
 ## Functional requirements
 

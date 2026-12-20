@@ -31,6 +31,7 @@ spec.loader.exec_module(runtime)
 spec = importlib.util.spec_from_file_location('large_release_outputs', REPO / 'scripts/smoke-gnome-outputs.py')
 outputs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(outputs)
+HISTORY = 'Private reader history.'
 DRAFT = 'Unsent installed large-reader draft 中文😀 '
 FINAL = 'Unique final context 中文😀.'
 SAVED = FINAL + ' Explicitly saved.'
@@ -308,6 +309,8 @@ def run(bundle, root):
             and desktop.showing(node) and node.get_editable_text_iface()))
         desktop.edit(composer, DRAFT)
         composer_ms = round((time.monotonic() - launch_time) * 1000)
+        if metadata['openingOnly']:
+            wait('history before file activation', lambda: desktop.contains_text(HISTORY))
         entry = GioUnix.DesktopAppInfo.new_from_filename(str(
             prefix / 'share/applications/io.github.messon007.codexthreadstudio.Gnome.desktop'))
         assert entry
@@ -330,6 +333,10 @@ def run(bundle, root):
             opened = round((time.monotonic() - started) * 1000)
             if timing:
                 preview_ms = round((time.monotonic() - launch_time) * 1000)
+                # A slow profile can leave chat history loading after the
+                # composer and the document are already usable.
+                wait('visible assistant history beside Preview', lambda: desktop.contains_text(HISTORY))
+                history_ms = round((time.monotonic() - launch_time) * 1000)
                 assert desktop.contents(composer) == DRAFT
                 assert digest(path) == metadata[filename]['sha256']
                 break
@@ -492,6 +499,7 @@ def run(bundle, root):
     if timing:
         result = dict(ok=True, installedPair=True, desktopEntryHandoff=metadata['openingOnly'],
                       draftRetained=True, modelTurns=0, memory=measured,
+                      launchToHistoryDraftAndPreviewMs=history_ms,
                       launchToDraftMs=composer_ms, bytes=path.stat().st_size)
         if metadata['openingOnly']:
             result['activationToPreviewMs'] = opened
@@ -567,7 +575,7 @@ def main():
     settings.write_text(json.dumps(preferences))
     (root / 'config/codex-thread-studio/gnome.json').write_text(json.dumps(dict(selectedBackend='codex', selectedSession='target')))
     (root / 'raw-items.json').write_text(json.dumps([
-        dict(id='large-reader-history', type='agentMessage', text='Private reader history.')]))
+        dict(id='large-reader-history', type='agentMessage', text=HISTORY)]))
     for name, code in zip(['fake-codex.py', 'fake-opencode.py'], outputs.providers()):
         path = root / name; path.write_text(code); path.chmod(0o700)
     prefix = root / 'installed large 中文 % test'

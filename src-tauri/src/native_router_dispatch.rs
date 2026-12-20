@@ -34,6 +34,7 @@ mod references;
 #[path = "native_router_store.rs"]
 mod store;
 pub use follow::{post_follow, post_prepare, post_scope};
+pub(crate) use store::prepare_schema;
 
 pub struct Runtime {
     owner: String,

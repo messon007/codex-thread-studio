@@ -62,6 +62,7 @@ mod native_router_backend;
 mod native_router_map;
 mod native_router_plan;
 mod native_session_info;
+mod native_session_schema;
 mod native_session_visibility;
 mod native_shared_directories;
 mod native_tables;
@@ -842,17 +843,20 @@ fn run_remote_server(options: ServeOptions) -> Result<(), String> {
     } else {
         GatewayHost::Remote
     };
-    let (state, _, _profile_lock) = initialize_gateway(security, false, host)?;
-    let router = gateway_router_for(state, host);
+    let (state, preferences, _profile_lock) = initialize_gateway(security, false, host)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("unable to start the asynchronous runtime: {error}"))?;
+    let router = {
+        let _entered = runtime.enter();
+        gateway_router_for(state, host, preferences.router.as_ref())
+    };
 
     println!("Codex Thread Studio remote server is listening on {origin}");
     println!("Forward the same port over SSH, then open: {access_url}");
     println!("The embedded browser is unavailable in remote browser mode; workspace files, Git, and terminals run on this host.");
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("unable to start the asynchronous runtime: {error}"))?;
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)
             .map_err(|error| format!("unable to start the server listener: {error}"))?;
@@ -920,14 +924,12 @@ fn initialize_gateway(
         configured_backends.backends,
         runtime.clone(),
     );
-    // Router reservation reads the queue table directly. Complete its schema
-    // and migrations while the profile is exclusively owned, before readiness.
-    if let Err(error) = session_state::initialize(&studio_path) {
-        eprintln!("Codex Thread Studio could not initialize session state: {error}");
-    }
-    // The managed native child has a bounded startup handshake. Optional
-    // stores already initialize under their own locks on first use.
+    // The managed child gates database routes on the same migration below.
+    // Standalone Web and desktop hosts still prepare all stores synchronously.
     if host != GatewayHost::Managed {
+        if let Err(error) = session_state::initialize(&studio_path) {
+            eprintln!("Codex Thread Studio could not initialize session state: {error}");
+        }
         initialize_optional_stores(&studio_path, &session_maps_path, &epub_reading_path);
     }
     let state = GatewayState {
@@ -1005,120 +1007,18 @@ fn lock_studio_profile(preferences_path: &std::path::Path) -> Result<fs::File, S
 
 #[cfg(any(feature = "desktop", test))]
 fn gateway_router(state: GatewayState) -> Router {
-    gateway_router_for(state, GatewayHost::Desktop)
+    gateway_router_for(state, GatewayHost::Desktop, None)
 }
 
-fn gateway_router_for(state: GatewayState, _host: GatewayHost) -> Router {
-    let protected = Router::new();
-    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
-    let protected = if _host == GatewayHost::Managed {
-        protected.route(
-            "/studio/native/markdown/export",
-            axum::routing::post(large_markdown::export).layer(DefaultBodyLimit::max(96 * 1024)),
-        )
-    } else {
-        protected
-    };
-    let protected = protected
-        .route("/studio/native/info", get(native_gateway_info))
-        .route(
-            "/studio/native/conversation/read",
-            axum::routing::post(native_conversation::read),
-        )
-        .route("/studio/codex", get(codex_info))
-        .route("/studio/backends", get(backend_registry_info))
-        .route(
-            "/studio/native/backend-config",
-            get(native_backends::get)
-                .put(native_backends::put)
-                .post(native_backends::validate)
-                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
-        )
-        .route("/studio/backend/{backend}", get(codex_instance_info))
-        .route(
-            "/studio/session-dependencies/{backend}/{id}",
-            get(session_dependencies::lookup),
-        )
-        .route("/studio/opencode", get(opencode_info))
-        .route("/studio/browser", get(browser_info))
-        .route(
-            "/studio/preferences",
-            get(get_preferences).put(put_preferences),
-        )
+fn gateway_router_for(
+    state: GatewayState,
+    host: GatewayHost,
+    router: Option<&ThreadRouterPreferences>,
+) -> Router {
+    // Keep every studio.sqlite3 consumer together, including Router's
+    // direct queue reservation. Authentication wraps the merged routes.
+    let database = Router::new()
         .route("/studio/session-state", get(get_session_state))
-        .route(
-            "/studio/native/preferences",
-            get(native_preferences::get).patch(native_preferences::patch),
-        )
-        .route(
-            "/studio/native/appearance",
-            get(native_appearance::get)
-                .patch(native_appearance::patch)
-                .layer(DefaultBodyLimit::max(64 * 1024)),
-        )
-        .route(
-            "/studio/native/comment-templates",
-            get(native_comment_templates::get)
-                .patch(native_comment_templates::patch)
-                .layer(DefaultBodyLimit::max(256 * 1024)),
-        )
-        .route(
-            "/studio/native/language",
-            get(native_language::get)
-                .patch(native_language::patch)
-                .layer(DefaultBodyLimit::max(8 * 1024)),
-        )
-        .route(
-            "/studio/native/browser-settings",
-            get(native_browser_settings::get)
-                .patch(native_browser_settings::patch)
-                .layer(DefaultBodyLimit::max(16 * 1024)),
-        )
-        .route(
-            "/studio/native/browser-tabs",
-            get(native_browser_tabs::get)
-                .put(native_browser_tabs::put)
-                .layer(DefaultBodyLimit::max(128 * 1024)),
-        )
-        .route(
-            "/studio/native/translation-settings",
-            get(native_translation_settings::get)
-                .patch(native_translation_settings::patch)
-                .layer(DefaultBodyLimit::max(64 * 1024)),
-        )
-        .route(
-            "/studio/native/message-flow",
-            get(native_message_flow::get)
-                .patch(native_message_flow::patch)
-                .layer(DefaultBodyLimit::max(8 * 1024)),
-        )
-        .route(
-            "/studio/native/utility-session",
-            axum::routing::post(native_utility_sessions::post)
-                .layer(DefaultBodyLimit::max(16 * 1024)),
-        )
-        .route(
-            "/studio/native/opencode-events",
-            get(native_utility_events::get),
-        )
-        .route(
-            "/studio/native/shared-directories",
-            get(native_shared_directories::get)
-                .patch(native_shared_directories::patch)
-                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
-        )
-        .route(
-            "/studio/native/session-visibility",
-            get(native_session_visibility::get)
-                .patch(native_session_visibility::patch)
-                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
-        )
-        .route(
-            "/studio/native/notifications",
-            get(native_notifications::get)
-                .patch(native_notifications::patch)
-                .layer(DefaultBodyLimit::max(32 * 1024)),
-        )
         .route(
             "/studio/native/session-info",
             get(native_session_info::get)
@@ -1213,6 +1113,136 @@ fn gateway_router_for(state: GatewayState, _host: GatewayHost) -> Router {
         .route(
             "/studio/session-state/session",
             axum::routing::delete(delete_session_state),
+        )
+        .route(
+            "/studio/favorites",
+            get(list_favorites).post(create_favorite),
+        )
+        .route("/studio/favorites/export", get(export_favorites))
+        .route("/studio/favorites/count", get(count_favorites))
+        .route(
+            "/studio/favorites/{id}",
+            get(get_favorite)
+                .put(update_favorite)
+                .delete(delete_favorite),
+        );
+    let database = if host == GatewayHost::Managed {
+        database.route_layer(middleware::from_fn_with_state(
+            native_session_schema::SessionSchema::start(&state, router),
+            native_session_schema::require_schema,
+        ))
+    } else {
+        database
+    };
+    let protected = Router::new();
+    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+    let protected = if host == GatewayHost::Managed {
+        protected.route(
+            "/studio/native/markdown/export",
+            axum::routing::post(large_markdown::export).layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+    } else {
+        protected
+    };
+    let protected = protected
+        .route("/studio/native/info", get(native_gateway_info))
+        .route("/studio/native/favorites/limits", get(favorite_limits))
+        .route(
+            "/studio/native/conversation/read",
+            axum::routing::post(native_conversation::read),
+        )
+        .route("/studio/codex", get(codex_info))
+        .route("/studio/backends", get(backend_registry_info))
+        .route(
+            "/studio/native/backend-config",
+            get(native_backends::get)
+                .put(native_backends::put)
+                .post(native_backends::validate)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route("/studio/backend/{backend}", get(codex_instance_info))
+        .route(
+            "/studio/session-dependencies/{backend}/{id}",
+            get(session_dependencies::lookup),
+        )
+        .route("/studio/opencode", get(opencode_info))
+        .route("/studio/browser", get(browser_info))
+        .route(
+            "/studio/preferences",
+            get(get_preferences).put(put_preferences),
+        )
+        .route(
+            "/studio/native/preferences",
+            get(native_preferences::get).patch(native_preferences::patch),
+        )
+        .route(
+            "/studio/native/appearance",
+            get(native_appearance::get)
+                .patch(native_appearance::patch)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/studio/native/comment-templates",
+            get(native_comment_templates::get)
+                .patch(native_comment_templates::patch)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/studio/native/language",
+            get(native_language::get)
+                .patch(native_language::patch)
+                .layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/studio/native/browser-settings",
+            get(native_browser_settings::get)
+                .patch(native_browser_settings::patch)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/studio/native/browser-tabs",
+            get(native_browser_tabs::get)
+                .put(native_browser_tabs::put)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/studio/native/translation-settings",
+            get(native_translation_settings::get)
+                .patch(native_translation_settings::patch)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/studio/native/message-flow",
+            get(native_message_flow::get)
+                .patch(native_message_flow::patch)
+                .layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/studio/native/utility-session",
+            axum::routing::post(native_utility_sessions::post)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/studio/native/opencode-events",
+            get(native_utility_events::get),
+        )
+        .route(
+            "/studio/native/shared-directories",
+            get(native_shared_directories::get)
+                .patch(native_shared_directories::patch)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/studio/native/session-visibility",
+            get(native_session_visibility::get)
+                .patch(native_session_visibility::patch)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/studio/native/notifications",
+            get(native_notifications::get)
+                .patch(native_notifications::patch)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route(
             "/studio/environment",
@@ -1343,19 +1373,6 @@ fn gateway_router_for(state: GatewayState, _host: GatewayHost) -> Router {
             axum::routing::post(get_epub_reading_state).put(put_epub_reading_state),
         )
         .route(
-            "/studio/favorites",
-            get(list_favorites).post(create_favorite),
-        )
-        .route("/studio/favorites/export", get(export_favorites))
-        .route("/studio/favorites/count", get(count_favorites))
-        .route("/studio/native/favorites/limits", get(favorite_limits))
-        .route(
-            "/studio/favorites/{id}",
-            get(get_favorite)
-                .put(update_favorite)
-                .delete(delete_favorite),
-        )
-        .route(
             "/studio/session-map",
             axum::routing::post(create_session_map),
         )
@@ -1378,6 +1395,7 @@ fn gateway_router_for(state: GatewayState, _host: GatewayHost) -> Router {
         .route("/ws/workspace-files", get(workspace_files_ws))
         .route("/ws/native-files", get(native_files_ws))
         .route("/opencode/{*path}", any(proxy_opencode))
+        .merge(database)
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_gateway_auth,
@@ -6914,6 +6932,7 @@ mod tests {
         let app = gateway_router_for(
             secured_test_gateway(GatewaySecurity::disabled_for_tests()),
             GatewayHost::Managed,
+            None,
         );
         let response = app
             .oneshot(
@@ -6960,7 +6979,7 @@ mod tests {
         };
         for host in [GatewayHost::Desktop, GatewayHost::Remote] {
             assert_eq!(
-                gateway_router_for(state.clone(), host)
+                gateway_router_for(state.clone(), host, None)
                     .oneshot(post(&path, true))
                     .await
                     .unwrap()
@@ -6968,7 +6987,7 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
-        let app = gateway_router_for(state.clone(), GatewayHost::Managed);
+        let app = gateway_router_for(state.clone(), GatewayHost::Managed, None);
         assert_eq!(
             app.clone()
                 .oneshot(post(&path, false))

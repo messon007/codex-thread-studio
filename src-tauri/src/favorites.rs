@@ -151,7 +151,17 @@ pub fn list(
 }
 
 pub fn count(path: &Path, session: Option<Session<'_>>) -> Result<usize, String> {
-    let db = connection(path)?;
+    // Opening a conversation asks for its badge. An empty badge should
+    // not force a schema write before the first actual Favorites action.
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(0);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_error)?;
+    db.busy_timeout(Duration::from_secs(3)).map_err(sql_error)?;
+    if !db.table_exists(None, "favorites").map_err(sql_error)? {
+        return Ok(0);
+    }
     match session {
         None => db.query_row("SELECT COUNT(*) FROM favorites", [], |row| row.get(0)),
         Some(scope) => db.query_row(

@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preferences {
     theme: String,
@@ -139,7 +139,12 @@ async fn operation(state: GatewayState, patch: Option<Patch>) -> Response<Body> 
         let result = (|| -> Result<Preferences, String> {
             let mut preferences = load(&path)?;
             if let Some(patch) = patch {
+                let previous = preferences.clone();
                 preferences.patch(patch)?;
+                // Restoring a selection can send its already persisted values.
+                if preferences == previous && path.is_file() {
+                    return Ok(preferences);
+                }
                 let parent = path.parent().ok_or("Missing preferences directory")?;
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                 let mut temporary =

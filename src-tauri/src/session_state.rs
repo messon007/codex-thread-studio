@@ -564,6 +564,14 @@ fn load_pins_with_connection(connection: &Connection) -> Result<Vec<String>, Str
 }
 
 fn connection(path: &Path) -> Result<Connection, String> {
+    open_with_schema(path, false)
+}
+
+pub(crate) fn initialize_managed(path: &Path, has_controller: bool) -> Result<(), String> {
+    open_with_schema(path, has_controller).map(drop)
+}
+
+fn open_with_schema(path: &Path, prepare_router: bool) -> Result<Connection, String> {
     let parent = path
         .parent()
         .ok_or_else(|| "session state database path has no parent directory".to_string())?;
@@ -577,7 +585,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
     connection
         .execute_batch("PRAGMA journal_mode = WAL;")
         .map_err(sql_error)?;
-    let schema = connection.transaction().map_err(sql_error)?;
+    let mut schema = connection.transaction().map_err(sql_error)?;
     schema
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS session_annotation_drafts (
@@ -623,6 +631,23 @@ fn connection(path: &Path) -> Result<Connection, String> {
                 [],
             )
             .map_err(sql_error)?;
+    }
+    // Configured controllers always request their first history page on
+    // launch. Share one durable commit when both sets of tables are new.
+    // Existing Router stores keep their own independent migration on access.
+    if prepare_router
+        && !schema
+            .table_exists(None, "native_router_jobs")
+            .map_err(sql_error)?
+    {
+        let router = schema.savepoint().map_err(sql_error)?;
+        match crate::native_router::prepare_schema(&router) {
+            Ok(()) => router.commit().map_err(sql_error)?,
+            Err(error) => {
+                router.finish().map_err(sql_error)?;
+                eprintln!("Could not prepare Router storage at startup: {error}");
+            }
+        }
     }
     schema.commit().map_err(sql_error)?;
     Ok(connection)

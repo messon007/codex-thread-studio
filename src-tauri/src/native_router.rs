@@ -18,6 +18,7 @@ pub use setup::recovery::{adopt_controller, inspect_controller};
 #[path = "native_router_dispatch.rs"]
 mod dispatch;
 pub(crate) use dispatch::images as image_input;
+pub(crate) use dispatch::prepare_schema;
 pub use dispatch::{
     acknowledge_jobs, get_archive, get_jobs, get_targets, post_follow, post_job, post_prepare,
     post_scope, stop_job, Runtime,

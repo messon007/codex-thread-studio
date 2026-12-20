@@ -13,6 +13,12 @@ fn db(path: &Path) -> Result<Connection, String> {
     // First catalog discovery also opens Router storage. Install all tables,
     // migrations and indexes atomically without a sync for every statement.
     let tx = db.transaction().map_err(|e| e.to_string())?;
+    prepare_schema(&tx)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
+pub(crate) fn prepare_schema(tx: &Connection) -> Result<(), String> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS native_router_jobs(id TEXT PRIMARY KEY,controller TEXT NOT NULL,created INTEGER NOT NULL,owner TEXT NOT NULL,phase TEXT NOT NULL,json TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT '',unread INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS native_router_jobs_page ON native_router_jobs(controller);
       CREATE TABLE IF NOT EXISTS native_router_claims(session_key TEXT PRIMARY KEY,job_id TEXT NOT NULL);
@@ -38,8 +44,7 @@ fn db(path: &Path) -> Result<Connection, String> {
     }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS native_router_unread ON native_router_jobs(controller,unread); CREATE INDEX IF NOT EXISTS native_router_active ON native_router_jobs(controller,phase);").map_err(|e|e.to_string())?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS native_router_source ON native_router_jobs(json_extract(json,'$.target.sessionKey'),json_extract(json,'$.targetTurnId')) WHERE json_valid(json);").map_err(|e|e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(db)
+    Ok(())
 }
 fn write(db: &Connection, job: &Job, owner: &str, insert: bool) -> Result<(), String> {
     write_transition(db, job, owner, insert, None)

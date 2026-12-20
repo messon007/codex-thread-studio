@@ -27,6 +27,10 @@ from memory_sampler import ProcessMemory
 spec = importlib.util.spec_from_file_location('favorites_runtime', Path(__file__).with_name('smoke-gnome-router-runtime.py'))
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
+spec = importlib.util.spec_from_file_location('favorites_outputs', Path(__file__).with_name('smoke-gnome-outputs.py'))
+outputs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(outputs)
+HISTORY = 'Private favorites history.'
 NOTE = 'Note Save Export failed 中文😀 {count}\n'
 CONTENT = '# Save\n\nSettings Source Question 中文😀 {count}  \n'
 
@@ -85,6 +89,14 @@ def run(bundle, root):
         return desktop.wait(name, lambda: desktop.find(lambda n: n.get_name() == name and desktop.showing(n) and n.get_editable_text_iface() is not None))
 
     def language(chinese):
+        # File chooser and confirmation dialogs can leave Mutter without
+        # an active toplevel. Verify keyboard focus before using Ctrl+,.
+        def active():
+            return desktop.find(lambda n: n.get_role_name() == 'frame'
+                                and n.get_state_set().contains(desktop.api.StateType.ACTIVE))
+        if not active():
+            owned.focus_only_window()
+        desktop.wait('active Studio window', active)
         keys([0xffe3, ord(',')])
         desktop.wait('language controls', lambda: desktop.text('Apply language') or desktop.text('应用语言'))
         combo = desktop.wait('language picker', lambda: desktop.find(lambda n: n.get_role_name() == 'combo box' and n.get_name() in ['Language', '语言'] and desktop.showing(n)))
@@ -107,7 +119,7 @@ def run(bundle, root):
             return database.execute("SELECT title,note,tags_json,content,question,backend,thread_id,turn_id,item_id FROM favorites WHERE id='language-favorite'").fetchone()
 
     try:
-        desktop.wait('conversation', lambda: desktop.text('Native target'))
+        desktop.wait('conversation history', lambda: desktop.contains_text(HISTORY))
         owned.focus_only_window()
         desktop.click('Local workspace')
         desktop.click('Global favorites')
@@ -234,7 +246,9 @@ def main():
             assert status == 201, (status, value)
     finally:
         api.close()
-    for name, content in [('fake-codex.py', runtime.CODEX), ('fake-opencode.py', runtime.IDLE_OPENCODE)]:
+    (root / 'raw-items.json').write_text(json.dumps([
+        dict(id='favorites-history', type='agentMessage', text=HISTORY)]))
+    for name, content in zip(['fake-codex.py', 'fake-opencode.py'], outputs.providers()):
         script = root / name
         script.write_text(content)
         script.chmod(0o700)

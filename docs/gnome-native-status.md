@@ -31,6 +31,28 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 GTK reader in the full desktop — 2026-12-21
+
+At `12b8e11`, the optional SDK build can run the actual GTK application
+with its managed gateway, session list, chat, composer and shared right
+workspace. Studio authorizes and verifies the document, mounts one
+read-only GTK widget and owns Back, Close and link resolution. The
+[SDK review](design/gnome/marknoria-sdk-review.md) describes the test
+profiles, source-line checks and open limitations. This is a development
+build. With the unmodified archive, 17 navigation checks passed but the
+table toolbar needed 669 pixels in a 546-pixel allocation. Copy and Wrap
+were clipped. The patched run passed 19 checks, including opening and
+closing the 15,393,870-byte report. Replaying both logs through the added
+result check rejected the unmodified build. The optimized review bundle below and Web Desktop remain unchanged.
+
+The native default suite passed 497 tests. Two additional diagram tests,
+the separate Mermaid queue fixture, four SDK transfer tests, formatting
+and the translation catalog check passed. Clippy completed with warnings.
+The opt-in public HTTPS fixture was not run. The only GNOME display used
+here was a private Wayland session on Ubuntu 26.04.1. Physical input and
+displays, live provider accounts, fresh remote CI and user acceptance
+remain open.
+
 ## R4.3 Reader frame — 2026-12-21
 
 The [review bundle](gnome-native-desktop-check.md#start-on-the-build-machine)
@@ -44,7 +66,7 @@ host share Studio's header, position and paging controls. The search bar
 uses the native source viewer's controls. The default release keeps Studio's
 native document engine with the existing MarkNoria Rust integration,
 including editing. The [SDK checks](design/gnome/marknoria-sdk-review.md)
-use a separate, read-only program. Its experimental fix and private library
+use separate, read-only development builds. The experimental fix and private library
 are absent from the release. Unmodified M4 still clips five table actions
 at 420 logical pixels and three at 500.
 

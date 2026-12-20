@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -79,6 +80,25 @@ marknoria-gtk = {{ package = "studio-gtk-compatible", path = "../bindings" }}
     entry = "marknoria-desktop.rs" if desktop else "marknoria-host.rs"
     shutil.copyfile(SCRIPTS / "test-support" / entry, host / "src/main.rs")
     shutil.copyfile(SCRIPTS / "test-support/marknoria-pane.rs", host / "src/pane.rs")
+
+
+def desktop_result(output):
+    # Keep navigation results even when GTK could not fit its table controls.
+    workset, = output.glob("navigation-workset-*")
+    navigation = json.loads((workset / "navigation.json").read_text())
+    log = (workset / "app.log").read_text(errors="replace")
+    clipped = sorted(set(re.findall(
+        r"Trying to measure (mn-table-[\w-]+) [^\n]*?for width of (\d+), but it needs at least (\d+)",
+        log)))
+    checks = navigation["assertions"]
+    passed = navigation["ok"] and bool(checks) and all(item["passed"] for item in checks)
+    result = dict(ok=passed and not clipped, navigation=passed, checks=len(checks),
+                  tableOverflow=[dict(widget=name, available=int(width), minimum=int(needed))
+                                 for name, width, needed in clipped])
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result))
+    if not result["ok"]:
+        raise SystemExit("Desktop checks failed. Inspect result.json and the saved screenshots.")
 
 
 def main():
@@ -165,6 +185,7 @@ def main():
             subprocess.run(cmd, check=True)
             if args.document and digest(args.document) != original:
                 raise RuntimeError("Original document changed during testing")
+            desktop_result(output)
             return
         home = root / "home"
         home.mkdir()

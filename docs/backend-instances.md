@@ -174,7 +174,13 @@ same provider, OS user and `CODEX_HOME` with its CLI clients.
 
 ### Legacy single-writer handoff
 
-For embedded mode, when the session is idle choose **More session actions →
+GNOME uses the shared daemon for concurrent CLI and Studio use. In
+`embedded` mode, close Studio and wait for the embedded app server to exit
+before resuming the session with another writer. GNOME has no manual
+release action.
+
+The legacy Web UI in this branch still exposes a manual handoff.
+In embedded mode, when the session is idle choose **More session actions →
 Release session write access**. Studio pauses its local queue and unsubscribes.
 The embedded app server uses `thread_unload_delay_secs=0`, so an idle thread
 without subscribers unloads and releases its writer lock. Another independent

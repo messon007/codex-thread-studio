@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-managed-gateway-startup--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-opencode-session-errors--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#table-actions`. Open a Markdown table with
+Start with `review/index.html#session-errors`. Compare Active, Stop, Send,
+the paused queue and the unsent draft in the two error captures. In a
+disposable session, check that a failed OpenCode request leaves you able
+to type and send again. Confirm that a subsequent idle event does not
+change Turn failed to Turn complete. Switch to another backend and confirm
+that drafts and queues stay separate.
+
+Continue with `review/index.html#table-actions`. Open a Markdown table with
 a long cell, select it and click Copy. Check the text beyond the excerpt.
 Turn off Wrap and try paging, switching to Source and returning to the
 session. Restore Wrap and drag a column edge. Check that the row height
@@ -20,10 +27,22 @@ For isolated automation on an Ubuntu 26.04 GNOME host, set `bundle` to the
 extracted directory and run these commands from the repository.
 
 ```sh
+python3 scripts/smoke-gnome-navigation.py "$bundle" --opencode-error
+python3 scripts/smoke-gnome-navigation.py "$bundle" --opencode-error --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --stale-turn
 python3 scripts/smoke-gnome-navigation.py "$bundle" --reader-actions dark
 python3 scripts/smoke-gnome-navigation.py "$bundle" --reader-actions light --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --table-visit --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --type-profile zh
+```
+
+If both CLI tools are installed, run these separately. Each test installs
+the bundle in a private prefix, uses a temporary home and network namespace
+and connects the CLI to a local model fixture.
+
+```sh
+python3 scripts/smoke-gnome-real-backend.py "$bundle" --backend codex
+python3 scripts/smoke-gnome-real-backend.py "$bundle" --backend opencode
 ```
 
 Continue with `review/index.html#reader-frame`. Open the same conversation

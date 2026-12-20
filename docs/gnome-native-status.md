@@ -31,9 +31,55 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 OpenCode session errors — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) contains native
+`374f87c` and the same managed gateway from `7832391`. Web Desktop and both
+main refs are unchanged. The [main sync record](#main-sync-checkpoint-1--2026-12-18)
+lists the ported changes through local `7f8241e`, including upstream `015a585`.
+
+A private OpenCode event fixture reproduced a stuck turn on the earlier
+optimized build. After busy and session.error without idle, the old GTK
+client paused its queue but still showed Active 1 and Working. The adapter
+now reports one failed completion to the existing turn observers. A late
+idle leaves the failure label intact. Error and failed statuses end the
+turn. Active and retry keep it open. An assistant message ending alone
+does not release it. A failed queued request that never reached busy
+still waits for acknowledgement and durable dequeue before settling.
+
+On Ubuntu 26.04.1, a private GNOME Wayland session checked the optimized
+application through GTK controls. See `review/index.html#session-errors`
+for the before and after captures and `review/session-errors/` for results.
+
+- Both normal and large type passed eight checks each. The queue stayed
+  paused, Send returned and the draft survived. A background error did
+  not change the selected Codex conversation with the same session ID.
+- The stale-turn suite passed 22 checks. The ordinary session list,
+  filtering, switching, deletion and restart suite passed 33 checks.
+  The installed supervision test also checked queue ordering and Stop.
+- Installed Codex CLI 0.174.0 and OpenCode 1.18.31 made 12 and 10 requests
+  respectively to private loopback models. Both completed successive turns,
+  refreshed an active session with a pending message, dispatched it once,
+  and retained a paused queue through restart until explicit Resume.
+  Codex also accepted a concurrent CLI turn on the shared daemon and a
+  live Steer. The error-only reproduction above uses simulated events.
+  No external provider account was involved.
+- All 499 default native tests passed. Four opt-in tests were skipped
+  in this run. Formatting, Clippy with warnings, package checksums,
+  isolated installation and offline gallery checks passed.
+  The executable SHA-256 is
+  `32ee086ab9919f2501cc4e0099b6a4a9e84b5f25ac10663e91b64fecd8d2447e`.
+  The SHA-256 of SHA256SUMS is
+  `be7a525c7f30baabfae04e2e12fc42ef7f3c26a6a8b79b4d70024401d3e08418`.
+
+Physical displays, GPU and input devices, live accounts, fresh hosted
+CI and consolidated usability acceptance remain open. The optional
+[GTK reader SDK](#r43-gtk-reader-in-the-full-desktop--2026-12-21)
+has a separate toolbar constraint. The package uses Studio's native reader.
+
 ## R4.3 Managed gateway startup — 2026-12-21
 
-The [review package](gnome-native-desktop-check.md) pairs gateway
+The previous [review package](gnome-native-desktop-check.md) paired gateway
 `7832391` with the unchanged GTK executable from `08c7dff`. The native child
 locks its profile and loads configuration before announcing its endpoint.
 SQLite initialization runs on a blocking worker. Authenticated operations

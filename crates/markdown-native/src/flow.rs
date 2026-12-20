@@ -20,7 +20,7 @@ pub const RICH_TEXT_BYTES: usize = crate::inline::MATH_SOURCE_BYTES + 4;
 
 #[derive(Clone, Debug)]
 pub enum ObjectKind {
-    /// Native controls occupy one layout anchor but contribute no text to
+    /// Native controls and their layout break contribute no text to
     /// selection. The code itself stays selectable in the shared buffer.
     CodeHeader {
         language: String,
@@ -44,7 +44,8 @@ pub enum ObjectKind {
 }
 #[derive(Clone, Debug)]
 pub struct Object {
-    /// A single toolkit anchor; alternative text stays in the worker model.
+    /// One toolkit anchor plus an optional layout break for a code header.
+    /// Both are a single atomic object for Copy, quotes and source mappings.
     pub characters: Range<usize>,
     pub alternative: String,
     pub kind: ObjectKind,
@@ -194,7 +195,10 @@ impl Projection {
             return Err("Text-flow object budget exceeded".into());
         }
         let start = self.characters;
-        self.push("\u{fffc}")?;
+        // A full-width anchor alone relies on soft wrapping, which hides a
+        // leading space or places a blank first line alongside the header.
+        let fence = matches!(&kind, ObjectKind::CodeHeader { text, .. } if !text.is_empty());
+        self.push(if fence { "\u{fffc}\n" } else { "\u{fffc}" })?;
         self.objects.push(Object {
             characters: start..self.characters,
             alternative,
@@ -293,8 +297,11 @@ impl Projection {
             .take(range.end)
             .skip(range.start)
         {
-            while objects.peek().is_some_and(|o| o.characters.start < index) {
+            while objects.peek().is_some_and(|o| o.characters.end <= index) {
                 objects.next();
+            }
+            if objects.peek().is_some_and(|o| o.characters.start < index) {
+                continue; // The header's synthetic break has no source text.
             }
             let mut encoded = [0; 4];
             let part = match objects.peek().filter(|o| o.characters.start == index) {
@@ -1131,6 +1138,42 @@ mod tests {
             .contains("中文😀"));
     }
     #[test]
+    fn code_layout_break_is_not_part_of_copy_quote_or_prefix() {
+        use std::sync::Arc;
+        for body in ["\n  value\n", "  中文😀\n", "\tline\n\n", "\n"] {
+            let flow = Arc::new(project(&fragment(&format!("~~~text\n{body}~~~\n"))).unwrap());
+            let header = &flow.objects[0].characters;
+            assert_eq!(header, &(0..2));
+            assert_eq!(flow.buffer, format!("{ANCHOR}\n{body}"));
+            for start in 0..=2 {
+                let range = start..flow.characters;
+                let selected = flow.select(range.clone(), BUFFER_BYTES).unwrap();
+                assert_eq!(selected.text, body);
+                assert_eq!(selected.source.unwrap().line, 1);
+                let mut prefix = Prefix::new(flow.clone(), range, 100).unwrap();
+                let PrefixStep::Complete(result) = prefix.step(None).unwrap() else {
+                    panic!()
+                };
+                assert_eq!(result.text, body);
+                assert!(!result.truncated);
+            }
+            for range in [0..1, 1..2, 0..2] {
+                let selected = flow.select(range, 0).unwrap();
+                assert!(selected.text.is_empty() && selected.source.is_none());
+            }
+            if body.trim().is_empty() {
+                assert!(QuoteScanner::new(body).is_err());
+                continue;
+            }
+            let mut hits = Vec::new();
+            QuoteScanner::new(body).unwrap().feed(&flow, |source, _| {
+                hits.push(source);
+                true
+            });
+            assert_eq!(hits.len(), 1);
+        }
+    }
+    #[test]
     fn code_controls_are_textless_and_bodies_keep_unicode_selection_offsets() {
         let flow = project(&fragment(
             "Before.\n\n```rust\nlet 中文 = \"😀￼\";\n```\n\nAfter.\n\n```\n```\n",
@@ -1142,6 +1185,7 @@ mod tests {
             .filter(|o| matches!(o.kind, ObjectKind::CodeHeader { .. }))
             .collect::<Vec<_>>();
         assert_eq!(headers.len(), 2);
+        assert_eq!(headers[1].characters.len(), 1);
         for header in &headers {
             assert!(header.alternative.is_empty());
             assert!(flow

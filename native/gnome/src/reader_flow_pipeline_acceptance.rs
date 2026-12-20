@@ -143,7 +143,10 @@ impl Reader {
         while header.widget_name() != "studio-code-header" {
             header = header.parent().ok_or("Code header widget missing")?;
         }
-        let anchor = buffer.iter_at_offset(span.start.saturating_sub(1) as i32);
+        let mut anchor = buffer.iter_at_offset(span.start as i32);
+        if !anchor.backward_line() || anchor.child_anchor().is_none() {
+            return Err("Code header does not have its own line".into());
+        }
         let mark = buffer.create_mark(None, &anchor, true);
         view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.2);
         let visible = until(self, "visible code header", || {
@@ -177,6 +180,15 @@ impl Reader {
         let first = view.iter_location(&buffer.iter_at_offset(span.start as i32));
         let (_, glyph_y) =
             view.buffer_to_window_coords(gtk::TextWindowType::Widget, first.x(), first.y());
+        if (bounds.x() - 24.).abs() > 1.
+            || (bounds.x() + bounds.width() - (view.width() - 25) as f32).abs() > 1.
+            || first.x() < view.left_margin() + 18
+        {
+            return Err(format!(
+                "Misaligned code header {bounds:?}, first {first:?}, width {}",
+                view.width()
+            ));
+        }
         if glyph_y as f32 + 1.0 < bounds.y() + bounds.height() {
             return Err("Native code header overlaps the selectable code body".into());
         }

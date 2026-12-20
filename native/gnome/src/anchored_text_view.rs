@@ -91,8 +91,7 @@ mod imp {
                 && self.obj().wrap_mode() != gtk::WrapMode::None
             {
                 let view = self.obj();
-                let minimum =
-                    (view.left_margin() + view.right_margin() + self.gutter_width() + 1).max(1);
+                let minimum = (view.left_margin() + view.right_margin() + 1).max(1);
                 (minimum, minimum, -1, -1)
             } else {
                 measured
@@ -104,11 +103,7 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             #[cfg(debug_assertions)]
             let started = std::time::Instant::now();
-            // The line-number gutter is part of the widget allocation, but
-            // child anchors live inside the narrower text window. Its width
-            // can change with the font even when the pane stays still.
-            let text_width = width.saturating_sub(self.gutter_width());
-            if self.text_width.replace(text_width) != text_width {
+            if self.text_width.replace(width) != width {
                 let owner = self.obj();
                 let children = {
                     let mut children = self.children.borrow_mut();
@@ -121,7 +116,7 @@ mod imp {
                 };
                 for (child, inset) in children {
                     if let Some(child) = child.upgrade() {
-                        self.fit(&child, inset, text_width);
+                        self.fit(&child, inset, width);
                     }
                 }
             }
@@ -216,11 +211,6 @@ mod imp {
         fn record(&self, offset: usize, elapsed: u128) {
             self.timings[offset].set(self.timings[offset].get().saturating_add(elapsed));
             self.timings[offset + 1].set(self.timings[offset + 1].get().max(elapsed));
-        }
-        fn gutter_width(&self) -> i32 {
-            crate::code_gutter::widget(self.obj().upcast_ref()).map_or(0, |gutter| {
-                gutter.measure(gtk::Orientation::Horizontal, -1).0
-            })
         }
         pub fn fit(&self, child: &gtk::Widget, inset: i32, width: i32) {
             let width = width.saturating_sub(inset).max(1);

@@ -626,7 +626,7 @@ pub fn code_header(language: &str, copy: impl Fn(&gtk::Button) + 'static) -> gtk
     } else {
         name.set_text(language);
     }
-    name.add_css_class("caption");
+    name.add_css_class("studio-code-caption");
     header.append(&name);
     let button = gtk::Button::builder()
         .icon_name("edit-copy-symbolic")

@@ -3,7 +3,7 @@ use super::*;
 use gtk::{gdk, graphene};
 use studio_markdown_native::syntax::{Paint, Reason, Status};
 
-fn painted_pixel(view: &gtk::TextView, x: i32, y: i32) -> Result<[u8; 4], String> {
+fn painted_view(view: &gtk::TextView) -> Result<gdk::Texture, String> {
     let paintable = gtk::WidgetPaintable::new(Some(view));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, view.width() as f64, view.height() as f64);
@@ -21,6 +21,10 @@ fn painted_pixel(view: &gtk::TextView, x: i32, y: i32) -> Result<[u8; 4], String
             view.height() as f32,
         )),
     );
+    Ok(texture)
+}
+fn painted_pixel(view: &gtk::TextView, x: i32, y: i32) -> Result<[u8; 4], String> {
+    let texture = painted_view(view)?;
     if x < 0 || y < 0 || x >= texture.width() || y >= texture.height() {
         return Err(format!("Code sample outside painted viewport: {x},{y}"));
     }
@@ -36,48 +40,46 @@ fn matches(actual: [u8; 4], expected: [u8; 4]) -> bool {
         .zip(expected)
         .all(|(a, b)| a.abs_diff(b) <= 2)
 }
-fn gutter_ink(view: &gtk::TextView, y: i32, background: [u8; 4]) -> Result<bool, String> {
-    let gutter = crate::code_gutter::widget(view).ok_or("Code gutter missing")?;
-    let snapshot = gtk::Snapshot::new();
-    gtk::WidgetPaintable::new(Some(&gutter)).snapshot(
-        &snapshot,
-        gutter.width() as f64,
-        gutter.height() as f64,
-    );
-    let node = snapshot
-        .to_node()
-        .ok_or("Code gutter has no painted node")?;
-    let renderer = view
-        .native()
-        .and_then(|n| n.renderer())
-        .ok_or("Gutter renderer missing")?;
-    let texture = renderer.render_texture(
-        &node,
-        Some(&graphene::Rect::new(
-            0.,
-            0.,
-            gutter.width() as f32,
-            gutter.height() as f32,
-        )),
-    );
+// Sample the composited result, including the real spacing between the number
+// and the text. Never count the source glyphs or the insertion caret as ink.
+fn gutter_ink(
+    view: &gtk::TextView,
+    first: &gdk::Rectangle,
+    line: &gdk::Rectangle,
+    background: [u8; 4],
+) -> Result<bool, String> {
+    let texture = painted_view(view)?;
+    let (left, y) =
+        view.buffer_to_window_coords(gtk::TextWindowType::Widget, view.left_margin(), line.y());
+    let (right, _) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, first.x(), line.y());
+    if left != 24 || right - left < 18 || right >= view.width() {
+        return Err(format!(
+            "Code inset outside reading bounds {left}..{right}, line {line:?}"
+        ));
+    }
     let mut download = gdk::TextureDownloader::new(&texture);
     download.set_format(gdk::MemoryFormat::R8g8b8a8);
     let (bytes, stride) = download.download_bytes();
-    for row in y.max(0)..(y + 24).min(texture.height()) {
-        for col in 4..(texture.width() - 4).max(4) {
+    let mut ink = false;
+    for row in y.max(0)..(y + line.height()).min(texture.height()) {
+        for col in left + 2..right - 3 {
             let offset = row as usize * stride + col as usize * 4;
             let pixel = &bytes.as_ref()[offset..offset + 4];
-            if pixel[3] > 240
-                && pixel[..3]
-                    .iter()
-                    .zip(background)
-                    .any(|(a, b)| a.abs_diff(b) > 30)
+            if pixel[..3]
+                .iter()
+                .zip(background)
+                .any(|(a, b)| a.abs_diff(b) > 30)
             {
-                return Ok(true);
+                if col < left + 5 || col >= right - 5 {
+                    return Err(format!(
+                        "Code gutter has no padding at {col},{row} in {left}..{right}"
+                    ));
+                }
+                ink = true;
             }
         }
     }
-    Ok(false)
+    Ok(ink)
 }
 fn code_paint(buffer: &gtk::TextBuffer, offset: usize) -> Option<gdk::RGBA> {
     buffer
@@ -205,6 +207,11 @@ impl Reader {
                     .skip(block.characters.start)
                     .take(block.characters.len())
                     .collect();
+                if index == 0 && !text.starts_with("  let ")
+                    || index == 1 && !text.starts_with('\n')
+                {
+                    return Err("Leading code whitespace missing in the GTK buffer".into());
+                }
                 let blank = text.find("\n\n").ok_or("Code fixture has no blank line")?;
                 let blank = block.characters.start + text[..blank + 1].chars().count();
                 let iter = buffer.iter_at_offset(blank as i32);
@@ -264,29 +271,27 @@ impl Reader {
                     first.x(),
                     first.y() + first.height() / 2,
                 );
+                let previous =
+                    view.iter_location(&buffer.iter_at_offset(block.characters.start as i32 - 2));
+                if first.y() < previous.y() + previous.height()
+                    || (index == 0 && first.width() == 0)
+                {
+                    return Err(format!(
+                        "First code position was absorbed by its header: {first:?}, {previous:?}"
+                    ));
+                }
                 let first_pixel = painted_pixel(&view, x, first_y)?;
                 if !matches(first_pixel, paint.background) {
                     return Err(format!("Code first line has no full background: dark={dark}, block={index}, actual={first_pixel:?}"));
                 }
-                let rows = crate::code_gutter::painted_rows(&view).ok_or_else(|| {
-                    format!(
-                        "Native code gutter absent: gutter={:?}, starts={:?}",
-                        view.gutter(gtk::TextWindowType::Left)
-                            .map(|g| (g.type_().name(), g.first_child().map(|c| c.type_().name()))),
-                        syntax.blocks.iter().map(|b| &b.lines).collect::<Vec<_>>()
-                    )
-                })?;
                 for number in [1, 2] {
-                    let (_, _, y) = rows
-                        .iter()
-                        .find(|(b, n, _)| *b == index && *n == number)
-                        .ok_or_else(|| {
-                            format!("Code gutter missing block {index} line {number}: {rows:?}")
-                        })?;
-                    if !gutter_ink(&view, *y, paint.background)? {
-                        return Err(format!("Code gutter has no visible ink for block {index} line {number}, dark={dark}"));
+                    let line =
+                        view.iter_location(&buffer.iter_at_offset(block.lines[number - 1] as i32));
+                    if line.x() != first.x() || !gutter_ink(&view, &first, &line, paint.background)?
+                    {
+                        return Err(format!("Code gutter not aligned or missing ink, block {index} line {number} {line:?}, first {first:?}, dark={dark}"));
                     }
-                    gutter_samples.push(serde_json::json!({"dark":dark,"block":index,"line":number,"y":y,"painted":true}));
+                    gutter_samples.push(serde_json::json!({"dark":dark,"block":index,"line":number,"x":line.x(),"y":line.y(),"painted":true}));
                 }
                 if dark {
                     let prose = block.characters.end
@@ -367,11 +372,13 @@ impl Reader {
                     })
                     .await?;
                     crate::window_capture::next_frame(&view).await?;
-                    let rows = crate::code_gutter::painted_rows(&view)
-                        .ok_or("Wrapped code gutter missing")?;
-                    if rows.iter().any(|(b, _, _)| *b == index) {
+                    let mut continuation = middle;
+                    view.backward_display_line_start(&mut continuation);
+                    let line = view.iter_location(&continuation);
+                    if line.x() != first.x() || gutter_ink(&view, &first, &line, paint.background)?
+                    {
                         return Err(format!(
-                            "Wrapped code continuation repeated a logical line number: {rows:?}"
+                            "Wrapped code indentation or number mismatch {line:?} first {first:?}"
                         ));
                     }
                     buffer.delete_mark(&mark);
@@ -432,7 +439,14 @@ impl Reader {
         }
         view.set_buffer(Some(&gtk::TextBuffer::new(None)));
         crate::window_capture::next_frame(&view).await?;
-        if crate::code_gutter::painted_rows(&view).is_none_or(|rows| !rows.is_empty()) {
+        if self
+            .flow_preview
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .syntax_current()
+            || view.gutter(gtk::TextWindowType::Left).is_some()
+        {
             return Err("Replaced buffer retained the previous source's code numbers".into());
         }
         Ok(

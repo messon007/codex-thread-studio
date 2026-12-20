@@ -256,6 +256,14 @@
 
 .studio-shell .studio-chart-column { color: var(--accent-bg-color); }
 
+/* Continuous Preview has one selectable buffer. The header sits directly
+ * above its numbered lines, without a separate floating card or shadow. */
+.studio-fence-header {
+    background-color: color-mix(in srgb, var(--view-fg-color) 6%, var(--view-bg-color));
+    color: var(--view-fg-color);
+    border-radius: 8px 8px 0 0;
+}
+
 /* A table embedded in chat or Preview keeps the interface profile on
  * its controls. Leave popover contents and the body of the table alone. */
 .studio-shell .studio-table-toolbar > menubutton > button,

@@ -14,6 +14,7 @@ pub struct Presentation {
     view: glib::WeakRef<gtk::TextView>,
     buffer: glib::WeakRef<gtk::TextBuffer>,
     page: Arc<Page>,
+    inset: Option<crate::code_gutter::Inset>,
     tags: RefCell<Vec<gtk::TextTag>>,
     dark: Cell<Option<bool>>,
     valid: Cell<bool>,
@@ -28,11 +29,12 @@ fn rgba(color: [u8; 4]) -> gdk::RGBA {
     )
 }
 impl Presentation {
-    pub fn attach(view: &gtk::TextView, page: Arc<Page>) -> Rc<Self> {
+    pub fn attach(view: &gtk::TextView, page: Arc<Page>, code: Option<gtk::TextTag>) -> Rc<Self> {
         let buffer = view.buffer();
         let state = Rc::new(Self {
             view: view.downgrade(),
             buffer: buffer.downgrade(),
+            inset: code.and_then(|font| crate::code_gutter::Inset::attach(view, &page, font)),
             page,
             tags: RefCell::new(Vec::new()),
             dark: Cell::new(None),
@@ -47,12 +49,6 @@ impl Presentation {
                 }
             }));
         }
-        let weak = Rc::downgrade(&state);
-        crate::code_gutter::attach(
-            view,
-            state.page.clone(),
-            Rc::new(move || weak.upgrade().is_some_and(|s| s.is_current())),
-        );
         let weak = Rc::downgrade(&state);
         buffer.connect_changed(move |_| {
             if let Some(state) = weak.upgrade() {
@@ -117,22 +113,35 @@ impl Presentation {
             let start = view.iter_location(&buffer.iter_at_offset(block.characters.start as i32));
             let end = view.iter_location(&buffer.iter_at_offset(block.characters.end as i32));
             let tail = view.iter_location(&buffer.iter_at_offset(block.characters.end as i32 - 1));
-            let top = start.y().max(visible.y());
+            let (start_y, _) =
+                view.line_yrange(&buffer.iter_at_offset(block.characters.start as i32));
+            let top = start_y.max(visible.y());
             let bottom = end
                 .y()
                 .max(tail.y() + tail.height())
                 .min(visible.y() + visible.height());
-            let right = visible.x() + visible.width() - view.right_margin();
-            if bottom > top && right > start.x() {
+            let right = visible.x() + visible.width() - view.right_margin() - 1;
+            let left = start.x() - self.inset.as_ref().map_or(0, |inset| inset.width());
+            if bottom > top && right > left {
                 snapshot.append_color(
                     &rgba(base.background),
                     &gtk::graphene::Rect::new(
-                        start.x() as f32,
+                        left as f32,
                         top as f32,
-                        (right - start.x()) as f32,
+                        (right - left) as f32,
                         (bottom - top) as f32,
                     ),
                 );
+                if let Some(inset) = &self.inset {
+                    inset.paint(
+                        view,
+                        snapshot,
+                        block,
+                        left,
+                        first as usize..=last as usize,
+                        rgba(base.foreground),
+                    );
+                }
             }
         }
     }
@@ -146,9 +155,6 @@ impl Presentation {
         self.dark.set(None);
         if let Some(view) = self.view.upgrade() {
             view.queue_draw();
-            if let Some(gutter) = crate::code_gutter::widget(&view) {
-                gutter.queue_draw();
-            }
         }
     }
     fn apply(&self, dark: bool) {

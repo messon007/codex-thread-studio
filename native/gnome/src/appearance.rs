@@ -345,7 +345,7 @@ impl Snapshot {
             let compact = (t.ui_font_size - 2.0).max(12.0);
             let metadata = (t.ui_font_size - 3.0).max(11.0);
             plan.css.push_str(&format!(
-                ".studio-table-toolbar {{ font-family: {ui}; font-size: {compact}px; font-weight: {weight}; }}\n\
+                ".studio-code-caption, .studio-table-toolbar {{ font-family: {ui}; font-size: {compact}px; font-weight: {weight}; }}\n\
                  .studio-table-toolbar .caption {{ font-size: {metadata}px; }}\n",
             ));
             // Session names use the interface profile, with one weight step
@@ -590,7 +590,7 @@ mod tests {
             let count = (size - 4).max(10);
             let metadata = (size - 3).max(11);
             assert!(css.contains(&format!(
-                ".studio-table-toolbar {{ font-family: sans-serif; font-size: {compact}px; font-weight: {weight};"
+                ".studio-code-caption, .studio-table-toolbar {{ font-family: sans-serif; font-size: {compact}px; font-weight: {weight};"
             )));
             assert!(css.contains(&format!(
                 ".studio-table-toolbar .caption {{ font-size: {metadata}px;"

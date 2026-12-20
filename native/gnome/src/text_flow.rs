@@ -595,7 +595,7 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
                         button.clipboard().set_text(text);
                     }
                 });
-                header.add_css_class("card");
+                header.add_css_class("studio-fence-header");
                 header.upcast()
             }
             ObjectKind::Table {
@@ -740,6 +740,7 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
             let tag = code_tag.get_or_insert_with(|| {
                 let tag = crate::appearance_ui::markdown_line_tag(&buffer, true);
                 tag.set_family(Some("monospace"));
+                tag.set_insert_hyphens(false);
                 crate::appearance_ui::watch_inline_tag(&tag);
                 tag
             });
@@ -846,7 +847,8 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
     }
     #[cfg(debug_assertions)]
     construction_us.push(("styles", construction_started.elapsed().as_micros()));
-    let syntax_view = crate::syntax_ui::Presentation::attach(&widget, prepared.syntax.clone());
+    let syntax_view =
+        crate::syntax_ui::Presentation::attach(&widget, prepared.syntax.clone(), code_tag);
     projected_buffer.attach(
         &widget,
         &syntax_view,

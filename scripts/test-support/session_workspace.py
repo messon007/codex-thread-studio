@@ -544,6 +544,9 @@ def weight_profile(root, bundle, client, visible, composer, shot, check):
               and n.get_name() == caption]
     roles = {'scope': scope,
              'columns': [typeface(n) for n in labels], 'sql': typeface(visible('SQL', 'label'))}
+    captions = [n for n in client.tree() if n.get_role_name() == 'label' and client.showing(n)
+                and n.get_name() == 'rust']
+    roles['code'] = [typeface(n) for n in captions]
     (root / 'toolbar-fonts.json').write_text(json.dumps(roles, indent=2))
     # More than one chat turn can be visible. Require labels in both
     # panes, including every earlier table still exposed by GTK.
@@ -586,6 +589,10 @@ def weight_profile(root, bundle, client, visible, composer, shot, check):
     assert copy
     table = rect(ancestor(visible('避免重复', 'label'), 'scroll pane'))
     button = rect(copy)
+    check(f'table with adjacent code keeps the left reading margin ({table.x - outer.x}px)',
+          abs(table.x - outer.x - 24) <= 2)
+    check('code captions use compact interface text',
+          any(client.within(n, preview) for n in captions) and all(font == scope for font in roles['code']))
     for name, box in [('code action', button), ('table viewport', table)]:
         gap = outer.x + outer.width - box.x - box.width
         check(f'{name} retains the right reading margin ({gap}px)', gap >= 23)

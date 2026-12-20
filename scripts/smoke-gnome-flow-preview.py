@@ -165,8 +165,8 @@ def main():
     (root/'project/empty-code.md').write_text('```\n```\n')
     (root/'project/code-surfaces.md').write_text(
         '# Code surfaces\n\n'
-        '```rust\nlet text = "中文😀";\n\n// Short line\n```\n\nFollowing styled code.\n\n'
-        '```unknown-syntax\nPlain 中文😀\n\nEnd plain code.\n```\n\nFollowing plain code.\n\n'
+        '```rust\n  let text = "中文😀";\n\n// Short line\n```\n\nFollowing styled code.\n\n'
+        '```unknown-syntax\n\nPlain 中文😀\n\nEnd plain code.\n```\n\nFollowing plain code.\n\n'
         '```rust\n// Long line limit\n\n' + 'x'*4100 + '\n```\n\nFollowing limited code.\n')
 
     (root/'project/dense-image.svg').write_text(

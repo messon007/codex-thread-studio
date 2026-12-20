@@ -42,14 +42,22 @@ impl Prefix {
         {
             return Err("Invalid projected prefix range or budget".into());
         }
+        // A selection may start on the layout-only break after a code
+        // header. Resume on its anchor so advance_object skips the pair.
+        let mut range = range;
+        let object = source
+            .objects
+            .partition_point(|o| o.characters.end <= range.start);
+        if !range.is_empty() {
+            if let Some(o) = source.objects.get(object) {
+                range.start = range.start.min(o.characters.start);
+            }
+        }
         let byte = source
             .buffer
             .char_indices()
             .nth(range.start)
             .map_or(source.buffer.len(), |(byte, _)| byte);
-        let object = source
-            .objects
-            .partition_point(|o| o.characters.end <= range.start);
         Ok(Self {
             position: range.start,
             range,
@@ -142,6 +150,17 @@ impl Prefix {
         }
         self.byte += super::ANCHOR.len_utf8();
         self.position += 1;
+        let object = &self.source.objects[self.object];
+        if object.characters.end > self.position {
+            if !matches!(&object.kind, ObjectKind::CodeHeader { .. })
+                || object.characters.end != self.position + 1
+                || self.source.buffer.as_bytes().get(self.byte) != Some(&b'\n')
+            {
+                return Err("Invalid projected code header".into());
+            }
+            self.byte += 1;
+            self.position += 1;
+        }
         self.object += 1;
         Ok(())
     }

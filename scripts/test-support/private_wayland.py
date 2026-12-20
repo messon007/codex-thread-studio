@@ -240,13 +240,19 @@ class OwnedMutterInput:
             self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(0.,y)))
             time.sleep(.12)
             verify_position(x,y)
-        time.sleep(.04)
+        # A transfer needs a settled source and a negotiated Wayland
+        # drop action. A cold table frame can otherwise consume the entire
+        # press, or the compositor can release before the target accepts.
+        transfer = (dx or dy) and hold_ms >= 160
+        time.sleep(.25 if transfer else .04)
         self.call('NotifyPointerButton',self.GLib.Variant('(ib)',(button,True)))
         time.sleep(hold_ms/1000)
         if dx or dy:
             for _ in range(4):
                 self.call('NotifyPointerMotionRelative',self.GLib.Variant('(dd)',(dx/4,dy/4)))
-                time.sleep(.02)
+                time.sleep(.04 if transfer else .02)
+            if transfer:
+                time.sleep(.12)
         self.call('NotifyPointerButton',self.GLib.Variant('(ib)',(button,False)))
         for _ in range(clicks-1):
             time.sleep(.08)

@@ -43,10 +43,15 @@ async fn model_popup(ui: &Rc<Ui>, name: &str, directory: &Path) -> Result<Value,
         .ok_or("Native model popup content missing")?;
     child.queue_allocate();
     popup.allocate(popup.width(), popup.height(), -1, None);
+    let default_caption = crate::language::tr("Default model");
+    let mut default_visible = false;
     let mut full = None;
     let mut checked = false;
     walk(child.upcast_ref(), &mut |widget| {
         if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            if label.is_mapped() && label.text().as_str() == default_caption {
+                default_visible = true;
+            }
             if label.text() == name && label.is_mapped() {
                 full = Some(label.clone());
             }
@@ -68,6 +73,9 @@ async fn model_popup(ui: &Rc<Ui>, name: &str, directory: &Path) -> Result<Value,
     let label = full.ok_or("Full model name was not rendered in the popup")?;
     if !label.wraps() || label.layout().is_ellipsized() || !checked {
         return Err("Model popup lost wrapped text or its selection marker".into());
+    }
+    if !default_visible {
+        return Err("Missing or duplicated default model caption".into());
     }
     let snapshot = gtk::Snapshot::new();
     popup.snapshot_child(&child, &snapshot);
@@ -161,7 +169,7 @@ pub(super) async fn run(
         if phase == "long-names" {
             ui.state.borrow_mut().updating_options = true;
             ui.model
-                .set_model(Some(&gtk::StringList::new(&["Default model", &long_name])));
+                .set_model(Some(&gtk::StringList::new(&["", &long_name])));
             ui.model.set_selected(1);
             ui.state.borrow_mut().updating_options = false;
         }

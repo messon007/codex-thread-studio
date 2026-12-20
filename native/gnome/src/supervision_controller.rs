@@ -499,17 +499,17 @@ impl Ui {
                 .as_ref()
                 .is_some_and(|t| t.id == source.context.thread)
         {
-            return if state.session_model.is_empty() {
+            return if state.session_settings.model.is_empty() {
                 state.catalog.default_model.clone()
             } else {
-                state.session_model.clone()
+                state.session_settings.model.clone()
             };
         }
         state
             .cache
             .0
             .peek(&source.key())
-            .map(|v| v.session_model.clone())
+            .map(|v| v.session_settings.model.clone())
             .unwrap_or_default()
     }
     pub(super) fn supervision_options_result(&self, serial: u64, result: Result<Value, String>) {

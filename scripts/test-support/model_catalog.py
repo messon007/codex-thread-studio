@@ -11,10 +11,11 @@ def prepare(root, large_type):
         shell = root/'config/codex-thread-studio/gnome.json'
         shell.write_text(json.dumps(dict(json.loads(shell.read_text()), theme='dark')))
     catalog = [
-        dict(modelID='target-model', serviceTiers=[], isDefault=True,
+        dict(modelID='target-model', serviceTiers=[], isDefault=True, defaultReasoningEffort='low',
              supportedReasoningEfforts=[dict(reasoningEffort='low')]),
         dict(id='priority-only', serviceTiers=[dict(id='priority')],
-             supportedReasoningEfforts=[dict(reasoningEffort='high')], defaultReasoningEffort='high'),
+             supportedReasoningEfforts=[dict(reasoningEffort='high'), dict(reasoningEffort='medium')],
+             defaultReasoningEffort='high'),
         dict(model='standard', id='other-id', additionalSpeedTiers=[]),
     ]
     provider = root/'fake-codex.py'
@@ -22,7 +23,12 @@ def prepare(root, large_type):
     empty = "elif method=='model/list':answer(identity,{'data':[]})"
     assert code.count(empty) == 1
     code = code.replace(empty, empty.replace('[]', repr(catalog)))
-    # Only this isolated provider receives the two test prompts.
+    # Only this session inherits an explicit server-side model and effort.
+    value = "answer(identity,{'thread':value,'serviceTier':"
+    assert code.count(value) == 1
+    code = code.replace(value, value.replace("'serviceTier':",
+        "**({'model':'priority-only','reasoningEffort':'medium'} if session=='other' else {}),'serviceTier':"))
+    # Test turns never leave this isolated provider.
     start = code.index("    elif method=='turn/start':")
     end = code.index("    elif method=='thread/items/list':", start)
     code = code[:start] + '''    elif method=='turn/start':
@@ -38,22 +44,42 @@ def prepare(root, large_type):
 def exercise(root, client, visible, composer, shot, check, keys, owned, select, starts):
     draft = '保留草稿 · Check the model and effort'
 
-    def options():
+    def options(session='target'):
         db = root/'config/codex-thread-studio/studio.sqlite3'
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as connection:
             return connection.execute('select model,effort,service_tier from session_turn_options where session_key=?',
-                                      ('codex:target',)).fetchone()
+                                      ('codex:'+session,)).fetchone()
 
     def picker(value):
         return visible(value, 'combo box')
 
-    def send(text, expected):
+    def open_models(current, inherited):
+        # GTK labels on Wayland may report zero character extents via AT-SPI.
+        # Compare the menu's text allocation to its own single-line selection.
+        selection = client.wait('closed model label', lambda: visible(current, 'label'))
+        line = selection.get_component_iface().get_extents(client.api.CoordType.WINDOW).height
+        client.click(current)
+        # Position at row zero. On a constrained monitor GTK virtualizes
+        # offscreen entries and may initially expose only the first item.
+        first = 'Default model · '+inherited
+        client.wait('opened model list', lambda: visible(first, 'label') or
+                    visible('target-model' if current != 'target-model' else 'priority-only', 'label'))
+        keys([0xff50])
+        label = client.wait('default choice', lambda: visible(first, 'label'))
+        rect = label.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+        with (root/'default-rows.jsonl').open('a') as stream:
+            stream.write(json.dumps(dict(selected=current, inherited=inherited, width=rect.width,
+                                         height=rect.height, line=line, x=rect.x, y=rect.y))+'\n')
+        check('default model fits within two lines after '+current,
+              line > 0 and 0 < rect.height <= 2 * line + 2)
+
+    def send(text, expected, session='target'):
         count = len(starts(root))
         client.edit(composer(), text)
         client.click('Send')
         client.wait('test prompt delivered', lambda: len(starts(root)) > count)
         request = starts(root)[-1]['params']
-        check('sent '+text, request['threadId'] == 'target' and
+        check('sent '+text, request['threadId'] == session and
               request['input'][0]['text'] == text and
               {key: request[key] for key in ('model', 'effort', 'serviceTier') if key in request} == expected)
         client.wait('session idle', lambda: not visible('Stop', 'button') and
@@ -78,15 +104,15 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
               usage.y + usage.height <= box.y + box.height)
         check('model text unselected on open', not client.api.Text.get_n_selections(labels[model].get_text_iface()))
 
-    def status(model, tier):
+    def status(model, tier, effort, session='target', project='project'):
         client.edit(composer(), '/status')
         client.click('Send')
         dialog = client.wait('status dialog', lambda: visible('Session status', 'dialog'))
         layout(dialog, model, tier)
-        shot('status-' + tier.lower())
+        shot('status-' + (tier.lower() if session == 'target' else session))
         client.click('Copy session status', dialog)
-        expected = ('Model: '+model, 'Service tier: '+tier, 'Session: target',
-                    'Project: '+str(root/'project'))
+        expected = ('Model: '+model, 'Service tier: '+tier, 'Session: '+session,
+                    'Effort: '+effort, 'Project: '+str(root/project))
         client.wait('copy complete status', lambda: set(expected).issubset(owned.clipboard_text().splitlines()))
         check('copied '+tier+' status', True)
         keys([0xff1b])
@@ -105,11 +131,10 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
         check('explicit tier '+tier, True)
 
     client.wait('selected model', lambda: picker('target-model') and picker('low'))
-    status('target-model', 'Standard')
+    status('target-model', 'Standard', 'low')
     client.edit(composer(), draft)
     shot('catalog')
-    client.click('target-model')
-    client.wait('model list open', lambda: visible('Default model', 'label'))
+    open_models('target-model', 'target-model')
     check('modelID with explicit empty tiers suppresses inherited Fast',
           not visible('Fast', 'label'))
     # The popover may show only three rows with large text. Scroll to the
@@ -133,12 +158,57 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
     shot('override')
     select('other')
     client.wait('other ready', lambda: visible('Connected', 'label') and not visible('Fast', 'label'))
+    shot('inherited')
+    check('resume model and effort visible', bool(picker('priority-only') and picker('medium')))
+    client.click('medium')
+    client.wait('distinct inherited effort', lambda: visible('Default effort · medium', 'label'))
+    keys([0xff1b])
+    client.wait('effort choices closed', lambda: not visible('Default effort · medium', 'label'))
+    status('priority-only', 'Standard', 'medium', 'other', 'protocol')
+    send('Inherited turn', {}, 'other')
+    client.edit(composer(), 'Unsent text in the second session')
+    def observe(thread, settings):
+        event = dict(method='thread/settings/updated', params=dict(threadId=thread, threadSettings=settings))
+        path = root/'stream-events.json'
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps([event]))
+        temp.replace(path)
+        client.wait('notification consumed', lambda: not path.exists())
+
+    observe('other', dict(model='target-model', effort='low', serviceTier='default'))
+    client.wait('external model switch', lambda: picker('target-model') and picker('low'))
+    observe('other', dict(model='priority-only', effort=None, serviceTier='priority'))
+    client.wait('reset to model default', lambda: picker('priority-only') and picker('high')
+                and visible('Fast', 'label'))
+    check('no persisted overrides from observed settings', options('other') is None)
+    check('external switch keeps draft', client.contents(composer()) == 'Unsent text in the second session')
+    shot('live-settings')
+    # Exercise row zero after an explicit choice. Matching labels do not
+    # imply matching persistence: a pinned model must survive server changes.
+    open_models('priority-only', 'priority-only')
+    keys([0xff50])
+    keys([0xff54])
+    keys([0xff0d])
+    client.wait('pinned model', lambda: options('other') == ('target-model', 'low', ''))
+    observe('other', dict(model='priority-only', effort='medium', serviceTier='priority'))
+    client.wait('effort stays pinned', lambda: picker('target-model') and picker('low'))
+    open_models('target-model', 'priority-only')
+    keys([0xff50])
+    keys([0xff0d])
+    client.wait('inherited model restored', lambda: picker('priority-only') and picker('medium')
+                and visible('Fast', 'label') and options('other') in (None, ('', '', '')))
+    check('return to inheritance keeps draft', client.contents(composer()) == 'Unsent text in the second session')
+    shot('restored')
+    select('cold')
+    client.wait('catalog defaults', lambda: visible('Connected', 'label') and picker('target-model')
+                and picker('low') and not visible('Fast', 'label'))
+    check('catalog default does not create an override', options('cold') is None)
+    shot('catalog-default')
     select('target')
     client.wait('restored model', lambda: picker('priority-only') and picker('high')
                 and visible('Fast', 'label') and client.contents(composer()) == draft)
     check('restored model, effort, tier and draft', options() == ('priority-only', 'high', 'fast'))
-    client.click('priority-only')
-    client.wait('opened model list', lambda: visible('target-model', 'label'))
+    open_models('priority-only', 'target-model')
     keys([0xff57])
     client.wait('standard choice', lambda: visible('standard', 'label'))
     keys([0xff0d])
@@ -148,8 +218,7 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
     shot('standard')
     # Only send after checking the original unsent draft.
     send('Standard turn', dict(model='standard', serviceTier='default'))
-    client.click('standard')
-    client.wait('model list reopened', lambda: visible('target-model', 'label'))
+    open_models('standard', 'target-model')
     keys([0xff57])
     keys([0xff52])
     client.wait('priority choice', lambda: visible('priority-only', 'label'))
@@ -160,7 +229,7 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
     client.click('Send')
     client.wait('slash command restored Fast', lambda: visible('Fast', 'label')
                 and options() == ('priority-only', 'high', 'fast'))
-    status('priority-only', 'Fast')
+    status('priority-only', 'Fast', 'high')
 
     send('Fast turn', dict(model='priority-only', effort='high', serviceTier='fast'))
     editor = composer()
@@ -177,3 +246,7 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
     keys([0xff1b])
     client.wait('Chinese status dismissed', lambda: not visible('会话状态', 'dialog'))
     shot('composer-zh')
+    client.click('priority-only')
+    client.wait('translated inherited model', lambda: visible('默认模型 · target-model', 'label'))
+    check('translated default preserves literal model ID', True)
+    keys([0xff1b])

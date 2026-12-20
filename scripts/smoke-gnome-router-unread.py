@@ -117,11 +117,12 @@ def run(native,root,shell_input=None,chinese=False):
         client.activate(client.wait('Settings close',lambda:client.find(lambda n:n.get_name() in ['Close','关闭'] and n.get_role_name()=='button' and client.within(n,dialog) and client.showing(n))))
         client.wait('Settings closed',lambda:not client.find(lambda n:n.get_role_name()=='dialog' and n.get_name() in ['Settings','设置'] and client.showing(n)))
     def check_captions(zh):
-        names=['默认模型','默认推理强度','需要确认目标'] if zh else ['Default model','Default effort','Target clarification needed']
+        # This catalog has a default model ID but no known reasoning effort.
+        names=['target-model','默认推理强度','需要确认目标'] if zh else ['target-model','Default effort','Target clarification needed']
         def displayed():
             labels={n.get_name() for n in client.tree() if n.get_role_name()=='label' and client.showing(n)}
             return all(n in labels for n in names)
-        client.wait('translated Router phase and composer defaults '+str(names),displayed)
+        client.wait('translated Router phase, default effort and literal model ID '+str(names),displayed)
     def attention_test():
         def shot(name):
             time.sleep(.45)

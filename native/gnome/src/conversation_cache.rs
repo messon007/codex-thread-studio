@@ -17,7 +17,7 @@ pub struct View {
     pub loading: bool,
     pub sending: bool,
     pub valid: bool,
-    pub session_model: String,
+    pub session_settings: crate::turn_options::SessionSettings,
 }
 impl Weight for View {
     fn weight(&self) -> usize {
@@ -27,7 +27,7 @@ impl Weight for View {
             + self.thread.parent.as_ref().map_or(0, String::capacity)
             + self.thread.title.capacity()
             + self.thread.cwd.capacity()
-            + self.session_model.capacity()
+            + self.session_settings.weight()
             + self.history_changes.weight()
             + self.items.capacity() * std::mem::size_of::<Arc<Item>>()
             + self.items.iter().map(|item| item.weight()).sum::<usize>()

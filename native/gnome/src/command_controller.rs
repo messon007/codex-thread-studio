@@ -264,10 +264,10 @@ impl Ui {
             ),
             (
                 "Effort",
-                if state.options.effort.is_empty() {
+                if state.effective_effort().is_empty() {
                     Part::message("Inherit session", &[])
                 } else {
-                    Part::literal(&state.options.effort)
+                    Part::literal(state.effective_effort())
                 },
             ),
             (

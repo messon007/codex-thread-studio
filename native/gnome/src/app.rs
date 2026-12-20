@@ -295,7 +295,7 @@ struct State {
     options_loaded: bool,
     updating_options: bool,
     catalog: crate::turn_options::Catalog,
-    session_model: String,
+    session_settings: crate::turn_options::SessionSettings,
     tiers: crate::turn_options::ObservedTiers,
     efforts: Vec<String>,
     activity: HashMap<String, crate::activity::Activity>,
@@ -359,7 +359,23 @@ enum RejectedTurn {
 impl State {
     fn effective_model(&self) -> &str {
         self.catalog
-            .resolve(&self.options.model, &self.session_model)
+            .resolve(&self.options.model, &self.session_settings.model)
+    }
+
+    fn effective_effort(&self) -> &str {
+        if !self.options.effort.is_empty() {
+            &self.options.effort
+        } else {
+            self.catalog
+                .inherited_effort(self.effective_model(), &self.session_settings)
+        }
+    }
+
+    fn clear_session_options(&mut self) {
+        self.session_settings = Default::default();
+        self.options = Default::default();
+        self.options_loaded = false;
+        self.options_request += 1;
     }
 
     fn fast_enabled(&self, key: &str) -> bool {
@@ -1184,12 +1200,12 @@ fn build(
             hint.set_visible(text.is_empty() && view.buffer().char_count() == 0);
         }
     });
-    let model = gtk::DropDown::from_strings(&["Default model"]);
-    crate::adaptive::provider_selector(&model, 18);
+    let model = gtk::DropDown::from_strings(&[""]);
+    crate::adaptive::provider_selector(&model, 18, "Default model");
     model.set_hexpand(false);
     model.add_css_class("flat");
-    let effort = gtk::DropDown::from_strings(&["Default effort", "low", "medium", "high", "xhigh"]);
-    crate::adaptive::provider_selector(&effort, 16);
+    let effort = gtk::DropDown::from_strings(&["", "low", "medium", "high", "xhigh"]);
+    crate::adaptive::provider_selector(&effort, 16, "Default effort");
     effort.set_hexpand(false);
     effort.add_css_class("flat");
     let fast = gtk::ToggleButton::builder()
@@ -2012,6 +2028,7 @@ fn connect(ui: &Rc<Ui>) {
                     let mut state = ui.state.borrow_mut();
                     state.reconnecting = None;
                     state.selected = None;
+                    state.clear_session_options();
                     state.items.clear();
                     state.active_turn = None;
                     state.render_dirty = true;
@@ -2034,6 +2051,7 @@ fn connect(ui: &Rc<Ui>) {
                 initial.unwrap_or_default().restore(&ui.composer);
                 ui.sessions.remove_all();
                 ui.reset_search_context();
+                ui.apply_options();
                 ui.scope.switch_search(&ui.search);
                 ui.search.grab_focus();
                 ui.more.set_visible(false);
@@ -3170,7 +3188,7 @@ impl Ui {
             loading: state.loading,
             sending: state.sending,
             valid: state.ready && !state.loading && !state.sending && state.active_turn.is_none(),
-            session_model: state.session_model.clone(),
+            session_settings: state.session_settings.clone(),
         };
         state.cache.0.insert(key, view);
     }
@@ -3284,6 +3302,8 @@ impl Ui {
                             view.active_turn.as_deref(),
                             &view.history_changes,
                         );
+                        view.session_settings =
+                            crate::turn_options::SessionSettings::from_response(&payload["result"]);
                         view.items = items;
                         view.active_turn = lifecycle.active_turn;
                         view.history_changes.settled();
@@ -3345,10 +3365,10 @@ impl Ui {
             request,
             options: None,
         });
-        self.update_composer();
+        self.apply_options();
     }
     fn apply_options(&self) {
-        let (model, effort, efforts, missing) = {
+        let (model, effort, efforts, missing, inherited_model, inherited_effort) = {
             let mut state = self.state.borrow_mut();
             state.updating_options = true;
             let missing = if !state.options.model.is_empty()
@@ -3380,21 +3400,34 @@ impl Ui {
                 .position(|effort| effort == &state.options.effort)
                 .unwrap_or(0);
             state.efforts = efforts.clone();
-            (model, effort, efforts, missing)
+            let inherited_model = state
+                .catalog
+                .resolve("", &state.session_settings.model)
+                .to_owned();
+            let inherited_effort = state
+                .catalog
+                .inherited_effort(state.effective_model(), &state.session_settings)
+                .to_owned();
+            (
+                model,
+                effort,
+                efforts,
+                missing,
+                inherited_model,
+                inherited_effort,
+            )
         };
-        let labels = efforts
-            .iter()
-            .map(|effort| {
-                if effort.is_empty() {
-                    "Default effort"
-                } else {
-                    effort.as_str()
-                }
-            })
+        // Row zero is always inheritance. A display value must never change
+        // the index mapping used by save_options, even for duplicate IDs.
+        let labels = std::iter::once(inherited_effort.as_str())
+            .chain(efforts.iter().skip(1).map(String::as_str))
             .collect::<Vec<_>>();
-        if let Some(missing) = missing {
-            if let Some(models) = self.model.model().and_downcast::<gtk::StringList>() {
+        if let Some(models) = self.model.model().and_downcast::<gtk::StringList>() {
+            if let Some(missing) = missing {
                 models.append(&missing);
+            }
+            if models.string(0).as_deref() != Some(inherited_model.as_str()) {
+                models.splice(0, 1, &[&inherited_model]);
             }
         }
         if self.model.selected() != model as u32 {
@@ -3450,7 +3483,7 @@ impl Ui {
             } else if model != options.model {
                 state
                     .catalog
-                    .change_model(&mut options, model, &state.session_model);
+                    .change_model(&mut options, model, &state.session_settings.model);
             } else {
                 options.effort = state
                     .efforts
@@ -4400,8 +4433,7 @@ impl Ui {
             state.sending = false;
             state.loading = false;
             state.catalog = Default::default();
-            state.session_model.clear();
-            state.options_loaded = false;
+            state.clear_session_options();
             state.updating_options = true;
         }
         if !reuse {
@@ -4410,10 +4442,8 @@ impl Ui {
         if !preserve_composer {
             self.composer.buffer().set_text("");
         }
-        self.model
-            .set_model(Some(&gtk::StringList::new(&["Default model"])));
-        self.model.set_selected(0);
-        self.state.borrow_mut().updating_options = false;
+        self.model.set_model(Some(&gtk::StringList::new(&[""])));
+        self.apply_options();
         self.reset_search_context();
         self.chat_diagrams.reset();
         self.transcript.remove_all();
@@ -4771,6 +4801,7 @@ impl Ui {
                 state.before_archives = None;
             }
             state.selected = Some(thread.clone());
+            state.clear_session_options();
             state.loading = true;
             state.history_verified = false;
             state.history_changes = Default::default();
@@ -4780,7 +4811,7 @@ impl Ui {
             let restored = cached.is_some();
             if let Some(view) = cached {
                 state.sending = view.sending && view.generation == state.socket_generation;
-                state.session_model = view.session_model;
+                state.session_settings = view.session_settings;
                 state.items = view.items;
                 state.active_turn = if view.generation == state.socket_generation {
                     view.active_turn
@@ -5786,17 +5817,28 @@ impl Ui {
                 self.record_activity(&backend, &payload);
                 if payload["method"] == "thread/settings/updated" {
                     let params = &payload["params"];
-                    if let (Some(id), Some(tier)) = (
-                        params["threadId"].as_str(),
-                        params["threadSettings"].get("serviceTier"),
-                    ) {
+                    if let Some(id) = params["threadId"].as_str() {
+                        let settings = &params["threadSettings"];
                         let mut state = self.state.borrow_mut();
-                        let changed = state.tiers.observe(&backend, id, tier);
+                        let tier_changed = settings
+                            .get("serviceTier")
+                            .is_some_and(|tier| state.tiers.observe(&backend, id, tier));
                         let selected = state.backend == backend
                             && state.selected.as_ref().is_some_and(|t| t.id == id);
-                        drop(state);
-                        if selected && changed {
-                            self.update_composer();
+                        if selected {
+                            let changed = state.session_settings.observe(settings);
+                            drop(state);
+                            if changed {
+                                self.apply_options();
+                            } else if tier_changed {
+                                self.update_composer();
+                            }
+                        } else if settings.get("model").is_some()
+                            || settings.get("effort").is_some()
+                        {
+                            state.cache.0.update(&format!("{backend}:{id}"), |view| {
+                                view.session_settings.observe(settings)
+                            });
                         }
                     }
                     return;
@@ -6447,7 +6489,7 @@ impl Ui {
             }
             Pending::Models => {
                 let catalog = crate::turn_options::Catalog::read(&result);
-                let labels = std::iter::once("Default model")
+                let labels = std::iter::once("")
                     .chain(catalog.models.iter().map(String::as_str))
                     .collect::<Vec<_>>();
                 let choices = gtk::StringList::new(&labels);
@@ -6574,7 +6616,8 @@ impl Ui {
                         }
                     }
                     state.queues.dirty = true;
-                    state.session_model = crate::turn_options::session_model(&result);
+                    state.session_settings =
+                        crate::turn_options::SessionSettings::from_response(&result);
                     let key = format!("{}:{id}", state.backend);
                     if !state.archived {
                         state.loaded_sessions.insert(key.clone());
@@ -6632,8 +6675,8 @@ impl Ui {
                     self.state.borrow_mut().items = prepared.history.unwrap_or_default();
                     self.state.borrow_mut().render_dirty = true;
                     self.state.borrow_mut().active_turn = None;
-                    self.state.borrow_mut().session_model =
-                        crate::turn_options::session_model(&result);
+                    self.state.borrow_mut().session_settings =
+                        crate::turn_options::SessionSettings::from_response(&result);
                     self.state.borrow_mut().loading = false;
                     self.state.borrow_mut().history_verified = true;
                     self.state.borrow_mut().history_changes.settled();
@@ -6834,6 +6877,7 @@ impl Ui {
                             .is_some_and(|selected| selected.id == thread)
                         {
                             state.selected = None;
+                            state.clear_session_options();
                             state.active_turn = None;
                             state.items.clear();
                             state.render_dirty = true;
@@ -6866,7 +6910,7 @@ impl Ui {
                     self.command(Command::Preferences(json!({"selectedSession":""})));
                     self.catalog(false);
                     self.render_sessions();
-                    self.update_composer();
+                    self.apply_options();
                 }
             }
         }

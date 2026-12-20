@@ -41,24 +41,26 @@ pub fn string_selector(dropdown: &gtk::DropDown, characters: i32) {
 enum SelectorLabels {
     Literal,
     Ui(Option<&'static str>),
-    DefaultFirst,
+    DefaultFirst(&'static str),
 }
 
 impl SelectorLabels {
     fn key(self, position: u32, text: &str) -> Option<String> {
         match self {
             Self::Literal => None,
-            Self::DefaultFirst if position != 0 => None,
-            Self::DefaultFirst | Self::Ui(None) => Some(text.to_owned()),
+            Self::DefaultFirst(default) => {
+                (position == 0 && text.is_empty()).then(|| default.to_owned())
+            }
+            Self::Ui(None) => Some(text.to_owned()),
             Self::Ui(Some(context)) => Some(format!("{context}\u{4}{text}")),
         }
     }
 }
 
-/// Only row zero belongs to Studio. Other rows are provider identifiers,
-/// including IDs that happen to be identical to a translated label.
-pub fn provider_selector(dropdown: &gtk::DropDown, characters: i32) {
-    string_selector_impl(dropdown, characters, SelectorLabels::DefaultFirst);
+/// Row zero inherits a value. Display its literal ID on the closed control,
+/// but identify inheritance in the menu so it differs from an explicit pick.
+pub fn provider_selector(dropdown: &gtk::DropDown, characters: i32, default: &'static str) {
+    string_selector_impl(dropdown, characters, SelectorLabels::DefaultFirst(default));
 }
 /// UI-owned choices keep the same bounded/wrapped popup and selection marker.
 /// Use provider_selector for a UI default followed by provider identifiers.
@@ -127,8 +129,32 @@ fn string_selector_impl(dropdown: &gtk::DropDown, characters: i32, labels: Selec
                 .map(|s| s.string())
                 .unwrap_or_default();
             let key = labels.key(item.position(), &text);
+            let inherited = match labels {
+                SelectorLabels::DefaultFirst(default)
+                    if item.position() == 0 && !text.is_empty() =>
+                {
+                    Some(default)
+                }
+                _ => None,
+            };
+            if popup && matches!(labels, SelectorLabels::DefaultFirst(_)) {
+                // GtkDropDown can size its popover from the compact selection
+                // alone. Give the menu its own font-relative minimum, bounded
+                // for narrow screens. Longer identifiers can still wrap.
+                let prefix = inherited.map_or(0, |s| s.len() + 3);
+                let width = prefix + text.chars().take(32).count();
+                label.set_width_chars(width.clamp(16, 32) as i32);
+            }
             for property in ["label", "tooltip-text"] {
-                if let Some(key) = key.as_deref() {
+                if let Some(default) = inherited.filter(|_| popup || property == "tooltip-text") {
+                    use crate::i18n_ui::{bind_parts, Part};
+                    bind_parts(
+                        &label,
+                        property,
+                        vec![Part::message(default, &[]), Part::literal(text.as_str())],
+                        " · ",
+                    );
+                } else if let Some(key) = key.as_deref() {
                     crate::i18n_ui::bind(&label, property, key);
                 } else {
                     crate::i18n_ui::literal(&label, property, &text);
@@ -144,11 +170,9 @@ fn string_selector_impl(dropdown: &gtk::DropDown, characters: i32, labels: Selec
 
 #[test]
 fn provider_identifiers_stay_literal_even_when_they_match_a_label() {
-    let labels = SelectorLabels::DefaultFirst;
-    assert_eq!(
-        labels.key(0, "Default model").as_deref(),
-        Some("Default model")
-    );
+    let labels = SelectorLabels::DefaultFirst("Default model");
+    assert_eq!(labels.key(0, "").as_deref(), Some("Default model"));
+    assert_eq!(labels.key(0, "High"), None);
     assert_eq!(labels.key(1, "Default model"), None);
     assert_eq!(labels.key(1, "High"), None);
     assert_eq!(labels.key(2, "Search results {count} 中文"), None);

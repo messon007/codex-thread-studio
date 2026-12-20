@@ -133,6 +133,11 @@ def native_case(bundle, root, backend):
         def usable_send():
             return button('Send') and not button('Stop')
 
+        def check_inherited_model():
+            if backend == 'codex':
+                client.wait('resumed Codex model in composer', lambda: client.find(lambda n:
+                    n.get_role_name() == 'combo box' and n.get_name() == 'smoke' and client.showing(n)))
+
         def start(prompt):
             before = len(requests())
             client.edit(composer(), prompt)
@@ -351,6 +356,7 @@ def native_case(bundle, root, backend):
         client.wait('seed history from actual backend', lambda: client.contains_text(
             f'{reply_prefix} {ready["modelRequests"]} 中文😀'))
         owned.focus_only_window()
+        check_inherited_model()
         first = send('First native request 中文😀')
         second = send('Second native request without manual Stop 中文😀')
         draft = 'Preserved draft while refreshing real backend 中文😀 '
@@ -358,12 +364,14 @@ def native_case(bundle, root, backend):
         refresh()
         client.wait('refreshed exact history', lambda: client.contains_text(second))
         client.wait('refreshed composer', lambda: client.contents(composer()) == draft)
+        check_inherited_model()
         queue_across_refresh()
         count = len(requests())
         close(child)
         child, client = launch('restart')
         client.wait('restarted persisted history', lambda: client.contains_text(second))
         client.wait('restarted idle composer', usable_send)
+        check_inherited_model()
         assert len(requests()) == count, 'Restart replayed a model request'
         interrupt_and_resume()
         paused_restart()
@@ -383,6 +391,8 @@ def native_case(bundle, root, backend):
                       exactPrompts=True, ownedChildrenReaped=True, observedOwnedChildren=observed_children,
                       replies=[first, second, third])
         result['realOpenCode' if backend == 'opencode' else 'realCodex'] = ready['version']
+        if backend == 'codex':
+            result['inheritedModelAfterResumeRefreshRestart'] = True
         if persistent:
             result['sharedDaemonRetainedAcrossWindowClose'] = True
             result['codexConnectionMode'] = 'auto'

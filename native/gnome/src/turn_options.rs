@@ -22,11 +22,59 @@ pub fn model_id(value: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-pub fn session_model(result: &Value) -> String {
+fn session_model(result: &Value) -> String {
     model_id(&result["model"])
         .or_else(|| model_id(&result["thread"]["model"]))
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Observations from the app server, distinct from per-session overrides.
+/// Never serialize these into a turn or the preferences database.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionSettings {
+    pub model: String,
+    effort: String,
+}
+
+impl SessionSettings {
+    pub fn from_response(result: &Value) -> Self {
+        Self {
+            model: session_model(result),
+            effort: result["reasoningEffort"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .into(),
+        }
+    }
+
+    pub fn weight(&self) -> usize {
+        self.model.capacity() + self.effort.capacity()
+    }
+
+    // A partial tier notification carries no model information. A different
+    // model, however, cannot inherit the old model's reasoning effort.
+    pub fn observe(&mut self, settings: &Value) -> bool {
+        let mut changed = false;
+        if let Some(model) = model_id(&settings["model"]).filter(|id| *id != self.model) {
+            self.model = model.into();
+            self.effort.clear();
+            changed = true;
+        }
+        if let Some(value) = settings.get("effort") {
+            let effort = match value {
+                Value::Null => "",
+                Value::String(value) => value.trim(),
+                _ => return changed,
+            };
+            if self.effort != effort {
+                self.effort = effort.into();
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 #[derive(Default)]
@@ -86,6 +134,22 @@ impl Catalog {
             .unwrap_or_default()
     }
 
+    pub fn inherited_effort<'a>(&'a self, model: &str, session: &'a SessionSettings) -> &'a str {
+        if !session.effort.is_empty()
+            && (model == session.model || session.model.is_empty() && model == self.default_model)
+        {
+            return &session.effort;
+        }
+        self.capabilities
+            .get(model)
+            .and_then(|c| c.default_effort.as_deref())
+            .filter(|default| {
+                self.efforts(model)
+                    .is_none_or(|list| list.iter().any(|v| v == default))
+            })
+            .unwrap_or_default()
+    }
+
     pub fn fast(&self, model: &str) -> Option<bool> {
         self.capabilities.get(model)?.fast
     }
@@ -101,7 +165,10 @@ impl Catalog {
         let selected = self.resolve(&options.model, session);
         let caps = self.capabilities.get(selected);
         let efforts = self.efforts(selected).unwrap_or_default();
-        if !efforts.contains(&options.effort) {
+        if options.model.is_empty() {
+            // Returning to inheritance must not pin a prior model's effort.
+            options.effort.clear();
+        } else if !efforts.contains(&options.effort) {
             options.effort = caps
                 .and_then(|c| c.default_effort.as_ref())
                 .filter(|default| efforts.contains(default))
@@ -237,6 +304,35 @@ mod tests {
             "second"
         );
         assert_eq!(session_model(&json!({"thread":{"id":"not-a-model"}})), "");
+    }
+
+    #[test]
+    fn observed_effort_is_scoped_to_its_model_and_never_replayed() {
+        let catalog = Catalog::read(&json!({"data":[
+            {"id":"first","isDefault":true,"defaultReasoningEffort":"low"},
+            {"id":"second","defaultReasoningEffort":"high"}
+        ]}));
+        let mut session =
+            SessionSettings::from_response(&json!({"model":"second","reasoningEffort":"medium"}));
+        assert_eq!(catalog.inherited_effort("second", &session), "medium");
+        assert_eq!(catalog.inherited_effort("first", &session), "low");
+        assert!(!session.observe(&json!({"serviceTier":null})));
+        assert_eq!(catalog.inherited_effort("second", &session), "medium");
+        assert!(session.observe(&json!({"effort":null})));
+        assert_eq!(catalog.inherited_effort("second", &session), "high");
+        assert!(session.observe(&json!({"effort":"xhigh"})));
+        assert!(session.observe(&json!({"model":"first"})));
+        assert_eq!(catalog.inherited_effort("first", &session), "low");
+        assert_eq!(catalog.inherited_effort("missing", &session), "");
+        let mut options = Options {
+            model: "second".into(),
+            effort: "high".into(),
+            ..Default::default()
+        };
+        catalog.change_model(&mut options, String::new(), &session.model);
+        let mut params = json!({});
+        options.apply(&mut params, true);
+        assert_eq!(params, json!({}));
     }
 
     #[test]

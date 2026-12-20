@@ -586,7 +586,7 @@ def inspect(root,bundle):
                         import model_catalog
                         model_catalog.exercise(root, client, visible, composer, shot, check, keys, owned,
                                                lambda key: select(TITLES[key]), outputs.runtime.starts)
-                        check('only the two explicit test turns started', len(outputs.runtime.starts(root)) == 2)
+                        check('only the three explicit test turns started', len(outputs.runtime.starts(root)) == 3)
                         return
                     if (root/'sdk-reader').exists():
                         import sdk_reader

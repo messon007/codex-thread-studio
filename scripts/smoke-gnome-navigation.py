@@ -526,7 +526,9 @@ def inspect(root,bundle):
                         return
                     if (root / 'session-workspace').exists():
                         import session_workspace
-                        if (root/'type-profile').exists():
+                        if (root/'replace-opening').exists():
+                            session_workspace.replace_opening(root, client, visible, composer, shot, check)
+                        elif (root/'type-profile').exists():
                             report['weights'] = session_workspace.weight_profile(root, bundle, client, visible, composer, shot, check)
                         elif (root / 'image-visit').exists():
                             session_workspace.image_visit(root, bundle, client, TITLES, visible, select, composer, shot, check,
@@ -791,6 +793,7 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
+    parser.add_argument('--replace-opening', action='store_true', help='Open another Markdown file while indexing')
     parser.add_argument('--type-profile', choices=['light','dark','zh'], help='Check live Markdown weights in chat and the reader')
     parser.add_argument('--outline-tree-zh', action='store_true', help='Check the Chinese outline at 1280x800 with high contrast')
     parser.add_argument('--outline-tree', action='store_true', help='Check collapsing and filtering Markdown sections')
@@ -919,6 +922,11 @@ def main():
     if args.table_visit:
         args.session_workspace=True
         (root / 'table-visit').touch()
+    if args.replace_opening:
+        args.session_workspace = True
+        (root/'replace-opening').touch()
+        large = fixture.load('large_opening', REPO/'scripts/smoke-gnome-release-large.py')
+        large.generate(root/'project/pending.md')
     if args.type_profile:
         args.session_workspace = True
         (root/'type-profile').write_text(args.type_profile)

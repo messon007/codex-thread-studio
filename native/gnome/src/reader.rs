@@ -204,6 +204,41 @@ struct State {
     diagrams: HashMap<usize, Rc<DiagramUi>>,
 }
 
+impl State {
+    // An ordinary read may be superseded. Keep the existing confirmation
+    // path for idle dirty pages and never bypass an in-flight edit or save.
+    fn can_open_target(&self) -> bool {
+        !self.saving
+            && !self.loading_editor
+            && (!self.busy
+                || (!self.dirty && self.editor.is_none() && self.pending_navigation.is_none()))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_open_only_supersedes_uncommitted_read_requests() {
+    let mut state = State {
+        busy: true,
+        ..State::default()
+    };
+    assert!(state.can_open_target());
+    state.dirty = true;
+    assert!(!state.can_open_target());
+    state.busy = false;
+    assert!(state.can_open_target()); // confirm_open handles unsaved changes
+    state.saving = true;
+    assert!(!state.can_open_target());
+    state.saving = false;
+    state.dirty = false;
+    state.loading_editor = true;
+    assert!(!state.can_open_target());
+    state.loading_editor = false;
+    state.busy = true;
+    state.pending_navigation = Some(Navigation::Offset(7, false));
+    assert!(!state.can_open_target());
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -1531,7 +1566,7 @@ impl Reader {
     }
 
     pub fn choose(self: &Rc<Self>) {
-        if self.state.borrow().busy || self.picker.is_pending() {
+        if !self.state.borrow().can_open_target() || self.picker.is_pending() {
             return;
         }
         let filter = gtk::FileFilter::new();
@@ -1570,7 +1605,8 @@ impl Reader {
 
     fn cancel_picker(&self) {
         self.picker.cancel();
-        self.open.set_sensitive(!self.state.borrow().busy);
+        self.open
+            .set_sensitive(self.gateway_available.get() && self.state.borrow().can_open_target());
     }
 
     pub fn gateway_failed(&self, error: &str) {
@@ -1735,9 +1771,6 @@ impl Reader {
             self.close();
             return;
         };
-        if self.state.borrow().busy {
-            return;
-        }
         self.open_target(OpenTarget {
             origin: Origin::Back,
             root: visit.root,
@@ -1856,7 +1889,7 @@ impl Reader {
 
     fn open_target(self: &Rc<Self>, target: OpenTarget) {
         self.cancel_picker();
-        if self.state.borrow().busy {
+        if !self.state.borrow().can_open_target() {
             return;
         }
         if self.state.borrow().dirty {
@@ -1897,6 +1930,12 @@ impl Reader {
             }
         };
         self.sync_back();
+        if self.state.borrow().busy {
+            // Close is serialized behind the old Open, even if its reply
+            // hasn't arrived yet. Retire the old reader even when the new
+            // path is denied. The new generation rejects late UI replies.
+            self.request("close", Request::Close);
+        }
         self.clear_flow_preview();
         let OpenTarget {
             origin: _,
@@ -3778,7 +3817,7 @@ impl Reader {
             }
         }
         self.open.set_sensitive(
-            self.gateway_available.get() && !state.busy && !self.picker.is_pending(),
+            self.gateway_available.get() && state.can_open_target() && !self.picker.is_pending(),
         );
         let loaded = state.index.is_some();
         self.save

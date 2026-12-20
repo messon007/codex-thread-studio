@@ -4,6 +4,71 @@ import subprocess
 import time
 
 
+def replace_opening(root, client, visible, composer, shot, check):
+    from gi.repository import Gio, GLib
+
+    # Issue desktop Open events directly on the private session bus. Starting
+    # a second process and scanning the accessibility tree between calls can
+    # allow an entire index build to finish before the second request.
+    name = 'io.github.messon007.codexthreadstudio.Gnome'
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    pid, = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                         'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+                         GLib.Variant('(s)', (name,)), None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+    assert pid == client.process.pid
+
+    def launch(file):
+        bus.call_sync(name, '/' + name.replace('.', '/'), 'org.freedesktop.Application', 'Open',
+                      GLib.Variant('(asa{sv})', ([file.as_uri()], {})), None,
+                      Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+
+    project = root/'project'
+    new = project/'replacement.md'
+    marker = 'Read the newer document'
+    new.write_text('# Selected document\n\n' + marker + '\n')
+    draft = 'Keep the original draft while opening.'
+    client.edit(composer(), draft)
+    launch(project/'pending.md')
+    launch(new)
+    client.wait('one document has rendered', lambda: client.contains_text(marker)
+                or client.contains_text('Bounded native reading.'))
+    shot('after-replacement')
+    check('newest desktop open wins', visible(new.name, 'label') and client.contains_text(marker))
+    check('no previous document text', not client.contains_text('Bounded native reading.'))
+    check('draft survives replacement', client.contents(composer()) == draft)
+
+    # A newer open may never discard an edited page without confirmation.
+    client.reading_mode('Edit')
+    editor = client.wait('editable replacement', lambda: client.find(lambda n:
+        n.get_role_name() == 'text' and client.showing(n)
+        and n.get_state_set().contains(client.api.StateType.EDITABLE)
+        and marker in (client.contents(n) or '')))
+    original = new.read_text()
+    edited = original + 'Keep this edit.\n'
+    client.edit(editor, edited)
+    client.wait('dirty replacement', lambda: client.text('Unsaved'))
+    other = project/'next.md'
+    other.write_text('# Next document\n\nAfter explicit save.\n')
+    launch(other)
+    client.wait('unsaved confirmation', lambda: visible('Discard'))
+    shot('protected-edit')
+    client.click('Cancel')
+    client.wait('return to editor', lambda: not visible('Discard') and visible(new.name))
+    check('cancel retains the edited page in memory only',
+          client.contents(editor) == edited and new.read_text() == original)
+    launch(other)
+    client.wait('unsaved confirmation again', lambda: visible('Discard'))
+    client.click('Save')
+    client.wait('explicit save and open', lambda: visible(other.name)
+                and client.contains_text('After explicit save.'))
+    check('explicit save writes only the previous page',
+          new.read_text() == edited and other.read_text() == '# Next document\n\nAfter explicit save.\n')
+    shot('after-save')
+    client.click('Close document')
+    client.wait('replacement closed', lambda: not visible('Close document') and not visible(other.name))
+    check('chat survives closing the replacement', client.contents(composer()) == draft)
+
+
 def exercise(root, bundle, client, titles, visible, select, composer, shot, check, keys):
     mode = client.reading_mode
 

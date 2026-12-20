@@ -4,7 +4,7 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-markdown-table-actions--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-managed-gateway-startup--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
@@ -528,9 +528,20 @@ Only lines starting with `studio-startup ` are timing records. They contain
 a fixed stage name and elapsed microseconds since native entry. Share only
 these lines for timing review. Each stage appears at most once per process.
 Some stages can be absent, for example History without a restored session.
-GatewayReady indicates the child handshake. Painted indicates the end of
+GatewayReady indicates the child handshake. Session storage migration
+can still be in progress. Painted indicates the end of
 a GTK paint phase. Compare both with the first usable keystroke. The switch
 is off by default.
+
+The cold launch comparison above uses `launchToHistoryDraftAndPreviewMs`
+to include visible assistant history. The earlier `launchToDraftAndPreviewMs`
+can precede history. Keep the copied report private. For a separate storage
+probe, install strace on the test host. The following command delays each
+sync in its own gateway by 500 ms. See `review/startup-storage/` for results.
+
+```sh
+python3 scripts/smoke-gnome-gateway-startup.py "$BUNDLE/codex-thread-studio-gateway" --slow-disk
+```
 
 ## Reproduce table viewport checks
 

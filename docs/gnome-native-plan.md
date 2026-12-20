@@ -142,7 +142,7 @@ indexed ownership metadata before evaluation; it does not load hidden replies
 or start a provider. Current-turn menu status and Stop remain scoped to their
 actual source and generation.
 
-The [current R4.3 work](gnome-native-status.md#r43-markdown-table-actions--2026-12-21)
+The [current R4.3 work](gnome-native-status.md#r43-managed-gateway-startup--2026-12-21)
 is a selective port of [main through `7f8241e`](gnome-native-status.md#main-sync-checkpoint-1--2026-12-18)
 to the independent native branch. The earlier [full integration](gnome-native-status.md#main-integration-and-initial-remote-checks)
 used `c73fdf4` on 2026-11-05.
@@ -241,15 +241,16 @@ See [reader/search/terminal language](gnome-native.md#native-reader-search-and-t
 
 The migration sources and standalone packaging are recorded in local commits
 `7c4831e` and `4c271ec`. Continue the status and control audit, renderer
-compatibility and release validation. Explicit pending-alignment wheel interruption, physical desktop and real-
-provider acceptance remain separately recorded. The entire-application goal remains
-active; the prompt-navigation checkpoint is not full migration completion.
+compatibility and release validation. The [list and HTML checks](gnome-native-status.md#r43-managed-gateway-startup--2026-12-21)
+cover wheel interruption during pending alignment at component scope.
+Physical input and live provider checks remain open.
 
 The notes below are chronological checkpoints; later work
 supersedes their older “remaining” lists. Structured-file and passive HTML
 Preview and generic-file Reload are implemented. HTML persisted comments and
-focused translation now have private workflow acceptance; menu assistive-client
-activation remains unverified. Continuous native Preview is the normal reader.
+focused translation have private workflow coverage. The installed HTML menu
+also passed AT-SPI activation and keyboard dismissal. Continuous native Preview
+is the normal reader.
 Standalone document comparison is excluded from Studio. Git Review retains diffs.
 Native session Resources now covers latest-turn indexing, search/type filters,
 occurrences, viewer returns and shared favorites. Native session information now

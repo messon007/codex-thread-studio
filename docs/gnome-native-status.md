@@ -31,6 +31,83 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Managed gateway startup — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) pairs gateway
+`7832391` with the unchanged GTK executable from `08c7dff`. The native child
+locks its profile and loads configuration before announcing its endpoint.
+SQLite initialization runs on a blocking worker. Authenticated operations
+that use the session database wait for the shared migration. Discovery and
+document requests can proceed. A failed migration can be retried. Standalone
+Web and Tauri still initialize their stores synchronously.
+
+A configured controller can create new Router tables in the session transaction.
+A savepoint isolates optional Router errors. Counting an empty Favorites store
+and restoring unchanged native preferences no longer trigger writes. WAL,
+the 15-second handshake deadline and authentication remain unchanged. All
+219 route registrations matched the preceding source, including body limits.
+
+### Installed launch comparison
+
+Each launch used an isolated profile, the same GTK executable, private
+providers and a copy of the same 15,393,870-byte report. The two gateways
+alternated first place in each pair. The metric includes application launch,
+typing a draft and observing Preview and the assistant history through AT-SPI.
+It excludes installation. Values below are medians in milliseconds.
+
+| Profile storage | Pairs | Previous | Current |
+| --- | ---: | ---: | ---: |
+| External disk | 4 | 2595 | 2568.5 |
+| tmpfs | 2 | 2571 | 2656 |
+| tmpfs with 200 ms per gateway sync | 2 | 4902 | 2823.5 |
+
+On external storage, the child handshake fell from 313–364 ms to about
+13 ms. The normal launch results are mixed. In the delayed trials, strace
+injected latency into each fsync and fdatasync of the test gateway.
+The observed sync count over each process lifetime fell from 22 to 9.
+A preliminary run reached Preview and a draft before history arrived.
+The table uses only reruns with the stronger history check. No model turn
+or Web content process was observed during these launches. In a separate
+run of the delivered package, activating the same file through the desktop
+entry after history and the draft were visible took 682 ms to Preview.
+
+### Regression scope
+
+- The startup probe tested fresh and legacy profiles, restart, concurrent
+  readers, anonymous requests, migration errors, recovery and Router rollback.
+  With 500 ms per sync the endpoint appeared after 14 ms. The stored queue
+  and options were available after 4521 ms.
+- Fifteen workflows passed, covering documents and queries, Router and
+  supervision, tables, Favorites, navigation and the large reader. The first
+  Favorites run timed out on the return language shortcut and showed an
+  unsupported history request. The rerun used the shared paginated provider,
+  verified history and checked active window focus before Ctrl+comma in
+  both directions. This does not isolate the cause of the first timeout.
+- The dark reader passed 17 checks including pointer resizing. The report
+  copied all 215,284 bytes from line 1812, column 2. LF and CRLF files over
+  32 MiB reached line 19818 and passed explicit paged saves. Sampled process
+  peaks were 370,400 KiB for GTK and 68,980 KiB for the gateway.
+- The installed passive HTML test opened the menu with Menu and Shift+F10,
+  invoked translation via AT-SPI with a private utility, and checked clipboard,
+  original bytes and draft retention. The separate debug list fixture verified
+  three wheel interruptions of pending alignment in both directions.
+- Rust tests passed for the gateway (291) and default Web Desktop (303),
+  with two ignored in each configuration. The optional SDK export check
+  passed. Formatting passed and Clippy completed with warnings. The installer
+  passed updates, checksum rejection and preservation of unrelated files.
+
+See `review/startup-storage/` for the measurements and build identities.
+Screenshots in `review/table-actions/` still apply to this GTK build.
+Gateway SHA-256 is
+`dc75f7ab3563f2f3833c88f2a75e9b28107a0990c256bffaa11dadc5fd40957c`.
+SHA-256 of `SHA256SUMS` is
+`cf42664c2ab0f566a48179d5f1d56105fb24b3aa8ac262185ee592c25bcf30ee`.
+Private virtual Wayland displays on Ubuntu 26.04.1 covered these runs.
+Physical input, display and GPU behavior, live provider accounts, fresh
+hosted CI and consolidated usability review remain open. The optional GTK
+SDK toolbar limitation below remains separate. GitHub main was `015a585`
+and local Web main was `7f8241e`. Neither was changed.
+
 ## R4.3 Markdown table actions — 2026-12-21
 
 The [desktop review](gnome-native-desktop-check.md) starts with the
@@ -4405,7 +4482,8 @@ shared Studio profile. The tests used disposable profiles.
 The old managed child could time out before printing its endpoint. Two failed
 profiles show the lock file followed by SQLite writes 18–20 seconds later.
 A separate failed control capture shows the gateway timeout label. The
-managed child now initializes session state before the handshake, including
+managed child at this checkpoint initialized session state before the
+handshake (later [overlapped with startup](#r43-managed-gateway-startup--2026-12-21)), including
 the queue used by Router reservation. Favorites, session maps and EPUB state
 initialize on first access using the existing store locks. The count endpoint
 uses the same lock as other favorite operations. Standalone `--serve` and the

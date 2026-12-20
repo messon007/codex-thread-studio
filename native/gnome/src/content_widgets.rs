@@ -641,6 +641,52 @@ pub fn code_header(language: &str, copy: impl Fn(&gtk::Button) + 'static) -> gtk
     widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     widget
 }
+// A fence terminator starts on a new line. GtkSourceView would number the
+// position after that newline as another line. Keep it in the copy payload.
+fn inline_code_text(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+const INLINE_CODE_HEIGHT: i32 = 340;
+
+fn fit_inline_code(scroll: &gtk::ScrolledWindow, view: &sourceview::View) {
+    // A scrollable text view's minimum size does not describe its laid-out
+    // lines. Read GTK's actual wrapped height after allocation, including when
+    // the transcript is narrowed by a sibling workspace. Never measure the tail
+    // of a large buffer just to cap its viewport.
+    let weak = scroll.downgrade();
+    let source = view.downgrade();
+    let frame = crate::viewport::FrameUpdate::new(Rc::new(move |_| {
+        let (Some(scroll), Some(view)) = (weak.upgrade(), source.upgrade()) else {
+            return;
+        };
+        if !view.is_mapped() || view.width() <= 0 {
+            return;
+        }
+        let height = if scroll.vadjustment().upper() > f64::from(INLINE_CODE_HEIGHT) {
+            INLINE_CODE_HEIGHT
+        } else {
+            let (y, h) = view.line_yrange(&view.buffer().end_iter());
+            (y + h + view.top_margin() + view.bottom_margin()).min(INLINE_CODE_HEIGHT)
+        };
+        if height > 0 && scroll.min_content_height() != height {
+            scroll.set_min_content_height(height);
+        }
+    }));
+    for adjustment in [scroll.hadjustment(), scroll.vadjustment()] {
+        let weak = view.downgrade();
+        let frame = frame.clone();
+        adjustment.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                frame.queue(&view);
+            }
+        });
+    }
+    view.connect_map(move |view| frame.queue(view));
+}
+
 pub struct Styles {
     buffers: RefCell<Vec<glib::WeakRef<sourceview::Buffer>>>,
     handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -693,6 +739,11 @@ impl Styles {
         }));
         let buffer = sourceview::Buffer::new(None::<&gtk::TextTagTable>);
         crate::source_surface::bind(buffer.upcast_ref());
+        let text = if markdown {
+            inline_code_text(text)
+        } else {
+            text
+        };
         crate::source_surface::set_text(buffer.upcast_ref(), text);
         if markdown {
             let tag = crate::appearance_ui::markdown_line_tag(buffer.upcast_ref(), true);
@@ -727,26 +778,24 @@ impl Styles {
         view.set_top_margin(8);
         view.set_bottom_margin(8);
         view.set_tab_width(4);
-        widget.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&view)
-                .propagate_natural_height(true)
-                .max_content_height(340)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&view)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        if markdown {
+            scroll.set_max_content_height(INLINE_CODE_HEIGHT);
+            fit_inline_code(&scroll, &view);
+        } else {
+            scroll.set_min_content_height(120);
+            scroll.set_vexpand(true);
+        }
+        widget.append(&scroll);
         widget
     }
     /// Source panes use the available height; inline code blocks stay bounded.
     pub fn full_code(&self, language: &str, text: &str) -> gtk::Box {
         let widget = self.build_code(language, text, false);
         widget.set_vexpand(true);
-        if let Some(scroll) = widget.last_child().and_downcast::<gtk::ScrolledWindow>() {
-            scroll.set_propagate_natural_height(false);
-            scroll.set_max_content_height(-1);
-            scroll.set_min_content_height(120);
-            scroll.set_vexpand(true);
-        }
         widget
     }
 }
@@ -760,7 +809,23 @@ impl Drop for Styles {
 
 #[cfg(test)]
 mod page_tests {
-    use super::ParagraphState;
+    use super::{inline_code_text, ParagraphState};
+
+    #[test]
+    fn code_fence_only_consumes_the_delimiter_line_break() {
+        for (source, display) in [
+            ("", ""),
+            ("\n", ""),
+            ("   ", "   "),
+            ("  a ", "  a "),
+            ("  a \n", "  a "),
+            ("\n中文🦀\n\n", "\n中文🦀\n"),
+            ("a\r\n\r\n", "a\r\n"),
+            ("a\rb", "a\rb"),
+        ] {
+            assert_eq!(inline_code_text(source), display);
+        }
+    }
 
     #[test]
     fn pager_preserves_intersections_in_both_directions() {

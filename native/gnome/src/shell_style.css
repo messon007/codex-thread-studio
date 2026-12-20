@@ -107,6 +107,13 @@
     box-shadow: none;
 }
 
+/* A non-measuring inset marker keeps the selected block in place. */
+.studio-shell .studio-search-target > .studio-message {
+    border-radius: 8px;
+    background-color: color-mix(in srgb, var(--warning-color) 12%, transparent);
+    box-shadow: inset 3px 0 var(--warning-color);
+}
+
 /* Retain native heading/dim-label roles without reducing widget opacity. */
 .studio-shell .studio-message-meta {
     font-size: 0.9em;

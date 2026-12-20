@@ -308,6 +308,12 @@ impl Panel {
         self.popover.popdown();
         self.widget.set_visible(false);
     }
+    /// Same page-relative numbering as the prompt navigator. Never invent
+    /// positions for remote matches outside the displayed history window.
+    pub fn ordinal(&self, turn: &str) -> Option<u32> {
+        self.turns.borrow().get(turn).map(|i| i + 1)
+    }
+
     pub fn refresh(&self, context: Option<Context>, items: &[Arc<Item>]) {
         let Some(context) = context else {
             self.reset();

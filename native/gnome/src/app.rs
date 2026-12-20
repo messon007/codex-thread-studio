@@ -929,7 +929,7 @@ fn build(
     for (icon, label, action) in [
         (
             "session-search",
-            "Find in conversation (Ctrl+Shift+F)",
+            "Find in conversation (Ctrl+F)",
             "win.find-conversation",
         ),
         ("session-comments", "Comments…", "win.annotations"),
@@ -1365,8 +1365,11 @@ fn build(
     history.append(&scope.missing_cli);
     history.append(&transcript_scroll);
     toast.set_child(Some(&history));
-    toast.set_vexpand(true);
-    content_box.append(&toast);
+    let finder = crate::session_search_ui::Search::new(&turn_navigation, &composer);
+    let history_overlay = gtk::Overlay::builder().child(&toast).vexpand(true).build();
+    finder.overlay_results(&history_overlay);
+    content_box.append(&history_overlay);
+
     content_box.append(&router_bar.notice.widget);
     content_box.append(&queue.widget);
     content_box.append(&composer_clamp);
@@ -1381,7 +1384,6 @@ fn build(
     status_clamp.set_margin_bottom(6);
     content_box.append(&status_clamp);
     let conversation = adw::ToolbarView::new();
-    let finder = crate::session_search_ui::Search::new();
     conversation.add_top_bar(&header);
     conversation.add_top_bar(&finder.widget);
     conversation.set_content(Some(&content_box));
@@ -1633,7 +1635,7 @@ fn update_menu(menu: &gio::Menu) {
     for (label, action) in [
         ("New session", "new-session"),
         ("Toggle session sidebar", "sidebar"),
-        ("Find in conversation (Ctrl+Shift+F)", "find-conversation"),
+        ("Find in conversation (Ctrl+F)", "find-conversation"),
         ("Open document", "open-document"),
         ("Files", "files"),
         ("Terminal", "terminal"),
@@ -1794,6 +1796,26 @@ fn connect(ui: &Rc<Ui>) {
             ui.update_composer();
         }
     }));
+    // Scope Find to chat. The adjacent viewer and sidebar have independent
+    // search fields. Keep the existing global shortcut for explicit chat find.
+    let find = gtk::EventControllerKey::new();
+    find.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(ui);
+    find.connect_key_pressed(move |_, key, _, mods| {
+        if matches!(key, gtk::gdk::Key::f | gtk::gdk::Key::F)
+            && mods & gtk::accelerator_get_default_mod_mask()
+                == gtk::gdk::ModifierType::CONTROL_MASK
+        {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.composer_tools.preedit.get() {
+                    ui.find_conversation();
+                }
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    ui.conversation.add_controller(find);
     ui.connect_history_pages();
     ui.connect_router_bar();
     ui.connect_queue();
@@ -1847,12 +1869,17 @@ fn connect(ui: &Rc<Ui>) {
     *ui.finder.on_select.borrow_mut() = Some(Box::new(move |hit| {
         if let Some(ui) = weak.upgrade() {
             if let Some(position) = crate::chat_ui::locate(&ui.transcript, &hit) {
-                ui.transcript_navigation.jump(
+                let target = ui.transcript.item(position);
+                ui.chat_visibility.set_search_target(target.as_ref());
+                let visibility = Rc::downgrade(&ui.chat_visibility);
+                ui.transcript_navigation.jump_start(
                     &ui.transcript_view,
+                    &ui.transcript_scroll,
                     position,
-                    gtk::ListScrollFlags::NONE,
+                    move || visibility.upgrade()?.search_target(),
                 );
             } else {
+                ui.chat_visibility.set_search_target(None);
                 if hit.source.is_none() {
                     ui.open_history_context(hit);
                 } else {
@@ -1902,9 +1929,12 @@ fn connect(ui: &Rc<Ui>) {
         }
     }));
     let weak = Rc::downgrade(ui);
-    *ui.finder.on_cancel.borrow_mut() = Some(Box::new(move || {
+    *ui.finder.on_cancel.borrow_mut() = Some(Box::new(move |pending| {
         if let Some(ui) = weak.upgrade() {
-            ui.command(Command::SessionSearch(None));
+            ui.chat_visibility.set_search_target(None);
+            if pending {
+                ui.command(Command::SessionSearch(None));
+            }
         }
     }));
     for control in [&ui.model, &ui.effort] {

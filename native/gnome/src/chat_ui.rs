@@ -755,8 +755,8 @@ pub fn factory_observed(
     }
     factory.connect_bind(move |_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-        let data = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
-        let data = data.borrow::<Row>();
+        let model_row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let data = model_row.borrow::<Row>();
         let link_item = data.latest.clone();
         let message_link = message_link.clone();
         let open: OpenLink = Rc::new(move |uri| {
@@ -779,7 +779,7 @@ pub fn factory_observed(
         });
         let clamp = item.child().and_downcast::<adw::Clamp>().unwrap();
         if let Some(visibility) = &visibility {
-            visibility.bind(clamp.upcast_ref(), &data.item, data.part);
+            visibility.bind(clamp.upcast_ref(), model_row.upcast_ref(), &data.item, data.part);
         }
         let row = clamp.child().and_downcast::<gtk::Box>().unwrap();
         while let Some(child) = row.first_child() {

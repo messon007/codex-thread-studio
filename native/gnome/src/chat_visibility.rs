@@ -12,6 +12,7 @@ use std::{
 };
 struct Bound {
     widget: glib::WeakRef<gtk::Widget>,
+    object: glib::WeakRef<glib::Object>,
     item: String,
     turn: String,
     last: bool,
@@ -41,6 +42,7 @@ impl ReadingPoint {
 #[derive(Default)]
 pub struct Visibility {
     rows: RefCell<HashMap<usize, Bound>>,
+    target: glib::WeakRef<glib::Object>,
     pub on_change: RefCell<Option<Box<dyn Fn()>>>,
 }
 impl Visibility {
@@ -62,11 +64,36 @@ impl Visibility {
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
     }
-    pub fn bind(&self, widget: &gtk::Widget, item: &Item, part: Part) {
+    // Track the exact model object, never the recycled GTK row or its index.
+    // An unrelated session can have identical item and turn IDs.
+    pub fn set_search_target(&self, target: Option<&glib::Object>) {
+        if let Some(old) = self.search_target() {
+            old.remove_css_class("studio-search-target");
+        }
+        self.target.set(target);
+        if let Some(new) = self.search_target() {
+            new.add_css_class("studio-search-target");
+        }
+    }
+    pub fn search_target(&self) -> Option<gtk::Widget> {
+        let target = self.target.upgrade()?;
+        self.rows.borrow().values().find_map(|row| {
+            (row.object.upgrade().as_ref() == Some(&target))
+                .then(|| row.widget.upgrade())
+                .flatten()
+        })
+    }
+    pub fn bind(&self, widget: &gtk::Widget, object: &glib::Object, item: &Item, part: Part) {
+        if self.target.upgrade().as_ref() == Some(object) {
+            widget.add_css_class("studio-search-target");
+        } else {
+            widget.remove_css_class("studio-search-target");
+        }
         self.rows.borrow_mut().insert(
             widget.as_ptr() as usize,
             Bound {
                 widget: widget.downgrade(),
+                object: object.downgrade(),
                 item: item.id.clone(),
                 turn: item.turn_id.clone(),
                 last: chat_ui::parts(item).last() == Some(part),
@@ -78,6 +105,7 @@ impl Visibility {
         }
     }
     pub fn unbind(&self, widget: &gtk::Widget) {
+        widget.remove_css_class("studio-search-target");
         self.rows.borrow_mut().remove(&(widget.as_ptr() as usize));
         if let Some(changed) = self.on_change.borrow().as_ref() {
             changed();

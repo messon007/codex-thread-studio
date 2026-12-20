@@ -92,13 +92,13 @@ def run(native,root):
                 client.wait('table settings closed',lambda:not client.find(lambda n:n.get_role_name()=='combo box' and client.showing(n) and n.get_name() in ('自动分隔符','Auto delimiter')))
             client.click('Close table')
             keys([0xffe3,0xffe1,ord('f')]);search=entry('Find in conversation');client.edit(search,QUERY)
-            present('2 matching loaded messages');choose(combo('All'),1);present('1 matching loaded messages')
+            present('2 loaded matches');choose(combo('All'),1);present('1 loaded matches')
             for chinese in [True,False]:
                 locale(chinese);search=entry('在会话中查找' if chinese else 'Find in conversation');assert client.contents(search)==QUERY
                 combo('用户' if chinese else 'User')
-                present('1 条匹配的已加载消息' if chinese else '1 matching loaded messages')
-                present(('用户\n' if chinese else 'User\n')+QUERY+'literal source request')
-            client.click('Next match');present('1 of 1 loaded matches');client.click('Close conversation search')
+                present('1 条匹配的已加载消息' if chinese else '1 loaded matches')
+                present(('用户 · Turn 1\n' if chinese else 'User · Turn 1\n')+QUERY+'literal source request')
+            client.click('Next match');present('1 / 1 loaded');client.click('Close conversation search')
             client.click('Terminal');pidfile=root/'terminal.pid';client.wait('private PTY',pidfile.exists);pid=pidfile.read_text()
             present('private-shell · Connected')
             command="printf 'Needle {count} terminal\\n' > terminal-literal.txt"

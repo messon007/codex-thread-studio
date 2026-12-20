@@ -318,6 +318,12 @@ def inspect(root,bundle):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
     with fixture.owned_gnome_shell(root,monitors=('1600x1000',)) as (_,owned):
+        if (root/'chat-find').exists():
+            # Alt+Print generates a stack of screenshot banners over the
+            # split view's Next button. Only change the owned Shell profile,
+            # after its private bus and configuration have been verified.
+            subprocess.run(['gsettings', 'set', 'org.gnome.desktop.notifications',
+                            'show-banners', 'false'], check=True)
         owned.enable_clipboard_reader()
         def keys(values):
             for key in values:owned.call('NotifyKeyboardKeysym',GLib.Variant('(ub)',(key,True)))
@@ -491,6 +497,12 @@ def inspect(root,bundle):
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
+                    if (root/'chat-find').exists():
+                        import conversation_find
+                        conversation_find.exercise(root, bundle, client, visible, composer, shot, check, keys,
+                            lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        check('no model turn started', not outputs.runtime.starts(root))
+                        return
                     if (root/'stale-turn').exists():
                         import stale_turn
                         stale_turn.exercise(root, client, visible, composer, shot, check,
@@ -774,6 +786,7 @@ def main():
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
     parser.add_argument('--outline-visit', action='store_true', help='Check session-local contents and exact search')
+    parser.add_argument('--chat-find', action='store_true', help='Check scoped search keys and result navigation beside a document')
     parser.add_argument('--workspace-focus', action='store_true', help='Check keyboard focus after closing a viewer and its parent workspace')
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
     parser.add_argument('--table-visit', action='store_true', help='Check per-session Markdown table navigation')
@@ -864,6 +877,17 @@ def main():
     if args.outline_visit:
         args.session_workspace=True
         (root / 'outline-visit').touch()
+    if args.chat_find:
+        args.session_workspace = True
+        (root / 'chat-find').touch()
+        provider = root / 'fake-codex.py'
+        src = provider.read_text()
+        hook = "    elif method=='thread/items/list':"
+        assert src.count(hook) == 1
+        provider.write_text(src.replace(hook, "    elif method=='thread/searchOccurrences':answer(identity,error='method not found')\n" + hook))
+        if args.large_type:
+            prefs = root / 'config/codex-thread-studio/gnome.json'
+            save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
     if args.workspace_focus:
         args.session_workspace=True
         (root / 'workspace-focus').touch()
@@ -895,5 +919,8 @@ def main():
         if key.startswith('STUDIO_GNOME_SMOKE_') or key in ('CODEX_THREAD_STUDIO_GATEWAY_BIN','AT_SPI_BUS_ADDRESS','STUDIO_OWNED_MUTTER_INPUT'):env.pop(key)
     print('Review root:',root,flush=True)
     with fixture.isolated_environment(env,headless=True) as private:
+        if args.chat_find:
+            private.pop('DCONF_PROFILE', None)
+            private['GSETTINGS_BACKEND'] = 'dconf'
         subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)
 if __name__=='__main__':main()

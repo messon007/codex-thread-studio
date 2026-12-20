@@ -53,6 +53,20 @@ reload, undo and unsaved changes. Installed D-Bus activation and file
 opening passed on cold launch. Rust tests passed in the default build
 (503) and optional SDK configuration (508), with four ignored in each.
 
+Installed Codex CLI 0.174.0 and OpenCode 1.18.31 used private loopback
+models for 12 and 10 requests respectively. Both clients finished
+consecutive turns without manual Stop, paused their queue on interruption,
+resumed once and restarted without replay. Codex also passed live Steer
+and shared daemon checks. Native formatting and the translation snapshot
+passed. Clippy completed with warnings.
+
+The [independent Ubuntu 26.04 runtime](gnome-native-desktop-check.md#optional-isolated-ubuntu-runtime-check)
+had neither CLI. Its first English run timed out after 15 seconds waiting
+for the reader via AT-SPI. The captured accessibility tree was empty.
+Two subsequent English runs and one Chinese dark run passed at the same
+timeout, including local edits, saved Preview and reconnect. The initial
+delay remains unexplained. The test container had no physical GPU.
+
 See `review/index.html#session-links` and `review/session-links/build.json`
 for screenshots and executable hashes. The gallery loaded all 552
 captures at 1320 and 420 pixels without horizontal overflow. Historical

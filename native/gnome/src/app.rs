@@ -578,7 +578,9 @@ fn activate_from_desktop_request(app: &adw::Application) {
     app.emit_by_name::<()>("activate", &[]);
 }
 
-pub fn run() -> glib::ExitCode {
+pub fn run(
+    #[cfg(feature = "reader-sdk-check")] reader_factory: Option<crate::sdk_host::Factory>,
+) -> glib::ExitCode {
     crate::startup_timing::start();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -659,6 +661,10 @@ pub fn run() -> glib::ExitCode {
             launch_control,
             turn_rows,
         );
+        #[cfg(feature = "reader-sdk-check")]
+        if let Some(factory) = reader_factory {
+            ui.reader.install_sdk(factory, &ui.terminal.headers);
+        }
         *activated_controller.borrow_mut() = Rc::downgrade(&ui);
         connect(&ui);
         crate::startup_timing::mark(crate::startup_timing::Stage::Widgets);
@@ -1440,7 +1446,7 @@ fn build(
     heights.add_widget(&sidebar_header);
     heights.add_widget(&header);
     for panel in [
-        reader.widget.upcast_ref::<gtk::Widget>(),
+        reader.standard_frame().upcast_ref::<gtk::Widget>(),
         files.widget.upcast_ref(),
         source.widget.upcast_ref(),
         git.widget.upcast_ref(),
@@ -2387,6 +2393,8 @@ fn connect(ui: &Rc<Ui>) {
             if !ui.epub.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.browser.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.terminal.allow_window_close(){return glib::Propagation::Stop;}
+            #[cfg(feature = "reader-sdk-check")]
+            ui.reader.retire_sdk();
             ui.recovery.borrow_mut().stop();
             ui.notifications.flush();
             let maximized=ui.window.is_maximized();

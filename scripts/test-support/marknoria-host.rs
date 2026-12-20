@@ -428,6 +428,10 @@ fn main() {
         pane::translate_table(&reader);
     }
     let (frame, _frame_subscription) = pane::Pane::mount(&reader, "review.md", "project");
+    let close = reader.clone();
+    frame.header.close.connect_clicked(move |_| {
+        close.close().unwrap();
+    });
     let revealed = Rc::new(std::cell::RefCell::new(None));
     let signal = revealed.clone();
     let _subscription = reader.subscribe(move |event| {

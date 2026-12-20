@@ -238,3 +238,14 @@ impl FindBar {
         }
     }
 }
+
+pub fn bind_back(button: &gtk::Button, file: &str) {
+    button.set_icon_name("go-previous-symbolic");
+    let vars = [("file", file)];
+    crate::i18n_ui::bind_format(button, "tooltip-text", "Back to {file}", &vars);
+    crate::i18n_ui::accessible_parts(
+        button,
+        vec![crate::i18n_ui::Part::message("Back to {file}", &vars)],
+        "",
+    );
+}

@@ -382,6 +382,8 @@ def inspect(root,bundle):
             log_path = root/('restart.log' if restarted else 'app.log')
             with log_path.open('w') as log:
                 env=dict(os.environ)
+                if (root/'sdk-reader').exists():
+                    env['TMPDIR']=str(root/'sdk-temp')
                 if (root/'startup-input').exists():
                     if not (root/'cold-open').exists():
                         env['WAYLAND_DEBUG']='client'
@@ -580,6 +582,13 @@ def inspect(root,bundle):
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
+                    if (root/'sdk-reader').exists():
+                        import sdk_reader
+                        sdk_reader.exercise(root,client,visible,composer,shot,check,
+                            lambda key: select(TITLES[key]),
+                            lambda rect: fixture.click_window_rect(client,owned,rect,272,monitor=monitor))
+                        check('no model turn started',not outputs.runtime.starts(root))
+                        return
                     if (root/'chat-find').exists():
                         import conversation_find
                         conversation_find.exercise(root, bundle, client, visible, composer, shot, check, keys,
@@ -837,7 +846,9 @@ def inspect(root,bundle):
                     client.wait('restore other for restart',lambda:not visible('Fast','label') and visible('Connected','label'))
                     check('no model turn started',not outputs.runtime.starts(root))
                 except BaseException:
-                    save(root/'failed-tree.json',client.describe());raise
+                    if not (root/'sdk-reader').exists() or not (root/'project/large.md').exists():
+                        save(root/'failed-tree.json',client.describe())
+                    raise
                 finally:
                     if child.poll() is None:
                         keys([0xffe9,0xffc1])
@@ -851,7 +862,9 @@ def inspect(root,bundle):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     report['restartLockReleased' if restarted else 'initialLockReleased'] = True
         run()
-        if (root/'cold-open').exists():
+        if (root/'sdk-reader').exists():
+            check('clean shutdown',not any((root/'sdk-temp').glob('studio-snapshot-*')))
+        elif (root/'cold-open').exists():
             check('initial lock released', report['initialLockReleased'])
         elif (root/'startup-create').exists():
             check('created one session',sum(r.get('method')=='thread/start' for r in outputs.runtime.requests(root))==1)
@@ -869,6 +882,8 @@ def inspect(root,bundle):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sdk-reader',action='store_true',help='Exercise the embedded GTK reader with a separate SDK build')
+    parser.add_argument('--sdk-document',type=Path)
     parser.add_argument('--cold-open', choices=['replace','close','retry'], help='Open Markdown before gateway readiness and monitor cancelled file reads')
     parser.add_argument('--startup-create', action='store_true', help='Start the first new session with an unassigned draft')
     parser.add_argument('--startup-empty', action='store_true', help='Type before explicitly choosing the first chat with no saved session')
@@ -905,6 +920,9 @@ def main():
     bundle=args.bundle.resolve();base=args.output.resolve();base.mkdir(parents=True,exist_ok=True)
     if args.inner:return inspect(args.inner.resolve(),bundle)
     root=Path(tempfile.mkdtemp(prefix='navigation-workset-',dir=base));prepare(root)
+    if args.sdk_reader:
+        import sdk_reader
+        sdk_reader.prepare(root)
     if args.startup_create:
         if args.startup_search:
             parser.error('--startup-create does not load history for --startup-search')
@@ -1070,6 +1088,7 @@ sys.exit(1)
         session_workspace.prepare_weights(root, args.type_profile)
     if args.session_workspace:
         (root / 'session-workspace').touch()
+    if args.session_workspace or args.sdk_reader:
         prefs = root / 'config/codex-thread-studio/gnome.json'
         save(prefs, dict(json.loads(prefs.read_text()), maximized=True))
     if args.large_type:
@@ -1093,5 +1112,13 @@ sys.exit(1)
         if args.chat_find or args.pdf_visit or args.outline_visit or (args.cold_open and args.large_type):
             private.pop('DCONF_PROFILE', None)
             private['GSETTINGS_BACKEND'] = 'dconf'
-        subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)
+        try:
+            if args.sdk_reader and args.sdk_document:
+                if not args.sdk_document.is_file() or args.sdk_document.stat().st_size > 64 * 1024**2:
+                    parser.error('Expected a regular Markdown file up to 64 MiB')
+                shutil.copyfile(args.sdk_document, root/'project/large.md')
+            subprocess.run(['dbus-run-session','--',sys.executable,str(Path(__file__).resolve()),str(bundle),'--output',str(base),'--inner',str(root)],env=private,cwd=root,check=True,timeout=240)
+        finally:
+            if args.sdk_reader and args.sdk_document:
+                (root/'project/large.md').unlink(missing_ok=True)
 if __name__=='__main__':main()

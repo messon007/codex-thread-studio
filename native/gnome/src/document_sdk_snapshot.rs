@@ -14,6 +14,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+#[derive(Debug)]
 pub struct Snapshot {
     file: tempfile::TempPath,
     _directory: tempfile::TempDir,
@@ -29,7 +30,8 @@ impl Snapshot {
 }
 
 type SnapshotResult = Result<Snapshot, String>;
-struct RequestSlot {
+#[derive(Debug)]
+pub(crate) struct RequestSlot {
     project: PathBuf,
     document: PathBuf,
     progress: Arc<AtomicUsize>,
@@ -86,6 +88,44 @@ impl SnapshotLoader {
         self.pending = None;
         result.map_err(|_| "Snapshot worker stopped")?
     }
+}
+
+pub(crate) fn request(
+    project: PathBuf,
+    document: PathBuf,
+) -> (RequestSlot, oneshot::Receiver<SnapshotResult>) {
+    let (reply, pending) = oneshot::channel();
+    (
+        RequestSlot {
+            project,
+            document,
+            progress: Arc::default(),
+            reply,
+        },
+        pending,
+    )
+}
+
+/// Use the same API watch as the document actor. Never replay a previous
+/// project's request against a replacement managed gateway.
+pub(crate) async fn export(
+    mut slot: RequestSlot,
+    mut control: tokio::sync::watch::Receiver<Option<Api>>,
+) {
+    if slot.reply.is_closed() {
+        return;
+    }
+    let api = control.borrow().clone();
+    let result = if let Some(api) = api {
+        tokio::select! {
+            biased;
+            _ = control.changed() => Err("Gateway changed during document export".into()),
+            result = capture(&api, &mut slot) => result,
+        }
+    } else {
+        Err("Gateway disconnected".into())
+    };
+    let _ = slot.reply.send(result);
 }
 
 async fn serve(api: &Api, requests: async_channel::Receiver<RequestSlot>) {
@@ -322,6 +362,40 @@ mod tests {
             .contains("authorization: bearer 0123456789abcdef0123456789abcdef"));
         assert!(request.contains(DOCUMENT));
         socket
+    }
+
+    #[tokio::test]
+    async fn managed_export_is_cancelled_when_the_gateway_changes() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            use tokio::io::AsyncReadExt;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api = Api::from_access_url(&format!(
+                "http://{}/#token=0123456789abcdef0123456789abcdef",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let (sender, control) = tokio::sync::watch::channel(Some(api));
+            let (slot, response) = request(PROJECT.into(), DOCUMENT.into());
+            let task = tokio::spawn(export(slot, control.clone()));
+            let mut socket = accept(&listener).await;
+            sender.send_replace(None);
+            assert!(response
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("Gateway changed"));
+            task.await.unwrap();
+            assert_eq!(socket.read(&mut [0u8; 1]).await.unwrap(), 0);
+            let (slot, response) = request(PROJECT.into(), DOCUMENT.into());
+            export(slot, control).await;
+            assert!(response
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("disconnected"));
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

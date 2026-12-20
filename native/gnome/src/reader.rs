@@ -327,7 +327,15 @@ impl Gateway {
     }
 }
 
+#[cfg(feature = "reader-sdk-check")]
+#[path = "reader_sdk.rs"]
+pub(crate) mod sdk;
+
 pub struct Reader {
+    #[cfg(feature = "reader-sdk-check")]
+    sdk: sdk::Dock,
+    #[cfg(feature = "reader-sdk-check")]
+    standard: gtk::Box,
     marks: marks::Marks,
     query_button: gtk::Button,
     query: RefCell<Option<Rc<crate::reader_query_ui::Jq>>>,
@@ -1191,7 +1199,18 @@ impl Reader {
             .bind_property("label", &message, "label")
             .sync_create()
             .build();
+        #[cfg(feature = "reader-sdk-check")]
+        let (widget, standard) = {
+            let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            widget.set_vexpand(true);
+            host.append(&widget);
+            (host, widget)
+        };
         let reader = Rc::new(Self {
+            #[cfg(feature = "reader-sdk-check")]
+            sdk: sdk::Dock::default(),
+            #[cfg(feature = "reader-sdk-check")]
+            standard,
             marks: marks::Marks::default(),
             query_button: query_button.clone(),
             query: RefCell::default(),
@@ -1438,7 +1457,8 @@ impl Reader {
         });
         reader.search.add_controller(keys);
         let weak = Rc::downgrade(&reader);
-        crate::workspace_header::bind_find(&reader.widget, move || {
+        let standard = reader.standard_frame();
+        crate::workspace_header::bind_find(standard, move || {
             if let Some(reader) = weak.upgrade() {
                 reader.show_drawer(Drawer::Search, true);
                 reader.search.select_region(0, -1);
@@ -1462,7 +1482,7 @@ impl Reader {
             }
             glib::Propagation::Proceed
         });
-        reader.widget.add_controller(shortcuts);
+        standard.add_controller(shortcuts);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&reader);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -1474,7 +1494,7 @@ impl Reader {
             }
             glib::Propagation::Proceed
         });
-        reader.widget.add_controller(keys);
+        standard.add_controller(keys);
         let weak = Rc::downgrade(&reader);
         reader.widget.connect_unmap(move |_| {
             if let Some(reader) = weak.upgrade() {
@@ -1616,6 +1636,18 @@ impl Reader {
             .set_sensitive(self.gateway_available() && self.state.borrow().can_open_target());
     }
 
+    // Only group the first row of the frame with the other pane headers.
+    pub(crate) fn standard_frame(&self) -> &gtk::Box {
+        #[cfg(feature = "reader-sdk-check")]
+        {
+            &self.standard
+        }
+        #[cfg(not(feature = "reader-sdk-check"))]
+        {
+            &self.widget
+        }
+    }
+
     fn gateway_available(&self) -> bool {
         self.gateway.get() == Gateway::Ready
     }
@@ -1623,7 +1655,7 @@ impl Reader {
     // The first document actor only exists after the managed handshake.
     // Keep the current target in State until then. Closing or replacing it
     // must not leave work in the actor queue, even across a failed launch.
-    pub fn gateway_launch(&self, failed: bool) {
+    pub fn gateway_launch(self: &Rc<Self>, failed: bool) {
         if self.gateway.get().startup_status().is_none() {
             return;
         }
@@ -1638,7 +1670,7 @@ impl Reader {
         }
     }
 
-    fn open_when_ready(&self) {
+    fn open_when_ready(self: &Rc<Self>) {
         if self.gateway.get() == Gateway::Disconnected {
             // A runtime restart revalidates existing edits, or opens this
             // new target if no snapshot was established before the stop.
@@ -1666,10 +1698,24 @@ impl Reader {
             }
         };
         crate::i18n_ui::bind(&self.status, "label", "Opening and indexing…");
+        #[cfg(feature = "reader-sdk-check")]
+        if self.open_sdk() {
+            return;
+        }
         self.request("open", request);
     }
 
     pub fn gateway_failed(&self, error: &str) {
+        #[cfg(feature = "reader-sdk-check")]
+        {
+            if let Some(visit) = self.sdk_visit() {
+                self.state.borrow_mut().restore = Some(visit);
+            }
+            self.retire_sdk();
+            if self.sdk.factory.get().is_some() && self.state.borrow().index.is_none() {
+                self.stack.set_visible_child_name("pending");
+            }
+        }
         self.gateway.set(Gateway::Disconnected);
         self.session_valid.set(false);
         let mut state = self.state.borrow_mut();
@@ -1709,6 +1755,13 @@ impl Reader {
             return;
         }
         if self.session_valid.get() || self.state.borrow().busy {
+            self.update();
+            return;
+        }
+        #[cfg(feature = "reader-sdk-check")]
+        if self.sdk.factory.get().is_some() && self.state.borrow().index.is_none() {
+            self.state.borrow_mut().busy = true;
+            self.open_when_ready();
             self.update();
             return;
         }
@@ -1816,14 +1869,7 @@ impl Reader {
         let visits = self.visits.borrow();
         if let Some(visit) = visits.last() {
             let file = visit.path.file_name().unwrap_or_default().to_string_lossy();
-            self.back.set_icon_name("go-previous-symbolic");
-            let vars = [("file", file.as_ref())];
-            crate::i18n_ui::bind_format(&self.back, "tooltip-text", "Back to {file}", &vars);
-            crate::i18n_ui::accessible_parts(
-                &self.back,
-                vec![crate::i18n_ui::Part::message("Back to {file}", &vars)],
-                "",
-            );
+            crate::reader_frame::bind_back(&self.back, &file);
         } else {
             self.back.set_icon_name("window-close-symbolic");
             crate::i18n_ui::bind(&self.back, "tooltip-text", "Close document");
@@ -1858,6 +1904,10 @@ impl Reader {
     }
 
     fn current_visit(&self) -> Option<Visit> {
+        #[cfg(feature = "reader-sdk-check")]
+        if let Some(visit) = self.sdk_visit() {
+            return Some(visit);
+        }
         let state = self.state.borrow();
         // A fast switch can interrupt indexing of an earlier restoration.
         // Keep the original anchor until a new index is available.
@@ -1964,6 +2014,10 @@ impl Reader {
     }
 
     fn capture_visit(&self) -> Option<Visit> {
+        #[cfg(feature = "reader-sdk-check")]
+        if let Some(visit) = self.sdk_visit() {
+            return Some(visit);
+        }
         let state = self.state.borrow();
         let line = self.position_line(true);
         Some(Visit {
@@ -2019,8 +2073,14 @@ impl Reader {
                 visits.pop()
             }
         };
+        #[cfg(feature = "reader-sdk-check")]
+        self.retire_sdk();
         self.sync_back();
-        if self.gateway.get().startup_status().is_none() && self.state.borrow().busy {
+        let close_old = self.state.borrow().busy;
+        #[cfg(feature = "reader-sdk-check")]
+        let close_old = close_old
+            || (self.sdk.factory.get().is_some() && self.state.borrow().reader_id.is_some());
+        if self.gateway.get().startup_status().is_none() && close_old {
             // Close is serialized behind the old Open, even if its reply
             // hasn't arrived yet. Retire the old reader even when the new
             // path is denied. The new generation rejects late UI replies.
@@ -3351,6 +3411,8 @@ impl Reader {
     }
 
     fn finish_close(&self) {
+        #[cfg(feature = "reader-sdk-check")]
+        self.retire_sdk();
         self.clear_history();
         if let Some(query) = self.sql_query.borrow_mut().take() {
             query.close();
@@ -3609,6 +3671,21 @@ impl Reader {
             return;
         }
         let heading = heading.filter(|s| !s.is_empty());
+        #[cfg(feature = "reader-sdk-check")]
+        if self.sdk.is_mounted() && (heading.is_some() || line.is_some()) {
+            if let (Some(root), Some(path)) = (state.root.clone(), state.path.clone()) {
+                drop(state);
+                self.open_target(OpenTarget {
+                    origin: Origin::Link,
+                    root,
+                    path,
+                    line,
+                    heading: heading.map(str::to_owned),
+                    comment: None,
+                });
+            }
+            return;
+        }
         let destination = heading
             .and_then(|name| state.index.as_ref()?.fragment_line(name))
             .or(line);

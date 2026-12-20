@@ -46,7 +46,7 @@ pub struct Pane {
     pub footer: Footer,
     pub search: FindBar,
     pub chrome: ReaderChrome,
-    reader: ReaderWidget,
+    pub(crate) reader: ReaderWidget,
     syncing: Cell<bool>,
     pending_view: Cell<Option<marknoria_gtk::RequestId>>,
 }
@@ -133,9 +133,9 @@ impl Pane {
         self.syncing.set(false);
         self.header.contents.set_sensitive(ready && caps.outline);
         self.header.find.set_sensitive(ready && caps.search);
-        self.header.close.set_sensitive(matches!(
+        self.header.close.set_sensitive(!matches!(
             state.lifecycle,
-            Lifecycle::Ready | Lifecycle::Opening
+            Lifecycle::Closing | Lifecycle::Closed | Lifecycle::Disposed
         ));
         self.position(state);
         let (previous, next) = match (state.view, state.descriptor.as_ref()) {
@@ -238,14 +238,6 @@ impl Pane {
                 }
             });
         }
-        let weak = Rc::downgrade(self);
-        self.header.close.connect_clicked(move |_| {
-            if let Some(pane) = weak.upgrade() {
-                if let Err(error) = pane.reader.close() {
-                    pane.footer.status.set_label(&format!("{error:?}"));
-                }
-            }
-        });
         let weak = Rc::downgrade(self);
         self.header.contents.connect_clicked(move |_| {
             if let Some(pane) = weak.upgrade() {

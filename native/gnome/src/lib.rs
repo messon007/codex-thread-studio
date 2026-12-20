@@ -259,6 +259,11 @@ mod reader;
 mod reader_frame;
 #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
 pub mod sdk_host {
+    pub use crate::reader::sdk::{Factory, Input, Mounted};
+    pub fn run(factory: Factory) -> gtk::glib::ExitCode {
+        crate::run_math_worker_if_requested();
+        crate::app::run(Some(factory))
+    }
     pub use crate::appearance_ui::Runtime as Appearance;
     pub use crate::language::{set as set_language, tr};
     pub use crate::reader_frame::*;
@@ -324,7 +329,10 @@ mod write_feedback;
 #[cfg(target_os = "linux")]
 pub fn run() -> gtk::glib::ExitCode {
     run_math_worker_if_requested();
-    app::run()
+    app::run(
+        #[cfg(feature = "reader-sdk-check")]
+        None,
+    )
 }
 
 /// Worker dispatch must precede GTK, profile locks and application startup.

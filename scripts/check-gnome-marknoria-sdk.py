@@ -25,7 +25,7 @@ REVISION = "667e3ec0beee0a3c0a64269a5173fd7908ac8284"
 EXPERIMENT = "066fe829c3b79402677f2cbb1f3113603a09995114ccac9336a0c1aa7ad662f0"
 
 
-def prepare(delivery, root, experiment=None):
+def prepare(delivery, root, experiment=None, desktop=False):
     verifier = root / "verify-reader-package.py"
     shutil.copyfile(delivery / verifier.name, verifier)
     if hashlib.sha256(verifier.read_bytes()).hexdigest() != VERIFIER:
@@ -76,7 +76,8 @@ codex-thread-studio-gnome = {{ path = {studio}, features = ["reader-sdk-check"] 
 tokio = {{ version = "1", features = ["rt-multi-thread"] }}
 marknoria-gtk = {{ package = "studio-gtk-compatible", path = "../bindings" }}
 """)
-    shutil.copyfile(SCRIPTS / "test-support/marknoria-host.rs", host / "src/main.rs")
+    entry = "marknoria-desktop.rs" if desktop else "marknoria-host.rs"
+    shutil.copyfile(SCRIPTS / "test-support" / entry, host / "src/main.rs")
     shutil.copyfile(SCRIPTS / "test-support/marknoria-pane.rs", host / "src/pane.rs")
 
 
@@ -86,6 +87,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--long-table", action="store_true", help="Generate a large UTF-8 table row and check its neighbors")
     source.add_argument("--document", type=Path, help="Test a private copy of a Markdown file with headings")
+    parser.add_argument("--desktop", type=Path, help="Run full Studio under private Wayland and save reports in a new directory")
     parser.add_argument("--gateway", type=Path, help="Use a private Linux gateway built with --features reader-sdk-check")
     parser.add_argument("--interrupt", action="store_true",
                         help="Replace and cancel in-flight gateway transfers after receiving bytes")
@@ -100,6 +102,9 @@ def main():
     parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
     parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
     args = parser.parse_args()
+    if args.desktop and (not args.gateway or args.zh_dark or args.long_table or args.line or
+                         args.verify_table_line or args.interrupt or args.interrupt_index or args.snapshots or args.cell_dialog):
+        parser.error("--desktop requires --gateway and supports only --experiment and --document")
     if args.zh_dark and args.cell_dialog:
         parser.error("--cell-dialog uses English accessibility names")
     if args.interrupt_index and not args.gateway:
@@ -121,7 +126,7 @@ def main():
         parser.error("Expected a regular file up to 64 MiB")
     with tempfile.TemporaryDirectory(prefix="studio-sdk-") as scratch:
         root = Path(scratch).resolve()
-        prepare(args.delivery.resolve(), root, args.experiment)
+        prepare(args.delivery.resolve(), root, args.experiment, desktop=bool(args.desktop))
         target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
         build = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_PROFILE_DEV_DEBUG="0")
         cargo = ["cargo", "build", "--offline", "--locked", "-j", "2"]
@@ -130,6 +135,37 @@ def main():
         host = root / "combined"
         subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=host, env=build, check=True)
         subprocess.run(cargo, cwd=host, env=build, check=True)
+        if args.desktop:
+            bundle = root / "bundle"
+            bundle.mkdir(mode=0o700)
+            for source, filename in [
+                (target / "debug/studio-consumer-probe", "codex-thread-studio-gnome"),
+                (target / "debug/marknoria-native-worker", "marknoria-native-worker"),
+                (args.gateway.resolve(strict=True), "codex-thread-studio-gateway"),
+            ]:
+                shutil.copy2(source, bundle / filename)
+            cmd = [sys.executable, str(SCRIPTS / "smoke-gnome-navigation.py"), str(bundle),
+                   "--output", str(args.desktop.resolve()), "--sdk-reader"]
+            if args.document:
+                cmd.extend(["--sdk-document", str(args.document.resolve())])
+            output = args.desktop.resolve()
+            output.mkdir(mode=0o700, parents=True, exist_ok=False)
+
+            def digest(path):
+                with path.open('rb') as stream:
+                    return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+            inputs = dict(sdk=REVISION, archive=SOURCE, profile="dev", readOnly=True,
+                          experiment=EXPERIMENT if args.experiment else None,
+                          binaries={p.name: digest(p) for p in sorted(bundle.iterdir())})
+            if args.document:
+                inputs["documentBytes"] = args.document.stat().st_size
+                original = digest(args.document)
+            (output / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
+            subprocess.run(cmd, check=True)
+            if args.document and digest(args.document) != original:
+                raise RuntimeError("Original document changed during testing")
+            return
         home = root / "home"
         home.mkdir()
         fixture = home / "review.md"

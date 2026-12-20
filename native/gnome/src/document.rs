@@ -25,6 +25,8 @@ pub enum Background {
 
 #[derive(Debug)]
 pub enum Request {
+    #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+    Snapshot(sdk_snapshot::RequestSlot),
     Background {
         operation: Background,
         reply: tokio::sync::oneshot::Sender<Result<Reply, String>>,
@@ -447,6 +449,8 @@ impl Request {
     }
     fn kind(&self) -> &'static str {
         match self {
+            #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+            Self::Snapshot(_) => "snapshot",
             Self::Background { .. } => "background",
             Self::Query { .. } => "query",
             Self::Open { .. } => "open",
@@ -525,6 +529,11 @@ async fn run_actor(
                 message = input.recv() => match message {Some(message) => message, None => break},
             },
         };
+        #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+        if let Request::Snapshot(slot) = message.request {
+            tokio::spawn(sdk_snapshot::export(slot, control.clone()));
+            continue;
+        }
         // Background query documents use the same open/index/close state
         // machine as visible readers. Only their response channel differs.
         let background = if let Request::Background { operation, reply } = message.request {
@@ -1175,6 +1184,8 @@ async fn handle(
             sessions.remove(&message.key);
             Ok(Reply::Ack)
         }
+        #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+        Request::Snapshot(_) => unreachable!(),
         Request::Open { .. }
         | Request::Background { .. }
         | Request::Query { .. }

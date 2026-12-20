@@ -31,6 +31,65 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Font roles — 2026-12-20
+
+The [Wayland checks](gnome-native-desktop-check.md#reproduce-text-weight-and-split-checks)
+cover `921e459` and `ecd9001`. The optimized GTK SHA-256 is
+`70d32e37e8fd313e0bbc9d03a8c966f088f08d9c309b10759b6d8b75eec7e085`.
+The gateway and diagram worker are unchanged. The 2,202-entry manifest
+SHA-256 is `147114d5a3f0412bbdecde5f7ab1408e24c6294f95f316e75702b20328756ab0`. See `review/font-roles/` for eight screenshots, scoped
+reports and the failing measurements from earlier builds.
+
+The previous build exposed a weight of 700 for emphasized text with a
+400 content setting. Chat, Markdown and table cells now use the configured
+weight for each role and raise emphasis by one step up to 700. The first
+development fixture lost emphasis spans in its plain text setup. Repeating
+it through the reader exercised continuous and paged Preview, the last
+page, selections, settings changes and restart. These checks inspect text
+attributes. Actual glyph shapes depend on the installed fonts.
+
+The layout probe initially checked only GTK minima and maxima, missing
+Studio's 65% workspace cap. It also reproduced a jump to 933 pixels after
+a font change and a subsequent request for 420. With 1,279 pixels available
+the chat side now settles at 448. A pure GTK constraint change retains
+the previous preference. All 20 development layouts passed. A separate
+pointer test moved the split from 895 to 745 and returned from Files
+with the draft and document intact. These development checks preceded
+the final adjustment for the line number gutter.
+
+A code block in Preview narrowed the text area without narrowing the
+anchored toolbar or table. In the 1280 × 800 high contrast profile the
+copy action reached the edge of the reading pane. After accounting for
+the measured gutter, the action has 31 pixels to its right and the
+table viewport has 25. AT-SPI on Ubuntu 26.04.1 private Wayland sessions
+verified ten text runs, two insets, draft retention and no model turn
+per profile. The three content/code weights were 400/500, 600/400 and
+500/600. All eight chat table checks passed, including the last page.
+The final optimized build also passed 33 navigation checks across two
+launches using isolated Codex and OpenCode fixtures. The interaction
+review included saved comments, return to source, SVG zoom, selection
+across a table, paging and dark theme search. The page control stayed
+at (1247, 429) with a 34 × 34 allocation. All 20 interface captures and
+10 navigation captures were inspected separately from the gallery.
+
+The installed pair opened a 15,393,870-byte report copy and two 32 MiB
+fixtures with LF and CRLF endings. Open observations were 2,570, 923 and
+1,220 ms respectively. Return to the destination line in the footer
+took 198, 468 and 469 ms in this run. The original digest was unchanged.
+The test copied all 215,284 bytes of line 1812, column 2. Both generated
+documents passed explicit page saves. Sampled peak RSS was 389,552 KiB
+for GTK and 68,196 KiB for the gateway. The test observed no model turn
+or Web content process.
+
+All 494 default native tests, four additional diagram and HTTPS checks and
+753 Web tests passed. Clippy completed with warnings and the optimized
+build emitted 154 warnings. Neither log identified changed Rust lines. Installation and integrity checks passed. All
+459 gallery images loaded at 420 and 1320 pixels without horizontal overflow.
+GitHub main remained at `015a585`, included in local Web main `7f8241e`.
+Physical hardware, external accounts, fresh remote CI and user review
+remain open. The [SDK limitations](#r43-markdown-snapshots--2026-12-20)
+still apply.
+
 ## R4.3 Outline tree — 2026-12-20
 
 The [Wayland checks](gnome-native-desktop-check.md#reproduce-outline-controls)
@@ -4574,6 +4633,11 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Font roles](#r43-font-roles--2026-12-20),
+[Outline tree](#r43-outline-tree--2026-12-20),
+[Reader keyboard](#r43-reader-keyboard--2026-12-20),
+[Markdown snapshots](#r43-markdown-snapshots--2026-12-20),
+[PDF find](#r43-pdf-find--2026-12-20),
 [Conversation find](#r43-conversation-find--2026-12-20),
 [Chinese input](#r43-chinese-input--2026-12-20),
 [Offline startup](#r43-offline-startup--2026-12-20),

@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-outline-tree--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-font-roles--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#outline-tree`. Open a Markdown document
+Start with `review/index.html#font-roles`. Keep a draft in chat and open
+a Markdown document containing a numbered code block and a table. Change
+the content and code weights independently. Compare headings, emphasized
+words, inline code, syntax and table cells across chat and Preview.
+Increase text size, then drag the divider in both directions. Verify the
+copy button and table retain a right margin. Switch to Files and back
+and check the width, reading position and draft.
+
+Continue with `review/index.html#outline-tree`. Open a Markdown document
 with nested headings. Click the arrow beside a chapter and verify that the
 page stays still. Filter for a hidden heading, press Enter and verify the
 source line. Clear the filter and confirm the chapter stays folded. Focus
@@ -390,6 +398,33 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce text weight and split checks
+
+Run each profile in its own private Wayland session. Inspect the two
+screenshots and `navigation.json` in each output directory. The profile
+checks read the text attributes exposed by GTK and measure the right
+insets in window coordinates. The table checks exercise resizing and paging.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+qa=$(mktemp -d)
+for profile in light dark zh; do
+  python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/$profile" --type-profile "$profile" || break
+done
+python3 scripts/smoke-gnome-chat-tables.py "$bundle" --output "$qa/tables"
+```
+
+For in-process probes, use a debug GTK executable with the gateway.
+Set `debug` to the directory of the development build.
+
+```sh
+gtk="$debug/codex-thread-studio-gnome"
+gateway="$bundle/codex-thread-studio-gateway"
+python3 scripts/smoke-gnome-appearance.py "$gtk" "$gateway" --headless
+python3 scripts/smoke-gnome-layout.py "$gtk" "$gateway" --headless
+python3 scripts/smoke-gnome-workspace-navigation.py "$gtk" "$gateway" --continuous
+```
 
 ## Reproduce outline controls
 

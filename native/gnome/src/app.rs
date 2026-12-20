@@ -744,7 +744,8 @@ pub fn run(
         smoke::start(&ui);
     });
     app.connect_open(move |app, files, _| {
-        if controller.borrow().upgrade().is_none() {
+        let first_open = controller.borrow().upgrade().is_none();
+        if first_open {
             opening_file.set(true);
             activate_from_desktop_request(app);
             opening_file.set(false);
@@ -754,6 +755,14 @@ pub fn run(
             if let Some(file) = files.first() {
                 if let Some(path) = file.path() {
                     ui.open_local_file(&path);
+                    // For a launch from Files, Tab should enter the requested
+                    // document. A later desktop Open must respect draft focus.
+                    if first_open
+                        && ui.current_tool() == Some(crate::workspace_navigation::Pane::Document)
+                        && ui.window.visible_dialog().is_none()
+                    {
+                        ui.reader.focus_header();
+                    }
                 } else {
                     ui.error("Open a file on this server's local filesystem");
                 }

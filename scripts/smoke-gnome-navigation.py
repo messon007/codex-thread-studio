@@ -25,6 +25,7 @@ spec = importlib.util.spec_from_file_location('navigation_interface', REPO/'scri
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 from native_accessibility import Client
+from native_startup import native_startup
 outputs = fixture.load('navigation_outputs', REPO/'scripts/smoke-gnome-outputs.py')
 TITLES = {'target':'DCDC 控制逻辑与需求追踪 · 评审和实现验证', 'other':'构建与集成 · 保留独立草稿', 'cold':'未打开的会话 · 后台完成', 'long':'这是一个很长的中文会话标题用于验证状态和置顶图标不会挤掉标题', 'a':'协议兼容性检查', 'b':'发布与安装验证', 'c':'Markdown 阅读器性能'}
 
@@ -97,27 +98,6 @@ threading.Thread(target=push_unread,daemon=True).start()
     for name,code in [('fake-codex.py',codex),('fake-opencode.py',opencode)]:
         ast.parse(code);p=root/name;p.write_text(code);p.chmod(0o700)
     for directory in ('protocol','release','reader'):(root/directory).mkdir()
-
-def native_startup(path):
-    """Collect only the first occurrence of each fixed, process-local stage."""
-    chains = (
-        ('Start', 'Activate', 'Widgets', 'Present', 'Realized', 'Mapped', 'PresentReturned', 'Painted'),
-        ('Activate', 'GatewaySpawn', 'GatewayReady', 'Preferences', 'Registry'),
-        ('Preferences', 'ApplyPreferences', 'ApplyRegistry', 'Catalog', 'History'),
-        ('Registry', 'ApplyRegistry'),
-    )
-    stages = {}
-    with path.open(errors='replace') as stream:
-        for line in stream:
-            if line.startswith('studio-startup '):
-                match = re.fullmatch(r'studio-startup ([A-Za-z]+) ([0-9]+)us', line.strip())
-                assert match and match[1] not in stages, 'Invalid or repeated startup timing'
-                stages[match[1]] = int(match[2])
-    assert set(stages) == {key for chain in chains for key in chain}, sorted(stages)
-    for chain in chains:
-        assert all(stages[a] <= stages[b] for a, b in zip(chain, chain[1:])), (chain, stages)
-    return {key: value / 1000 for key, value in stages.items()}
-
 
 def startup_timing(path):
     """Bound timings to the GTK toplevel. Do not export protocol text."""

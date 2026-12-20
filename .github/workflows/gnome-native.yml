@@ -108,10 +108,11 @@ jobs:
             target/gnome-mermaid-renderer-tests/VALIDATED.json
           if-no-files-found: ignore
           retention-days: 7
-      - name: Verify private desktop cleanup and graphics cache boundaries
+      - name: Verify private desktop cleanup, graphics caches and launch timing records
         run: |
           python3 scripts/test-support/test-private-wayland.py
           python3 scripts/test-support/test_graphics_cache.py
+          python3 scripts/test-support/test_native_startup.py
       - name: Build native application, gateway and bundled renderer
         run: bash scripts/build-gnome.sh --debug
       - name: Verify self-contained installation and declared runtime packages

@@ -18,6 +18,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/test-support"))
 from native_accessibility import Client
+from native_startup import native_startup
 from private_wayland import isolated_environment, owned_gnome_shell
 
 name = "codex-thread-studio-gnome"
@@ -90,6 +91,7 @@ def run(base, root):
             DBUS_SESSION_BUS_ADDRESS=bus,
             GDK_BACKEND="wayland",
             GTK_A11Y="atspi",
+            STUDIO_GNOME_STARTUP_TIMING="1",
             XDG_CURRENT_DESKTOP="GNOME",
             XDG_SESSION_TYPE="wayland",
             XDG_RUNTIME_DIR=str(runtime),
@@ -142,6 +144,12 @@ def run(base, root):
                     str(Path("/home/studio") / filename),
                 ]
             )
+            observed = {}
+            started = time.monotonic_ns()
+
+            def mark(event):
+                observed.setdefault(event, (time.monotonic_ns() - started) // 1_000_000)
+
             child = subprocess.Popen(
                 cmd, stdout=log, stderr=log, pass_fds=(status.fileno(),)
             )
@@ -165,6 +173,7 @@ def run(base, root):
                         ]
                         if candidates:
                             (pid,) = candidates
+                            mark("executable")
                             break
                     time.sleep(0.05)
                 else:
@@ -177,8 +186,45 @@ def run(base, root):
                 peer = Peer()
                 peer.pid = pid
                 client = Client(peer)
-                client.wait("reader", lambda: client.contains_text(title), seconds=15)
-                owned.focus_only_window()
+
+                # Keep the original 15 s deadline. These first observations can lag
+                # their events by a poll interval or a slow AT-SPI call.
+                def ready():
+                    if "entryLog" not in observed:
+                        with (root / "app.log").open("rb") as stream:
+                            if b"studio-startup Start " in stream.read(8192):
+                                mark("entryLog")
+                    if client.application() is None:
+                        return False
+                    mark("accessibleApp")
+                    return client.contains_text(title)
+
+                client.wait("reader", ready, seconds=15)
+                mark("reader")
+
+                def focused(role, name):
+                    return client.find(
+                        lambda n: n.get_role_name() == role
+                        and n.get_name() == name
+                        and client.showing(n)
+                        and n.get_state_set().contains(client.api.StateType.FOCUSED)
+                    )
+
+                # Test the original desktop activation, without clicking the
+                # window or switching to it to manufacture initial focus.
+                client.wait(
+                    "document focus",
+                    lambda: focused("button", tr("Close document", "关闭文档")),
+                    seconds=4,
+                )
+                keys(0xFF09)
+                preview = client.wait(
+                    "Tab into document",
+                    lambda: focused("text", tr("Preview", "预览")),
+                    seconds=4,
+                )
+                assert title in client.contents(preview)
+                mark("previewFocus")
                 missing = tr("Codex CLI not found", "找不到 OpenCode CLI")
 
                 def offline():
@@ -256,8 +302,8 @@ def run(base, root):
                     marker in output
                     for marker in ("CRITICAL", "panicked", "Gtk-WARNING")
                 ), output
-                print("Wayland independent bundle check passed", flush=True)
             except BaseException:
+                mark("failure")
                 if client and client.process.poll() is None:
                     (root / "tree.json").write_text(
                         json.dumps(client.describe(), ensure_ascii=False)
@@ -271,6 +317,15 @@ def run(base, root):
                 if child.poll() is None:
                     child.terminate()
                     child.wait(timeout=10)
+                stages = native_startup(root / "app.log", partial=True)
+                report = {
+                    "observedFromLaunchMs": observed,
+                    "nativeFromEntryMs": stages,
+                }
+                (root / "startup.json").write_text(json.dumps(report, indent=2) + "\n")
+                if "failure" not in observed:
+                    assert {"Start", "Activate", "Painted", "GatewayReady"} <= stages.keys()
+                    print("Wayland independent bundle check passed", flush=True)
 
 
 def main():

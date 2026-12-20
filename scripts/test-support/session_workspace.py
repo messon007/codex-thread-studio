@@ -575,6 +575,8 @@ def workspace_focus(root, bundle, client, visible, composer, shot, check, keys, 
     subprocess.run([str(bundle / 'codex-thread-studio-gnome'), str(path)],
                    check=True, timeout=12, capture_output=True)
     client.wait('direct preview', opened)
+    check('desktop open preserves active draft selection',
+          focused(field) and api.get_n_selections(iface) == 1)
     shot('direct')
     press('Close document')
     client.wait('viewer dismissed', lambda: not visible('Close document'))

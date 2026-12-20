@@ -338,13 +338,23 @@ impl Snapshot {
                 let names = font_stack(families)?;
                 plan.css.push_str(&format!("{selector} {{ font-family: {names}; font-size: {size}px; font-weight: {weight}; }}\n"));
             }
+            // Inline controls otherwise inherit the reading font from the
+            // surrounding chat row or TextView. Keep cells and popovers separate.
+            let ui = font_stack(&self.fonts.ui)?;
+            let weight = t.ui_font_weight;
+            let compact = (t.ui_font_size - 2.0).max(12.0);
+            let metadata = (t.ui_font_size - 3.0).max(11.0);
+            plan.css.push_str(&format!(
+                ".studio-table-toolbar {{ font-family: {ui}; font-size: {compact}px; font-weight: {weight}; }}\n\
+                 .studio-table-toolbar .caption {{ font-size: {metadata}px; }}\n",
+            ));
             // Session names use the interface profile, with one weight step
             // of emphasis on the selection. Scope counts share compact sizing.
             plan.css.push_str(&format!(
                 ".studio-shell .studio-session-scopes button {{ font-size: {}px; }}\n\
                  .studio-shell .studio-session-title {{ font-weight: {}; }}\n\
                  .studio-shell row:selected .studio-session-title {{ font-weight: {}; }}\n",
-                (t.ui_font_size - 2.0).max(12.0),
+                compact,
                 t.ui_font_weight,
                 emphasis(t.ui_font_weight),
             ));
@@ -578,6 +588,13 @@ mod tests {
             snapshot.values["typography"]["uiFontWeight"] = weight.into();
             let css = snapshot.plan().unwrap().css;
             let count = (size - 4).max(10);
+            let metadata = (size - 3).max(11);
+            assert!(css.contains(&format!(
+                ".studio-table-toolbar {{ font-family: sans-serif; font-size: {compact}px; font-weight: {weight};"
+            )));
+            assert!(css.contains(&format!(
+                ".studio-table-toolbar .caption {{ font-size: {metadata}px;"
+            )));
             assert!(css.contains(&format!(
                 ".studio-menu-count {{ font-size: {count}px; font-weight: {selected};"
             )));

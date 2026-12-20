@@ -217,7 +217,7 @@ def exercise(root, bundle, client, titles, visible, select, composer, shot, chec
           and (root / 'project/local').read_text() == 'first\n')
 
 
-def table_visit(root, bundle, client, titles, visible, select, composer, shot, check, keys):
+def table_visit(root, bundle, client, titles, visible, select, composer, shot, check, keys, owned, point):
     table = root / 'project/table.md'
     table.write_text('# Checkpoints\n\n| Item | Status | Owner |\n| --- | --- | --- |\n'
                      + ''.join(f'| Step {i} | Complete | Build |\n' for i in range(1, 52)))
@@ -255,6 +255,94 @@ def table_visit(root, bundle, client, titles, visible, select, composer, shot, c
     client.wait('updated table', lambda: visible('Replaced'))
     check('different revision drops old table state', visible('Ready') and client.text('Columns 3/3'))
     shot('replaced')
+
+    # Wide Markdown tables have two nested scroll axes independent of the
+    # document. Verify an actual rendered cell after the table is remounted.
+    wide = root / 'project' / 'wide.md'
+    wide.write_text('# Acceptance report\n\n| Case | Site | Build | Owner | Results | Notes |\n'
+                    '|---|---|---|---|---|---|\n'
+                    + ''.join(f'| C{i:03} | Site {i:03} | R4 | Team | Passed | Review |\n'
+                              for i in range(1, 102)))
+    draft = 'Follow up on the results table.'
+    client.edit(composer(), draft)
+    subprocess.run([str(bundle / 'codex-thread-studio-gnome'), str(wide)],
+                   check=True, timeout=12, capture_output=True)
+    client.wait('wide first page', lambda: visible('C001'))
+    client.click('Next table page')
+
+    def bounds(node):
+        return node.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+
+    def ready():
+        # GTK detaches offscreen rows. C051 should leave the visible range
+        # when restoring a position a few rows into the page.
+        return client.text('51–100 of 101 rows') and visible('C058', 'table cell')
+
+    def position():
+        header = bounds(visible('Case', 'filler'))
+        rows = {}
+        for node in client.tree():
+            if node.get_role_name() == 'table cell' and client.showing(node):
+                name = node.get_name()
+                if name and name.startswith('C') and name[1:].isdigit():
+                    box = bounds(node)
+                    if header.y + 90 < box.y < header.y + 350:
+                        rows[name] = box.y - header.y
+        return header.x, rows
+
+    client.wait('wide second page', ready)
+    top = client.wait('initial row', lambda: visible('C051', 'table cell'))
+    time.sleep(.6)
+
+    def arrows():
+        controls = []
+        for name in ('Previous table page', 'Next table page'):
+            matches = [bounds(n) for n in client.tree() if client.showing(n)
+                       and n.get_role_name() == 'button' and n.get_name() == name]
+            b = max(matches, key=lambda box: box.x)
+            controls.append((b.x, b.y, b.width, b.height))
+        return controls
+
+    pager = arrows()
+    (root / 'page-buttons.txt').write_text(repr(pager))
+    start = position()
+    point(client, owned, bounds(top), 0x110, hover_only=True)
+    for axis in (0, 0, 0, 1, 1):
+        owned.call('NotifyPointerAxisDiscrete', owned.GLib.Variant('(ui)', (axis, 1)))
+        time.sleep(.1)
+    time.sleep(.8)
+    before = position()
+    shot('wide')
+    assert before[0] < start[0] - 20 and before[1] and before[1] != start[1], (start, before)
+    row = sorted(before[1])[len(before[1]) // 2]
+
+    def verify(kind):
+        time.sleep(.7)
+        after = position()
+        shot(kind)
+        (root / (kind + '-positions.txt')).write_text(f'{start!r}\n{before!r}\n{after!r}\n')
+        check(kind + ' retains table viewport', abs(after[0] - before[0]) <= 2
+              and abs(after[1].get(row, -1000) - before[1][row]) <= 2)
+        check(kind + ' retains draft', client.contents(composer()) == draft)
+
+    select(titles['other'])
+    client.wait('wide table hidden', lambda: not visible('Close document') and visible('Connected', 'label'))
+    select(titles['target'])
+    client.wait('reopened second page', ready)
+    verify('wide-return')
+    client.reading_mode('Source')
+    client.wait('wide Source', lambda: client.contains_text('| C001 |'))
+    client.reading_mode('Preview')
+    client.wait('second page after Source', ready)
+    verify('wide-preview')
+    client.click('Next table page')
+    client.wait('final single row', lambda: visible('C101'))
+    shot('wide-last')
+    check('short final range keeps both pager buttons in place', pager == arrows())
+    client.click('Previous table page')
+    client.wait('second page again', ready)
+    time.sleep(.4)
+    check('paging back keeps both pager buttons in place', pager == arrows())
 
 
 def workspace_focus(root, bundle, client, visible, composer, shot, check, keys, click):
@@ -430,16 +518,40 @@ def prepare_weights(root, profile):
 
 
 def weight_profile(root, bundle, client, visible, composer, shot, check):
+    import json
+
     profile = (root/'type-profile').read_text()
     draft = '请核对恢复流程，保留未发送的内容。'
     client.edit(composer(), draft)
     client.wait('chat table', lambda: visible('消息已保存', 'label'))
     shot('chat')
+
+    # Compare the real label fonts with a compact shell control. GTK exposes
+    # point sizes via accessibility, so avoid assuming a screen DPI here.
+    def typeface(node):
+        run, _, _ = client.api.Text.get_attribute_run(node.get_text_iface(), 0, True)
+        return {k: run.get(k) for k in ('size', 'family-name', 'weight')}
+
+    reference = visible('运行' if profile == 'zh' else 'Active', 'label')
+    scope = typeface(reference)
     path = root/'project/recovery.md'
     subprocess.run([str(bundle/'codex-thread-studio-gnome'), str(path)], check=True, timeout=12, capture_output=True)
     client.wait('preview heading', lambda: client.contains_text('连接恢复 · Recovery'))
     client.wait('reader table', lambda: visible('避免重复', 'label'))
     shot('split')
+    caption = '列 2/2' if profile == 'zh' else 'Columns 2/2'
+    labels = [n for n in client.tree() if n.get_role_name() == 'label' and client.showing(n)
+              and n.get_name() == caption]
+    roles = {'scope': scope,
+             'columns': [typeface(n) for n in labels], 'sql': typeface(visible('SQL', 'label'))}
+    (root / 'toolbar-fonts.json').write_text(json.dumps(roles, indent=2))
+    # More than one chat turn can be visible. Require labels in both
+    # panes, including every earlier table still exposed by GTK.
+    reader = client.contains_text('连接恢复 · Recovery')
+    check('chat and reader column menus use compact interface text',
+          {client.within(n, reader) for n in labels} == {True, False}
+          and all(font == scope for font in roles['columns']))
+    check('SQL uses compact interface text', roles['sql'] == scope)
     _, body, code, _ = WEIGHT_PROFILES[profile]
     samples = {}
     for anchor, ranges in [

@@ -15,6 +15,7 @@ type Changed = Rc<dyn Fn(&[usize]) -> bool>;
 /// space, and the controls still wrap together in a narrow workspace.
 pub fn toolbar() -> adw::WrapBox {
     let toolbar = crate::adaptive::toolbar(6);
+    toolbar.add_css_class("studio-table-toolbar");
     toolbar.set_wrap_policy(adw::WrapPolicy::Minimum);
     toolbar
 }

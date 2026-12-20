@@ -93,6 +93,7 @@ enum Navigation {
 #[derive(Clone, Default)]
 struct TableVisit {
     first: usize,
+    scroll: Option<(f64, f64)>,
     widths: HashMap<usize, i32>,
 }
 
@@ -1845,32 +1846,56 @@ impl Reader {
     }
 
     fn capture_tables(&self, state: &State) -> TableVisits {
-        let mut saved = TableVisits {
+        TableVisits {
             filters: state
                 .table_filters
                 .iter()
                 .take(32)
                 .map(|(&id, columns)| (id, columns.clone()))
                 .collect(),
-            positions: state.returning_tables.clone(),
+            positions: self.table_positions(state, state.returning_tables.clone()),
+        }
+    }
+
+    fn table_positions(
+        &self,
+        state: &State,
+        mut positions: HashMap<usize, TableVisit>,
+    ) -> HashMap<usize, TableVisit> {
+        let Some(index) = &state.index else {
+            return positions;
         };
         for (&id, table) in state.tables.iter().chain(self.flow_tables.borrow().iter()) {
+            if table.generation != state.generation || table.revision != index.revision {
+                continue;
+            }
             let widths = table.widths.borrow();
-            if table.start.get() == 0 && widths.is_empty() {
+            let scroll = table.scroll_position();
+            if table.start.get() == 0 && widths.is_empty() && scroll.is_none() {
+                positions.remove(&id);
                 continue;
             }
-            if saved.positions.len() >= 32 && !saved.positions.contains_key(&id) {
+            if positions.len() >= 32 && !positions.contains_key(&id) {
                 continue;
             }
-            saved.positions.insert(
+            positions.insert(
                 id,
                 TableVisit {
                     first: table.start.get(),
+                    scroll,
                     widths: widths.clone(),
                 },
             );
         }
-        saved
+        positions
+    }
+
+    fn remember_tables(&self) {
+        // A mode or fragment change also replaces the GTK table widgets.
+        // Carry only adjustment values and settings across that boundary.
+        let mut state = self.state.borrow_mut();
+        let positions = std::mem::take(&mut state.returning_tables);
+        state.returning_tables = self.table_positions(&state, positions);
     }
 
     fn capture_visit(&self) -> Option<Visit> {
@@ -2356,6 +2381,7 @@ impl Reader {
                     }
                     state.anchor_line
                 };
+                self.remember_tables();
                 self.clear_flow_preview();
                 {
                     let mut state = self.state.borrow_mut();
@@ -2393,6 +2419,7 @@ impl Reader {
                 }
             }
             Reply::Fragment { page, line, blocks } => {
+                self.remember_tables();
                 self.clear_flow_preview();
                 let anchor = self.state.borrow().anchor_line;
                 let target = self.state.borrow().search_table.as_ref().map(|(id, _)| *id);
@@ -2740,6 +2767,7 @@ impl Reader {
             (None, None)
         };
         if mode != Mode::Preview {
+            self.remember_tables();
             self.clear_flow_preview();
         }
         self.state.borrow_mut().mode = mode;
@@ -5282,6 +5310,15 @@ impl TableUi {
         );
         self.visibility.replace(Some(visibility));
     }
+    // A detached model may report zero even though it has a saved viewport.
+    fn scroll_position(&self) -> Option<(f64, f64)> {
+        self.scroll_memory.get().or_else(|| {
+            let x = self.scroll.hadjustment().value();
+            let y = self.scroll.vadjustment().value();
+            (x > 0.0 || y > 0.0).then_some((x, y))
+        })
+    }
+
     fn admit_rows(self: &Rc<Self>, visible: bool) {
         if visible == self.view.model().is_some() {
             return;
@@ -5298,10 +5335,7 @@ impl TableUi {
             self.scroll.set_propagate_natural_height(false);
             let restoring = self.restore.borrow_mut().take();
             if restoring.is_none() {
-                self.scroll_memory.set(Some((
-                    self.scroll.hadjustment().value(),
-                    self.scroll.vadjustment().value(),
-                )));
+                self.scroll_memory.set(self.scroll_position());
             }
             if let Some(update) = restoring {
                 update.clear();
@@ -5314,8 +5348,15 @@ impl TableUi {
             .set_height_request(self.page_height.get().unwrap_or(-1));
         self.scroll
             .set_propagate_natural_height(self.page_height.get().is_none());
+        self.queue_position();
+    }
+    // Rows, mapping and offscreen admission can arrive in any order.
+    fn queue_position(self: &Rc<Self>) {
         if self.reveal_row.get().is_some() {
             self.queue_match();
+            return;
+        }
+        if self.rows.n_items() == 0 || self.view.model().is_none() || !self.view.is_mapped() {
             return;
         }
         let Some((horizontal, vertical)) = self.scroll_memory.get() else {
@@ -5395,6 +5436,7 @@ impl TableUi {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("card");
         let toolbar = crate::table_columns_ui::toolbar();
+        toolbar.add_css_class("studio-reader-table-tools");
         toolbar.set_margin_start(10);
         toolbar.set_margin_end(10);
         toolbar.set_margin_top(6);
@@ -5467,7 +5509,7 @@ impl TableUi {
             layout,
             visibility: RefCell::new(None),
             restore: RefCell::new(None),
-            scroll_memory: Cell::new(None),
+            scroll_memory: Cell::new(saved_table.scroll),
             label,
             pager,
             number,
@@ -5495,7 +5537,7 @@ impl TableUi {
         let weak = Rc::downgrade(&table);
         table.view.connect_map(move |_| {
             if let Some(table) = weak.upgrade() {
-                table.queue_match();
+                table.queue_position();
             }
         });
         let weak = Rc::downgrade(&table);
@@ -5678,6 +5720,9 @@ impl TableUi {
         } else {
             default_row
         };
+        if target.is_some() || first != self.start.get() {
+            self.scroll_memory.set(None);
+        }
         self.load_page(target.as_ref().map_or(first, |hit| hit.row), target);
     }
     // A newly attached ColumnView can have the previous (or zero) horizontal
@@ -5733,6 +5778,10 @@ impl TableUi {
     }
     fn load_page(&self, row: usize, search: Option<crate::document::TableSearch>) -> bool {
         // A new request invalidates any pending reveal on the previous page.
+        if self.rows.n_items() > 0 {
+            self.restore.borrow_mut().take();
+            self.scroll_memory.set(None);
+        }
         self.reveal_row.set(None);
         self.matched_cell.take();
         self.chart.reset();
@@ -5983,7 +6032,7 @@ impl TableUi {
             self.view.set_model(model.as_ref());
         }
         self.update_pager();
-        self.queue_match();
+        self.queue_position();
         if first_deferred_page {
             // Initial visibility may have been observed before rows arrived.
             // Recheck after GTK lays out this page, including offscreen tables.

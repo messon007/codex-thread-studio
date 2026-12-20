@@ -571,9 +571,11 @@ def inspect(root,bundle):
                         elif (root / 'tree-visit').exists():
                             session_workspace.tree_visit(root, client, TITLES, visible, select, shot, check, keys,
                                 lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        elif (root / 'table-visit').exists():
+                            session_workspace.table_visit(root, bundle, client, TITLES, visible, select, composer,
+                                                          shot, check, keys, owned, fixture.click_window_rect)
                         else:
-                            run_case = session_workspace.table_visit if (root / 'table-visit').exists() else session_workspace.exercise
-                            run_case(root, bundle, client, TITLES, visible, select, composer, shot, check, keys)
+                            session_workspace.exercise(root, bundle, client, TITLES, visible, select, composer, shot, check, keys)
                         check('no model turn started', not outputs.runtime.starts(root))
                         return
                     if not restarted:

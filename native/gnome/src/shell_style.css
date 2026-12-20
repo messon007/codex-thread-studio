@@ -256,6 +256,21 @@
 
 .studio-shell .studio-chart-column { color: var(--accent-bg-color); }
 
+/* A table embedded in chat or Preview keeps the interface profile on
+ * its controls. Leave popover contents and the body of the table alone. */
+.studio-shell .studio-table-toolbar > menubutton > button,
+.studio-shell .studio-table-toolbar > box > button.text-button {
+    font-weight: inherit;
+}
+
+/* Leave room for the row total. Keep icon hit areas and the page field
+ * unchanged. Limit these insets to the direct toolbar controls. */
+.studio-shell .studio-reader-table-tools > menubutton > button,
+.studio-shell .studio-reader-table-tools > box > button.text-button {
+    padding-left: 8px;
+    padding-right: 8px;
+}
+
 /* Chart and Grid must occupy the same slot, including near a header breakpoint. */
 .studio-shell button.studio-chart-switch,
 .studio-shell .studio-header button.studio-chart-switch {

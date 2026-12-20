@@ -31,6 +31,51 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Browser find — 2026-12-21
+
+The [review bundle](gnome-native-desktop-check.md) pairs GTK `e77608a`
+with the unchanged gateway from `7832391`. The Web reference remains local
+main `7f8241e`, including GitHub main `015a585` checked during this run.
+
+With GTK `b680705`, Escape left Find open, the arrows were enabled before
+a query and the test page observed no selection change after Enter or
+Shift+Enter. Tab selection called search even while the bar was closed.
+The new browser uses the reader's GTK FindBar, workspace Ctrl+F binding
+and composition guard. WebKit handles page search. The selected tab owns
+the active search. Closing the bar ends it, reopening restores the query
+and exiting the private browser clears the text and case toggle.
+
+The optimized release ran on Ubuntu 26.04.1 with isolated GNOME Wayland
+virtual displays. The local page reported actual selection changes across
+three paragraphs. Both English light (1600 × 1000) and Chinese dark high
+contrast (1280 × 850, 20 px interface) passed Enter, Shift+Enter, F3,
+Ctrl+Shift+G, button navigation in both directions, wraparound, case,
+literal trailing space, no match, Escape, reopening, tab return, browser
+exit and draft preservation. No provider turn started.
+
+An early version split the English count over two lines and moved the
+buttons when there were no results. The final bar reserves count space
+and lets the input shrink before wrapping the group. Previous, Next and
+Close stayed 34 × 34 at y=66 in English and y=106 in Chinese across
+empty, matching and missing queries. See `review/index.html#browser-find`
+and the geometry and selection traces in `review/browser-find/`.
+
+The debug browser and saved browser comment tests passed. The HTML test
+initially waited for a digit zero after the shared empty result changed
+to “No matches found”. It passed after checking that exact localized
+message and both disabled buttons. An initial combined test process exited
+with status 143 before the workspace report. The separate repeat passed
+browser downloads, chat editing, sidebar collapse, favorites and archive
+recovery. Default and optional SDK Rust library tests passed (503 and 508,
+four ignored each). Formatting and the translation snapshot passed.
+The release build still emitted 154 warnings. Local logs are under
+`/media/rui/studio-native-quality-build/tmp/r43-browser-find-dec21/`.
+All 649 gallery links resolved. At 1320 and 420 px the gallery loaded all
+564 images with no horizontal overflow. The delivered `SHA256SUMS` has SHA-256
+`a4deea75e17343590a6264e0e8e92d0a409185a45beb4dbbccfc7e61a2649963`.
+Physical hardware, live provider accounts, fresh hosted CI and consolidated
+user review remain open.
+
 ## R4.3 Desktop focus and sidebar — 2026-12-21
 
 The [review bundle](gnome-native-desktop-check.md) pairs GTK `b680705`

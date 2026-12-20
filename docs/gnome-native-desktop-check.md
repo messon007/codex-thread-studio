@@ -4,12 +4,31 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-desktop-focus-and-sidebar--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-browser-find--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#desktop-focus`. With Studio closed, open a
+Start with `review/index.html#browser-find`. Type a draft and open the
+browser beside it. With focus on the browser page, press Ctrl+F. Use a
+word with several occurrences, then try Enter and Shift+Enter. Check the
+selection on the page, the Aa toggle, an exact trailing space and a term
+with no matches. The arrows should stay in place and become unavailable
+without results. Switch tabs, then return. Escape closes Find and keeps
+the draft. Reopening Find restores its text until you exit the browser.
+
+To repeat with a private loopback page and no model calls, use the
+native worktree on Ubuntu 26.04 with GNOME Shell, python3-gi and AT-SPI.
+The browser workspace phase also uses PipeWire, WirePlumber and GStreamer.
+Set BUNDLE to the release directory.
+
+```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-find
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-find-zh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser
+```
+
+Continue with `review/index.html#desktop-focus`. With Studio closed, open a
 Markdown file from GNOME Files. Press Tab once after Preview appears.
 The caret should enter the document. Close Studio, start it without a
 file and type into the composer. Select part of the draft, then open a

@@ -92,6 +92,7 @@ enum Navigation {
 // bounded set of user-adjusted tables even for very long generated reports.
 #[derive(Clone, Default)]
 struct TableVisit {
+    single_line: bool,
     first: usize,
     scroll: Option<(f64, f64)>,
     widths: HashMap<usize, i32>,
@@ -1986,7 +1987,8 @@ impl Reader {
             }
             let widths = table.widths.borrow();
             let scroll = table.scroll_position();
-            if table.start.get() == 0 && widths.is_empty() && scroll.is_none() {
+            let single_line = table.actions.single_line();
+            if table.start.get() == 0 && widths.is_empty() && scroll.is_none() && !single_line {
                 positions.remove(&id);
                 continue;
             }
@@ -1996,6 +1998,7 @@ impl Reader {
             positions.insert(
                 id,
                 TableVisit {
+                    single_line,
                     first: table.start.get(),
                     scroll,
                     widths: widths.clone(),
@@ -5397,7 +5400,11 @@ fn table_page_start(input: &str, size: usize, total: usize) -> Option<usize> {
     (start < total).then_some(start)
 }
 
+#[path = "reader_table_actions.rs"]
+mod table_actions;
+
 struct TableUi {
+    actions: table_actions::Actions,
     widget: gtk::Box,
     view: gtk::ColumnView,
     rows: gio::ListStore,
@@ -5623,7 +5630,9 @@ impl TableUi {
         toolbar.append(&pager);
         toolbar.append(&menu);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        tools.append(&sql);
+        let query = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        query.append(&sql);
+        toolbar.append(&query);
         toolbar.append(&tools);
         widget.append(&toolbar);
         let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -5642,9 +5651,11 @@ impl TableUi {
             .build();
         let chart = crate::table_chart_ui::View::new(&scroll, true);
         tools.append(&chart.button);
+        let actions = table_actions::Actions::append(&tools, saved_table.single_line);
         widget.append(&chart.stack);
         let layout = crate::table_layout::Layout::new(&view, &scroll);
         let table = Rc::new(Self {
+            actions,
             widget,
             view,
             rows,
@@ -5773,6 +5784,7 @@ impl TableUi {
                 )
             });
         });
+        table.actions.connect(&table);
         table.install_picker(reader);
         table
     }
@@ -5963,6 +5975,7 @@ impl TableUi {
         false
     }
     fn apply(self: &Rc<Self>, page: TablePage) {
+        self.actions.clear();
         if let Some(hit) = page.matched {
             let column = hit.column;
             if let Err(position) = page.columns.binary_search(&column) {
@@ -6035,11 +6048,17 @@ impl TableUi {
                 let original = page.columns[position];
                 let matched_cell = self.matched_cell.clone();
                 let factory = gtk::SignalListItemFactory::new();
-                factory.connect_setup(|_, item| {
+                let table = Rc::downgrade(self);
+                let setup = table.clone();
+                factory.connect_setup(move |_, item| {
                     let item = item.downcast_ref::<gtk::ListItem>().unwrap();
                     // GTK may measure a fixed-width cell between bindings.
                     // Keep its child alive even while its contents change.
-                    item.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+                    let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    if let Some(table) = setup.upgrade() {
+                        table_actions::Actions::setup(&table, item, position, &container);
+                    }
+                    item.set_child(Some(&container));
                 });
                 factory.connect_unbind(|_, item| {
                     let item = item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -6067,6 +6086,7 @@ impl TableUi {
                     }
                     // GTK recycles the cell container across rows and page changes.
                     container.remove_css_class("studio-table-match");
+                    container.remove_css_class("studio-cell-selected");
                     if let Some(cell) = row.get(position) {
                         let selection = matched_cell
                             .borrow()
@@ -6131,13 +6151,18 @@ impl TableUi {
                                 reader.activate_link(uri);
                             }
                         });
-                        let (widget, _) = crate::table_cell::widget_at(
+                        let (widget, label) = crate::table_cell::widget_at(
                             cell,
                             open,
                             Some(configure),
                             images,
                             selection,
                         );
+                        if let Some(table) = table.upgrade() {
+                            table
+                                .actions
+                                .bind(item.position(), position, &container, &label);
+                        }
                         container.append(&widget);
                     }
                 });

@@ -1343,11 +1343,7 @@ fn table(
     toolbar.append(&next);
     let columns_menu = gtk::MenuButton::builder().label("Columns").build();
     toolbar.append(&columns_menu);
-    let wrap = gtk::ToggleButton::builder()
-        .icon_name("format-justify-left-symbolic")
-        .build()
-        .ui_text("tooltip-text", "Wrap table cells");
-    wrap.set_active(state.borrow().wrap);
+    let wrap = crate::table_columns_ui::wrap_button(state.borrow().wrap);
     toolbar.append(&wrap);
     widget.append(&toolbar);
     let rows = gio::ListStore::new::<glib::BoxedAnyObject>();

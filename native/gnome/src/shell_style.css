@@ -75,6 +75,10 @@
     background-color: color-mix(in srgb, var(--accent-bg-color) 17%, var(--view-bg-color));
     box-shadow: inset 3px 0 var(--accent-color);
 }
+.studio-shell .studio-markdown-table .studio-cell-selected {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+}
 .studio-shell .studio-markdown-table label.studio-markdown {
     line-height: 1.3;
 }

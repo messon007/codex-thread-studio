@@ -661,6 +661,12 @@ def inspect(root,bundle):
                         elif (root / 'tree-visit').exists():
                             session_workspace.tree_visit(root, client, TITLES, visible, select, shot, check, keys,
                                 lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        elif (root / 'reader-actions').exists():
+                            import reader_actions
+                            reader_actions.run(root,client,visible,composer,shot,check,
+                                lambda key: select(TITLES[key]),owned,
+                                lambda rect, hover=False: fixture.click_window_rect(
+                                    client,owned,rect,272,monitor=monitor,hover_only=hover))
                         elif (root / 'table-visit').exists():
                             session_workspace.table_visit(root, bundle, client, TITLES, visible, select, composer,
                                                           shot, check, keys, owned, fixture.click_window_rect)
@@ -912,6 +918,7 @@ def main():
     parser.add_argument('--chat-find', action='store_true', help='Check scoped search keys and result navigation beside a document')
     parser.add_argument('--workspace-focus', action='store_true', help='Check keyboard focus after closing a viewer and its parent workspace')
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
+    parser.add_argument('--reader-actions',choices=['light','dark'],help='Check Markdown cell copy and wrapping')
     parser.add_argument('--table-visit', action='store_true', help='Check per-session Markdown table navigation')
     parser.add_argument('--stale-turn', action='store_true', help='Check Stop and Steer after a missed completion')
     parser.add_argument('--session-workspace', action='store_true', help='Check session-local workspace restoration')
@@ -1071,6 +1078,11 @@ sys.exit(1)
     if args.tree_visit:
         args.session_workspace=True
         (root / 'tree-visit').touch()
+    if args.reader_actions:
+        args.session_workspace=True
+        (root / 'reader-actions').write_text(args.reader_actions)
+        prefs = root / 'config/codex-thread-studio/gnome.json'
+        save(prefs, dict(json.loads(prefs.read_text()), theme=args.reader_actions))
     if args.table_visit:
         args.session_workspace=True
         (root / 'table-visit').touch()

@@ -20,6 +20,17 @@ pub fn toolbar() -> adw::WrapBox {
     toolbar
 }
 
+pub fn wrap_button(active: bool) -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::builder()
+        .icon_name("format-justify-left-symbolic")
+        .valign(gtk::Align::Center)
+        .active(active)
+        .build();
+    i18n_ui::bind(&button, "tooltip-text", "Wrap table cells");
+    i18n_ui::accessible_label(&button, "Wrap table cells");
+    button
+}
+
 pub fn row_status(label: &gtk::Label, start: usize, end: usize, total: usize) {
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     label.set_width_chars(11);

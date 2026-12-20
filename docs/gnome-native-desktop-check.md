@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-queue-language--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-model-selection--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#queue-language`. With a paused queue and unsent
+Start with `review/index.html#model-catalog`. Enter a draft, change models
+and switch away from the session and back. Check the draft, model, effort
+and Fast indicator. In a disposable session, use `/status` and copy the
+details. Check long project paths, the last row and selection in both
+languages and with large text. Escape should return to the conversation.
+The gallery uses a synthetic model catalog. Available models and Fast
+support depend on the connected backend.
+
+Continue with `review/index.html#queue-language`. With a paused queue and unsent
 text, switch Settings from English to 简体中文 and back. Check the queue
 count, reason, Resume button and footer. The pending text, draft and provider
 messages should remain verbatim.

@@ -31,6 +31,44 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Model selection — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) pairs GTK `1e5b105`
+with gateway `7832391`. The native model picker omitted entries identified
+only by `id` or `modelID`. On the previous release this also left Fast
+visible for a model with an empty tier list. The picker, composer and
+`/status` now follow the model identity and tier rules in main's
+`ui-src/service-tier.mts` at `7f8241e`. An explicit model change retains
+compatible effort, otherwise selecting a supported default or clearing
+the override. Loading the catalog leaves stored preferences untouched.
+
+Session status uses aligned fields with selectable values. Copy includes
+the localized labels and unmodified values. A fixed height clipped the
+last rows with 20 px interface text. The dialog now sizes to its content
+and scrolls when available space runs out. The captions and values
+share a GTK baseline so mixed Chinese and Latin text aligns on the
+first line of a wrapped value.
+
+On Ubuntu 26.04.1 with a private GNOME Wayland display, run
+`scripts/smoke-gnome-navigation.py BUNDLE --model-catalog` with and
+without `--large-type`. The light and dark runs each passed 19 checks.
+Each verified the actual Standard and Fast requests to an isolated
+provider, draft recovery, English and Chinese clipboard contents, and
+field geometry. The installed bilingual workflow passed. Before the final
+GTK text baseline adjustment, ordinary navigation passed 33 checks and
+the installed supervision workflow passed. Codex CLI 0.174.0 and OpenCode
+1.18.31 made 12 and 10 requests to private loopback models respectively.
+These four reports identify the preceding GTK binary `6f4a3d159d5f`.
+The current GTK SHA-256 starts with `c0f7daa8d648`. See
+`review/model-catalog/` for the checks and eight screenshots. The gallery
+loaded all 537 images at widths of 420 and 1320 px without horizontal
+overflow. All 617 links resolved locally.
+
+The default Rust suite passed 502 tests and the optional reader SDK
+suite passed 507, with four opt-in tests skipped in each. The package
+uses Studio's native reader. The SDK limits below, physical input,
+live accounts, hosted CI and consolidated user review remain open.
+
 ## R4.3 Read-only document links — 2026-12-21
 
 In the optional GTK SDK build, following `#L12` used to display the correct
@@ -60,7 +98,7 @@ and consolidated user review remain open.
 
 ## R4.3 Queue language — 2026-12-21
 
-The [current review bundle](gnome-native-desktop-check.md) pairs GTK
+The previous review bundle paired GTK
 `cd4d670` with gateway `7832391`. Previously a paused queue used a literal
 label for every error. Studio now distinguishes application messages,
 localized messages with a literal detail and unmodified provider errors.

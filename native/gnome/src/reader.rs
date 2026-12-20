@@ -3674,25 +3674,14 @@ impl Reader {
             return;
         }
         let heading = heading.filter(|s| !s.is_empty());
-        #[cfg(feature = "reader-sdk-check")]
-        if self.sdk.is_mounted() && (heading.is_some() || line.is_some()) {
-            if let (Some(root), Some(path)) = (state.root.clone(), state.path.clone()) {
-                drop(state);
-                self.open_target(OpenTarget {
-                    origin: Origin::Link,
-                    root,
-                    path,
-                    line,
-                    heading: heading.map(str::to_owned),
-                    comment: None,
-                });
-            }
-            return;
-        }
         let destination = heading
             .and_then(|name| state.index.as_ref()?.fragment_line(name))
             .or(line);
         drop(state);
+        #[cfg(feature = "reader-sdk-check")]
+        if self.sdk.navigate(heading, line) {
+            return;
+        }
         if let Some(line) = destination {
             // Preview reads the saved revision even when Edit holds a draft.
             // A same-file link must never reopen the document or save that draft.

@@ -90,9 +90,13 @@ def desktop_result(output):
     clipped = sorted(set(re.findall(
         r"Trying to measure (mn-table-[\w-]+) [^\n]*?for width of (\d+), but it needs at least (\d+)",
         log)))
+    bounds = json.loads((workset / "table-bounds.json").read_text())
+    outside = [name for name, rect in bounds.items()
+               if rect["width"] <= 0 or rect["x"] < 0 or rect["x"] + rect["width"] > rect["window"]]
     checks = navigation["assertions"]
     passed = navigation["ok"] and bool(checks) and all(item["passed"] for item in checks)
-    result = dict(ok=passed and not clipped, navigation=passed, checks=len(checks),
+    result = dict(ok=passed and not clipped and not outside, navigation=passed, checks=len(checks),
+                  outsideWindow=outside,
                   tableOverflow=[dict(widget=name, available=int(width), minimum=int(needed))
                                  for name, width, needed in clipped])
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")

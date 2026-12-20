@@ -3,11 +3,50 @@
 use super::*;
 use crate::document::sdk_snapshot::{self, Snapshot};
 
+/// Match Studio's slug and heading-id aliases in document order. Only the
+/// possible repeated base needs a counter, even for a many-page outline.
+pub struct Fragment {
+    name: String,
+    repeat: Option<(String, usize)>,
+    seen: usize,
+}
+
+impl Fragment {
+    pub fn new(name: &str) -> Self {
+        let repeat = name.rsplit_once('-').and_then(|(base, suffix)| {
+            let n = suffix.parse::<usize>().ok()?;
+            (n > 0 && n.to_string() == suffix).then(|| (base.to_owned(), n))
+        });
+        Self {
+            name: name.into(),
+            repeat,
+            seen: 0,
+        }
+    }
+
+    pub fn matches(&mut self, id: usize, label: &str) -> bool {
+        let slug = crate::links::heading_slug(label);
+        if self.name == slug || self.name == format!("heading-{id}") {
+            return true;
+        }
+        if let Some((base, n)) = &self.repeat {
+            if base == &slug {
+                let matched = self.seen == *n;
+                self.seen += 1;
+                return matched;
+            }
+        }
+        false
+    }
+}
+
 pub struct Input {
     pub snapshot: Snapshot,
     pub name: String,
     pub folder: String,
     pub line: usize,
+    pub heading: Option<String>,
+    pub missing_fragment: Box<dyn Fn()>,
     pub source: bool,
     pub chinese: bool,
     pub back_to: Option<String>,
@@ -17,6 +56,8 @@ pub struct Input {
 
 pub trait Mounted {
     fn widget(&self) -> &gtk::Box;
+    /// Navigate within the active read-only grant, even on a missing fragment.
+    fn navigate(&self, heading: Option<&str>, line: Option<usize>);
     /// None while opening, so a second session switch retains the original target.
     fn position(&self) -> Option<(usize, bool)>;
 }
@@ -33,8 +74,15 @@ pub(super) struct Dock {
 }
 
 impl Dock {
-    pub(super) fn is_mounted(&self) -> bool {
-        self.active.borrow().is_some()
+    pub(super) fn navigate(&self, heading: Option<&str>, line: Option<usize>) -> bool {
+        let active = self.active.borrow();
+        let Some(view) = active.as_ref() else {
+            return false;
+        };
+        if heading.is_some() || line.is_some() {
+            view.navigate(heading, line);
+        }
+        true
     }
 
     fn cancel(&self) {
@@ -89,7 +137,7 @@ impl Reader {
             })
     }
 
-    // Heading fragments and saved comments need Studio's precise mapping.
+    // Saved comments need Studio's precise mapping.
     // Secondary readers (e.g. Git Review) never register this factory.
     pub(super) fn open_sdk(self: &Rc<Self>) -> bool {
         let Some(factory) = self.sdk.factory.get() else {
@@ -98,7 +146,6 @@ impl Reader {
         let (root, path, generation) = {
             let state = self.state.borrow();
             if state.initial_comment.is_some()
-                || state.initial_heading.is_some()
                 || state.restore.as_ref().is_some_and(|v| v.mode == Mode::Edit)
             {
                 return false;
@@ -158,9 +205,11 @@ impl Reader {
         {
             (line, source) = (1, false);
         }
+        let heading = state.initial_heading.clone();
         drop(state);
         let weak = Rc::downgrade(self);
         let close = weak.clone();
+        let missing = weak.clone();
         let back_to = self
             .visits
             .borrow()
@@ -174,6 +223,15 @@ impl Reader {
             folder: self.path_label.label().into(),
             line,
             source,
+            heading,
+            missing_fragment: Box::new(move || {
+                if let Some(r) = missing
+                    .upgrade()
+                    .filter(|r| r.state.borrow().generation == generation)
+                {
+                    r.missing_fragment();
+                }
+            }),
             chinese: crate::language::current_locale() == "zh-CN",
             back_to,
             close: Box::new(move || {
@@ -202,5 +260,25 @@ impl Reader {
         self.sdk.revision.replace(revision);
         self.sdk.active.replace(Some(view));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fragment;
+
+    #[test]
+    fn lookup_across_outline_pages_retains_only_matching_duplicates() {
+        let mut target = Fragment::new("验证-steps-1");
+        assert!(!target.matches(1, "验证 Steps!"));
+        for i in 2..300 {
+            assert!(!target.matches(i, "Other heading"));
+        }
+        assert!(target.matches(300, "验证 Steps"));
+        assert!(Fragment::new("heading-300").matches(300, "Other"));
+        assert!(Fragment::new("part-1").matches(1, "Part-1"));
+        let mut literal = Fragment::new("part-01");
+        assert!(!literal.matches(1, "Part"));
+        assert!(!literal.matches(2, "Part"));
     }
 }

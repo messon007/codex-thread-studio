@@ -22,6 +22,13 @@ labels with -1, -2 and later suffixes, and heading IDs. A missing heading
 shows a notice. The reader can also follow a line reference such as #L12.
 A link to an anchor in the saved Preview leaves in-memory edits untouched.
 
+The optional [GTK widget check](design/gnome/marknoria-sdk-review.md)
+uses ordinary clicks on SDK links. Local anchors stay on the original
+read-only snapshot even if the file on disk changes. The widget resolves
+line numbers directly. Studio matches names against the worker's paged
+outline in document order. Following a link to a different Markdown file
+creates a new read-only grant and one Back action.
+
 Back and reload restore the source location only for a matching revision.
 Wheel scrolling may leave the insertion mark far outside the viewport.
 The reader uses a visible caret or samples a line near the top of the view.

@@ -259,7 +259,7 @@ mod reader;
 mod reader_frame;
 #[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
 pub mod sdk_host {
-    pub use crate::reader::sdk::{Factory, Input, Mounted};
+    pub use crate::reader::sdk::{Factory, Fragment, Input, Mounted};
     pub fn run(factory: Factory) -> gtk::glib::ExitCode {
         crate::run_math_worker_if_requested();
         crate::app::run(Some(factory))

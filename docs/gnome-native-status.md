@@ -31,6 +31,33 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Read-only document links — 2026-12-21
+
+In the optional GTK SDK build, following `#L12` used to display the correct
+line while replacing the read-only widget with an editable reader. The
+[SDK navigation checks](design/gnome/marknoria-sdk-review.md) now verify
+the original grant, mode, position and return action. A same-file link
+keeps its immutable content after an external change. A link into a
+second document finds a duplicate heading on the second outline page and
+returns to the original line. Missing headings preserve the current view.
+
+On an isolated Ubuntu 26.04.1 GNOME Wayland display the unmodified SDK
+passed 23 navigation checks. The overall result failed because Copy and
+Wrap fell outside the window. The geometry check also caught both with
+an empty GTK log. The temporary experiment passed 25 checks including
+opening and closing a copy of the 15,393,870-byte report. Its original
+checksum stayed unchanged. The experiment remains outside the release.
+
+The native suite passed 500 tests with the default features and 505 with
+`reader-sdk-check`. Each skipped four opt-in tests. Rust formatting,
+catalog generation checks and installer verification passed. The optimized
+review package still uses Studio's native reader. Its English light and
+Chinese dark visits exercised same-file and cross-file links, Back, source
+scrolling, unsaved edits and undo. The local reports are under
+`/media/rui/studio-native-quality-build/tmp/r43-sdk-navigation-dec21/`
+in `visits` and `visits-zh`. Physical input, real account use, hosted CI
+and consolidated user review remain open.
+
 ## R4.3 Queue language — 2026-12-21
 
 The [current review bundle](gnome-native-desktop-check.md) pairs GTK

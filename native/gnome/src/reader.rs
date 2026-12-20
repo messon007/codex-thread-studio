@@ -1049,6 +1049,7 @@ impl Reader {
             .build();
         let (source_view, source_line) = text_view(false);
         let (edit_view, edit_line) = text_view(true);
+        bind_source_names(&source_view, &edit_view);
         let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
         stack.add_named(&preview_scroll, Some("preview"));
         // Never remap the previous file or source page while waiting on the
@@ -4943,6 +4944,13 @@ fn rich(markup: &str) -> gtk::Label {
     label.set_markup(markup);
     crate::appearance_ui::watch_inline_label(&label);
     label
+}
+
+// Only the document pair shares these names. Query inputs, results and
+// structured previews also use GtkSourceView and have their own labels.
+pub(crate) fn bind_source_names(source: &sourceview::View, editor: &sourceview::View) {
+    crate::i18n_ui::accessible_label(source, "Document source");
+    crate::i18n_ui::accessible_label(editor, "Source editor");
 }
 
 pub(crate) fn text_view(editable: bool) -> (sourceview::View, Rc<Cell<usize>>) {

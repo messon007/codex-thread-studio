@@ -115,6 +115,7 @@ impl Editor {
             toolbar.append(widget);
         }
         let (view, line) = crate::reader::text_view(true);
+        crate::reader::bind_source_names(source, &view);
         let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
         for (view, name) in [(source, "source"), (&view, "edit")] {
             stack.add_named(

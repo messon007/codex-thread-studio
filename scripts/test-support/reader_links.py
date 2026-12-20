@@ -15,6 +15,7 @@ NOTES = '# Verification\n\n## Details\n\nEarlier checks.\n\n## Details\n\nReleas
 
 def check(root, bundle, client, owned, keys, focus, shot, composer, click, chinese):
     labels = {
+        'Document source': '文档源码', 'Source editor': '源码编辑器',
         'Back to index.md': '返回 index.md', 'Preview': '预览', 'Edit': '编辑', 'Source': '源码',
         'Close document': '关闭文档', 'Reload saved document': '重新加载已保存的文档',
         'Unsaved': '未保存', 'Cancel': '取消', 'Discard': '放弃', 'Save': '保存',
@@ -229,6 +230,8 @@ def check(root, bundle, client, owned, keys, focus, shot, composer, click, chine
     raw = client.wait('source chapters', lambda: client.find(lambda n: n.get_role_name() == 'text'
                       and client.showing(n) and client.contents(n) == source))
     time.sleep(.35)
+    assert raw.get_name() == tr('Document source'), raw.get_name()
+    observed('sourceName', raw.get_name())
     start = text.get_character_extents(raw.get_text_iface(), 4, coords)
     click(client, owned, start, 272)
     mark = caret(raw)
@@ -286,6 +289,8 @@ def check(root, bundle, client, owned, keys, focus, shot, composer, click, chine
     edit = client.wait('edit at clicked line', lambda: client.find(lambda n:
         n.get_role_name() == 'text' and client.showing(n) and n.get_state_set().contains(role.EDITABLE)
         and client.contents(n) == expected_page))
+    assert edit.get_name() == tr('Source editor'), edit.get_name()
+    observed('editorName', edit.get_name())
     saved = client.contents(edit)
     offset = saved.index('\n') + 1
     assert text.set_caret_offset(edit.get_text_iface(), offset)

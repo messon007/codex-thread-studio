@@ -183,6 +183,38 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         shell_results.update(realOrca=True,silentSpeechModule=True,orcaComposerAnnouncement=True,
             orcaNamedMenuAnnouncement=True,keyboardSettingsActivation=True,keyboardSettingsDismissal=True)
 
+    def assistive_reader(client, mode, expected, editable):
+        # Ask for the actual document text surface. Mode controls are also
+        # named, but hearing a toggle does not identify the focused buffer.
+        states = client.api.StateType
+        view = client.wait('document text in ' + mode, lambda: client.find(lambda n:
+            n.get_role_name() == 'text' and client.showing(n)
+            and n.get_state_set().contains(states.EDITABLE) == editable
+            and 'Original source with spaces and symbols.' in (client.contents(n) or '')))
+        def focused():
+            view.clear_cache()
+            return view.get_state_set().contains(states.FOCUSED)
+        # Exercise a fresh focus event even if the mode switch focused the view.
+        if focused():
+            keys([0xffe3, 0xff09])
+            until('leave ' + mode, lambda: not focused())
+        offset = orca_debug.stat().st_size
+        for _ in range(80):
+            if focused():
+                break
+            current = client.find(lambda n: n.get_state_set().contains(states.FOCUSED))
+            offset = orca_debug.stat().st_size
+            keys([0xffe3, 0xff09] if current and current.get_role_name() == 'text' else [0xff09])
+        until('keyboard focus on ' + mode, focused, seconds=3)
+        def announced():
+            with orca_debug.open('rb') as log:
+                log.seek(offset)
+                return any(b'SPEECH OUTPUT:' in line and expected.encode() in line for line in log)
+        heard = until('Orca announces ' + mode, announced, seconds=5) if view.get_name() == expected else False
+        shell_results.setdefault('readerSpeech', {})[mode] = dict(
+            name=view.get_name(), editable=editable, keyboardFocus=True, announced=heard)
+        (root/'reader-speech.json').write_text(json.dumps(shell_results['readerSpeech'], indent=2))
+
     def notification_controls(client, composer):
         def active():
             return client.find(lambda n:n.get_role_name()=='frame' and n.get_state_set().contains(client.api.StateType.ACTIVE))
@@ -311,8 +343,17 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         client.reading_mode('Source')
         client.wait('exact original Source', lambda: client.find(lambda n:
             client.showing(n) and n.get_role_name() == 'text' and client.contents(n) == SOURCE))
+        if orca_debug is not None:
+            leave_overview()
+            owned.focus_only_window()
+            assistive_reader(client, 'Source', 'Document source', False)
+            client.reading_mode('Edit')
+            assistive_reader(client, 'Edit', 'Source editor', True)
         client.reading_mode('Preview')
         client.wait('Preview restored', lambda: client.contains_text('Desktop activation document 中文😀'))
+        if orca_debug is not None:
+            assistive_reader(client, 'Preview', 'Preview', False)
+            assert all(v['announced'] for v in shell_results['readerSpeech'].values()), shell_results['readerSpeech']
         phases.append(dict(coldOpen=True, serviceMode=True, readyMs=ready_ms, exactSource=True,
             previewSourceSwitch=True, pid=second.pid))
         providers = provider_ids()

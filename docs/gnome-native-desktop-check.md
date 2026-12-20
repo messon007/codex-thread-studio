@@ -4,12 +4,29 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-reader-frame--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-markdown-table-actions--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#reader-frame`. Open the same conversation
+Start with `review/index.html#table-actions`. Open a Markdown table with
+a long cell, select it and click Copy. Check the text beyond the excerpt.
+Turn off Wrap and try paging, switching to Source and returning to the
+session. Restore Wrap and drag a column edge. Check that the row height
+follows the text. In Chart, Copy and Wrap should be insensitive. Repeat
+at large type and check the group stays visible beside a conversation.
+
+For isolated automation on an Ubuntu 26.04 GNOME host, set `bundle` to the
+extracted directory and run these commands from the repository.
+
+```sh
+python3 scripts/smoke-gnome-navigation.py "$bundle" --reader-actions dark
+python3 scripts/smoke-gnome-navigation.py "$bundle" --reader-actions light --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --table-visit --large-type
+python3 scripts/smoke-gnome-navigation.py "$bundle" --type-profile zh
+```
+
+Continue with `review/index.html#reader-frame`. Open the same conversation
 beside a Markdown document. In high contrast, check for a gap between the
 table and the code block, including the rounded corners. Tab across the
 controls and check the focus ring. Return to a source search after switching

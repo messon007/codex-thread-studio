@@ -31,6 +31,66 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Markdown table actions — 2026-12-21
+
+The [desktop review](gnome-native-desktop-check.md) starts with the
+production GTK reader at `08c7dff`. It uses Studio's existing MarkNoria
+data and native page model. Copy reads the selected cell's complete plain
+text. A long cell still has a bounded preview and a paged full-text dialog.
+The reader shares its Wrap control with chat. Wrap follows the table across
+pages, Source and session changes. Selection clears when a page is replaced.
+A new file revision starts with fresh state. The separate GTK SDK build
+still needs the narrow-toolbar fix described below.
+
+Four private GNOME Shell runs passed 58 checks. They covered a real pointer
+drag at both font sizes, full Unicode clipboard equality, the row height
+after reflow, chart availability, restored drafts, a 101-row table and
+Chinese high contrast. An early large-type fixture waited for a third row
+that could be below the viewport. The final check waits for the first row
+and the Wrap control, then measures the row after each action. All 20 chat
+table and code checks passed. The interface run captured 20 screens.
+The review page includes ten new screenshots from generated fixtures only.
+
+The installed application opened a private copy of the 15,393,870-byte report.
+The full-cell dialog at line 1812, column 2 copied all 215,284 bytes.
+Both 32 MiB LF and CRLF documents passed TOC jumps to line 19818, table
+search, column filtering, paging and explicit paged saves. The full run
+observed 5,259 ms for the report including startup and draft entry,
+then 819 and 622 ms for the generated files in the running application.
+Peak sampled RSS was 372,496 KiB for GTK and 73,596 KiB for the gateway.
+These are process totals. No Web content process or model turn was observed.
+
+The first observation was slower than the preceding review build. To
+check repeatability, we alternated installed launches with fresh profiles
+and the same report. Times are milliseconds from process launch to AT-SPI
+confirmation of both a typed draft and Preview. They exclude installation.
+
+| Profile and installation | Previous GTK | Current GTK |
+| --- | --- | --- |
+| External disk, previous first in each pair | 4592 / 4855 / 7010 | 5605 / 5669 / 6710 |
+| tmpfs, matched runtime, current first in pairs 1 and 3 | 2542 / 2403 / 2383 | 2615 / 2210 / 2600 |
+
+The new median was 814 ms higher on disk and 197 ms higher on tmpfs.
+Each comparison included a faster new run. This small sample does not
+isolate a cause. On tmpfs the time from draft entry to Preview was
+394–406 ms on the current build and 414–436 ms previously. Opening the
+report via the desktop entry after startup took 549 ms on disk in one run.
+The raw observations are in `review/table-actions/opening.json` and
+`review/table-actions/matched-tmpfs.json`.
+
+The 497 default tests passed. Of four opt-in tests, two diagram tests and
+the Mermaid queue check ran separately. The public HTTPS test was skipped.
+Four SDK snapshot tests, formatting, translation checks, Clippy, bundle
+verification and installation checks passed. The release compiler emitted
+154 warnings. Tests used Ubuntu 26.04.1 virtual Wayland displays and private
+providers. Physical display, GPU, input, live accounts, fresh hosted CI
+and consolidated user acceptance remain open. Web main stays at `7f8241e`.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `5f7ceb1040ab5deda99e4b06af0b9129bcc10e01116b2d5fefdd73ab37af261a` |
+| SHA256SUMS | `5fde51572b3c978c54aa00a5afb6525e3a0962845286786083c1537bc3258945` |
+
 ## R4.3 GTK reader in the full desktop — 2026-12-21
 
 At `12b8e11`, the optional SDK build can run the actual GTK application
@@ -57,7 +117,7 @@ remain open.
 
 The [review bundle](gnome-native-desktop-check.md#start-on-the-build-machine)
 is an optimized native application for Ubuntu 26.04 GNOME Wayland.
-Open `review/index.html#reader-frame` for the latest seven images and
+Open `review/index.html#reader-frame` for the seven images from that build and
 `review/reader-frame/` for the reports. The [cold launch](#r43-cold-document-open--2026-12-20)
 and older sets remain individually identified.
 

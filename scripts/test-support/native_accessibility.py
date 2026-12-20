@@ -97,16 +97,20 @@ class Client:
         assert self.api.Selection.select_child(parent.get_selection_iface(), index)
 
     def reading_mode(self, name, menu='Reading mode'):
-        def control(label):
+        def control(label, parent=None):
             return self.find(lambda n: self.showing(n) and n.get_name() == label
-                             and n.get_role_name() == 'toggle button' and self.sensitive(n))
+                             and n.get_role_name() == 'toggle button' and self.sensitive(n)
+                             and (parent is None or self.within(n, parent)))
 
         compact = control(menu)
+        # A diagram in the document can also have a toggle named Source.
+        # Only use the mode menu's children while its popover is open.
+        parent = compact.get_parent() if compact else None
         if compact:
             self.click(menu)
-        self.activate(self.wait('reader mode ' + name, lambda: control(name)))
+        self.activate(self.wait('reader mode ' + name, lambda: control(name, parent)))
         if compact:
-            self.wait('reader menu dismissed', lambda: not control(name) or not control(menu))
+            self.wait('reader menu dismissed', lambda: not control(name, parent) or not control(menu))
             # Wait out the popover close transition before sending more keys
             # to the document or window. A closing popup can still own the seat.
             time.sleep(.3)

@@ -142,15 +142,6 @@ def exercise_native_displays(displays,root,client,composer,draft,keys,open_docum
             compact=client.find(lambda n:n.get_name()=='Reading mode' and client.showing(n) and n.get_role_name() in ('button','toggle button'))
             mode_names=['Reading mode'] if compact else ['Source','Preview']
             controls={name:bounds(control(name)) for name in ['Main menu','Close document',*mode_names]}
-            def mode(name):
-                # The diagram inspector has another Source action. In compact
-                # mode select only the entry in the open mode popover.
-                if compact:
-                    client.click('Reading mode')
-                    menu=client.wait('reading modes',lambda:client.find(lambda n:n.get_role_name()=='button' and n.get_name()=='Preview' and client.showing(n)))
-                    client.click(name,parent=menu.get_parent())
-                else:
-                    client.activate(client.wait(name,lambda:client.find(lambda n:n.get_name()==name and n.get_role_name()=='toggle button' and client.showing(n))))
             split=client.find(lambda n:n.get_name()=='Send' and client.showing(n)) is not None
             assert split, ('The central conversation must remain available',box,scales,index)
             controls['Send']=bounds(control('Send'))
@@ -159,9 +150,9 @@ def exercise_native_displays(displays,root,client,composer,draft,keys,open_docum
                 assert b['width']>0 and b['height']>0,(name,b)
                 assert b['x']>=box['x']-1 and b['y']>=box['y']-1 and b['x']+b['width']<=box['x']+box['width']+1 and b['y']+b['height']<=box['y']+box['height']+1,('Clipped native control',name,b,box,scales,index)
             assert client.contents(composer)==draft
-            mode('Source')
+            client.reading_mode('Source')
             client.wait('exact scaling source',lambda:client.find(lambda n:n.get_role_name()=='text' and client.showing(n) and client.contents(n)==DISPLAY_SOURCE))
-            mode('Preview')
+            client.reading_mode('Preview')
             client.wait('scaling Preview ready',lambda:client.find(lambda n:n.get_name()=='Inspect math diagram' and n.get_role_name()=='button' and client.showing(n)))
             reading_image=screenshot()
             client.click('Main menu')

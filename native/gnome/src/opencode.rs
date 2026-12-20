@@ -1,5 +1,5 @@
 //! OpenCode HTTP/SSE adapter into the shared native conversation presentation.
-//! Only server status events/status snapshots determine completion. Never send
+//! Only server session events and status snapshots determine completion. Never send
 //! a client-created OpenCode message ID or infer idle from an assistant message.
 use crate::{
     gateway::Api,
@@ -35,7 +35,6 @@ struct Projection {
     message_turns: HashMap<String, String>,
     latest_turns: HashMap<String, String>,
     parts: HashSet<String>,
-    status: HashMap<String, (u64, Value)>,
     changed: HashMap<String, u64>,
 }
 type Shared = Arc<Mutex<Projection>>;
@@ -460,11 +459,16 @@ pub(crate) async fn catalog(api: &Api, cursor: Option<&str>) -> Result<Value, St
     })
     .await
 }
-fn running(status: &Value) -> bool {
-    matches!(
-        status.as_str().unwrap_or_else(|| text(status, "type")),
-        "busy" | "retry" | "running"
-    )
+// OpenCode's status endpoint and event stream use both string and object
+// forms. An absent status in a history snapshot means idle. Unknown event
+// types, on the other hand, must not end a running turn.
+fn turn_status(status: &Value) -> Option<&'static str> {
+    match status.as_str().unwrap_or_else(|| text(status, "type")) {
+        "busy" | "active" | "retry" | "running" => Some("inProgress"),
+        "idle" => Some("completed"),
+        "error" | "failed" => Some("failed"),
+        _ => None,
+    }
 }
 fn fork_body(params: &Value) -> Value {
     match params["lastTurnId"].as_str().filter(|id| !id.is_empty()) {
@@ -969,7 +973,8 @@ fn history(state: &mut Projection, session: &Value, messages: &Value, status: &V
     if last_user.is_empty() {
         last_user = format!("opencode-{}", text(session, "id"));
     }
-    thread["turns"] = json!([{"id":last_user,"status":if running(status){"inProgress"}else{"completed"},"items":items}]);
+    thread["turns"] =
+        json!([{"id":last_user,"status":turn_status(status).unwrap_or("completed"),"items":items}]);
     thread
 }
 
@@ -988,11 +993,9 @@ fn normalize_event(state: &mut Projection, event: Value) -> Vec<Value> {
     if state.parts.len() > 4096 {
         state.parts.clear();
     }
-    if state.status.len() > 2048 {
-        state.status.clear();
-    }
     let session = properties["sessionID"]
         .as_str()
+        .or_else(|| properties["sessionId"].as_str())
         .or(properties
             .pointer("/info/sessionID")
             .and_then(Value::as_str))
@@ -1108,33 +1111,46 @@ fn normalize_event(state: &mut Projection, event: Value) -> Vec<Value> {
             ));
             values
         }
-        "session.status" | "session.idle" => {
-            let status = if kind == "session.idle" {
-                json!({"type":"idle"})
-            } else {
-                properties["status"].clone()
+        "session.status" | "session.idle" | "session.error" => {
+            if session.is_empty() {
+                return Vec::new();
+            }
+            let outcome = match kind {
+                "session.idle" => "completed",
+                "session.error" => "failed",
+                _ => match turn_status(&properties["status"]) {
+                    Some(status) => status,
+                    None => return Vec::new(),
+                },
             };
-            state
-                .status
-                .insert(session.into(), (state.sequence, status.clone()));
-            if running(&status) {
-                vec![notification(
+            if outcome == "inProgress" {
+                return vec![notification(
                     "turn/started",
                     json!({"threadId":session,"turn":{"id":format!("opencode-{session}")}}),
-                )]
-            } else if status == "idle" || status["type"] == "idle" {
-                vec![notification("turn/completed", json!({"threadId":session}))]
-            } else {
-                Vec::new()
+                )];
             }
+            // OpenCode can terminate with session.error alone. Complete the
+            // same ID-less lifecycle as idle so every observer sees failure
+            // before it considers the next queued message.
+            let mut params = json!({"threadId":session,"turn":{"status":outcome}});
+            if outcome == "failed" {
+                if let Some(message) = properties
+                    .pointer("/error/data/message")
+                    .or_else(|| properties.pointer("/error/message"))
+                    .or_else(|| properties.pointer("/status/error/data/message"))
+                    .or_else(|| properties.pointer("/status/error/message"))
+                    .or_else(|| properties.pointer("/status/message"))
+                    .and_then(Value::as_str)
+                    .filter(|message| !message.is_empty())
+                {
+                    params["turn"]["error"] = json!({"message":message});
+                }
+            }
+            vec![notification("turn/completed", params)]
         }
         "session.diff" => vec![notification(
             "turn/diff/updated",
             json!({"threadId":session,"diff":properties["diff"].as_str().map(str::to_owned).unwrap_or_else(|| serde_json::to_string_pretty(properties.get("diff").unwrap_or(properties)).unwrap_or_default())}),
-        )],
-        "session.error" => vec![notification(
-            "error",
-            json!({"threadId":session,"error":{"message":properties.pointer("/error/data/message").or(properties.pointer("/error/message")).and_then(Value::as_str).unwrap_or("OpenCode session failed")}}),
         )],
         "permission.asked" | "question.asked" => {
             let kind = if kind == "permission.asked" {
@@ -1568,7 +1584,6 @@ mod tests {
             .unwrap()
             .text
             .contains("中文.md"));
-        assert!(state.status.is_empty());
     }
     #[test]
     fn image_only_prompts_match_server_identity_without_ignoring_attachments() {
@@ -1695,6 +1710,51 @@ mod tests {
         assert_eq!(events[0]["params"]["turnId"], "u1");
     }
     #[test]
+    fn session_failure_is_terminal_without_idle_and_does_not_finish_another_session() {
+        let mut state = Projection::default();
+        for id in ["s", "other"] {
+            let busy = normalize_event(
+                &mut state,
+                json!({"type":"session.status","properties":{"sessionID":id,"status":"active"}}),
+            );
+            assert_eq!(busy[0]["method"], "turn/started");
+        }
+        let failed = normalize_event(
+            &mut state,
+            json!({"payload":{"type":"session.error","properties":{"sessionId":"s","error":{"data":{"message":"中文 failure"}}}}}),
+        );
+        assert_eq!(
+            failed,
+            vec![
+                json!({"method":"turn/completed","params":{"threadId":"s","turn":{"status":"failed","error":{"message":"中文 failure"}}}})
+            ]
+        );
+        for (kind, props) in [
+            ("session.error", json!({})),
+            (
+                "session.status",
+                json!({"sessionID":"other","status":"unknown"}),
+            ),
+        ] {
+            assert!(
+                normalize_event(&mut state, json!({"type":kind,"properties":props})).is_empty()
+            );
+        }
+        for status in [json!("error"), json!({"type":"failed"})] {
+            let result = normalize_event(
+                &mut state,
+                json!({"type":"session.status","properties":{"sessionID":"other","status":status}}),
+            );
+            assert_eq!(
+                result[0].pointer("/params/turn/status"),
+                Some(&json!("failed"))
+            );
+            let snapshot = history(&mut state, &json!({"id":"other"}), &json!([]), &status);
+            assert_eq!(snapshot["turns"][0]["status"], "failed");
+        }
+    }
+
+    #[test]
     fn assistant_completion_does_not_invent_idle() {
         let mut state = Projection::default();
         let busy = normalize_event(
@@ -1711,8 +1771,8 @@ mod tests {
             &mut state,
             json!({"type":"message.part.updated","properties":{"part":{"id":"p","sessionID":"s","messageID":"a","type":"text","text":"done"}}}),
         );
+        assert_eq!(part.len(), 1);
         assert_eq!(part[0]["method"], "item/completed");
-        assert!(running(&state.status["s"].1));
         let idle = normalize_event(
             &mut state,
             json!({"type":"session.idle","properties":{"sessionID":"s"}}),

@@ -126,9 +126,12 @@ def native_case(bundle, root, backend):
             return client.wait('backend composer', lambda: client.find(lambda n:
                 n.get_role_name() == 'text' and n.get_name().startswith('Write a message.')))
 
-        def usable_send():
-            return client.find(lambda n: n.get_name() == 'Send' and n.get_role_name() == 'button'
+        def button(label):
+            return client.find(lambda n: n.get_name() == label and n.get_role_name() == 'button'
                                and client.showing(n) and client.sensitive(n))
+
+        def usable_send():
+            return button('Send') and not button('Stop')
 
         def start(prompt):
             before = len(requests())
@@ -167,6 +170,114 @@ def native_case(bundle, root, backend):
             assert client.contents(composer()) == ''
             return prefix + '中文😀'
 
+        def refresh():
+            client.click('Main menu')
+            menu = client.wait('session actions', lambda: client.find(lambda n:
+                n.get_role_name() == 'menu' and client.showing(n)))
+            client.click('Refresh sessions', parent=menu)
+            client.wait('session actions dismissed', lambda: not client.find(lambda n:
+                        n == menu and client.showing(n)))
+
+        def queue_across_refresh():
+            # Observe a turn started by a *different* client of the same
+            # private daemon. OpenCode uses Studio's own server process.
+            external = backend == 'codex'
+            before = len(requests())
+            prompt = 'Concurrent CLI request 中文😀' if external else 'Busy during native refresh 中文😀'
+            queued = 'Automatic follow-up after refresh 中文😀'
+            draft = 'Keep this unrelated draft after refresh 中文😀 '
+            gate = root / f'hold-reply-{before + 1}'
+            gate.touch(exist_ok=False)
+            try:
+                if external:
+                    client.edit(composer(), draft)
+                    subprocess.run([os.environ['STUDIO_CODEX_BIN'], 'queue', '--thread', ready['threadId'],
+                                    '--message', prompt, '--resume'], env=env, cwd=ready['work'],
+                                   stdout=node_log, stderr=node_log, check=True, timeout=20)
+                    client.wait('external CLI turn active', lambda: button('Stop'), seconds=15)
+                    client.wait('external streamed reply', lambda: client.contains_text(
+                        f'{reply_prefix} {before + 1}'))
+                    assert client.contents(composer()) == draft
+                else:
+                    start(prompt)
+                    client.wait('busy empty composer', lambda: client.contents(composer()) == '')
+                check_request(before, prompt)
+                client.edit(composer(), queued)
+                client.click('Queue')
+                client.wait('follow-up saved before refresh', lambda: button('Pause')
+                            and client.contains_text(queued) and client.contents(composer()) == '')
+                client.edit(composer(), draft)
+                refresh()
+                client.wait('busy refreshed queue', lambda: button('Stop') and button('Pause')
+                            and client.find(lambda n: n.get_role_name() == 'combo box' and client.showing(n) and client.sensitive(n))
+                            and client.contains_text(queued) and client.contents(composer()) == draft)
+                assert len(requests()) == before + 1, 'Refresh replayed or sent a message early'
+            finally:
+                gate.unlink(missing_ok=True)
+            client.wait('automatic follow-up reply', lambda: client.contains_text(
+                f'{reply_prefix} {before + 2} 中文😀'), seconds=20)
+            client.wait('idle after automatic follow-up', lambda: usable_send()
+                        and not button('Pause') and not button('Resume'))
+            check_request(before + 1, queued)
+            assert client.contents(composer()) == draft, 'Automatic queue consumed the draft'
+
+        def steer_live_turn():
+            original = 'Steer this live request 中文😀'
+            follow_up = 'Additional steering input 中文😀'
+            draft = 'Keep after Steer 中文😀 '
+            gate = root / f'hold-reply-{len(requests()) + 1}'
+            gate.touch(exist_ok=False)
+            try:
+                before, _ = start(original)
+                check_request(before, original)
+                client.wait('steer available', lambda: button('Steer') and client.contents(composer()) == '')
+                client.edit(composer(), follow_up)
+                client.click('Steer')
+                client.wait('steer acknowledged', lambda: client.contents(composer()) == '')
+                client.edit(composer(), draft)
+            finally:
+                gate.unlink(missing_ok=True)
+            client.wait('steered response', lambda: client.contains_text(
+                f'{reply_prefix} {before + 2} 中文😀'))
+            client.wait('idle after steer', usable_send)
+            check_request(before + 1, follow_up)
+            assert client.contents(composer()) == draft
+
+        def paused_restart():
+            nonlocal client, child
+            original = 'Finish while the queue is paused 中文😀'
+            follow_up = 'Paused across restart 中文😀'
+            draft = 'Fresh draft before Resume 中文😀 '
+            gate = root / f'hold-reply-{len(requests()) + 1}'
+            gate.touch(exist_ok=False)
+            try:
+                before, prefix = start(original)
+                check_request(before, original)
+                client.wait('message sent before Pause', lambda: client.contents(composer()) == '')
+                client.edit(composer(), follow_up)
+                client.click('Queue')
+                client.wait('stored before Pause', lambda: button('Pause')
+                            and client.contents(composer()) == '' and client.contains_text(follow_up))
+                client.click('Pause')
+                client.wait('paused while streaming', lambda: button('Resume') and button('Stop'))
+            finally:
+                gate.unlink(missing_ok=True)
+            client.wait('paused after completion', lambda: button('Resume') and usable_send()
+                        and client.contains_text(prefix + '中文😀'))
+            assert len(requests()) == before + 1
+            close(child)
+            child, client = launch('paused-restart')
+            client.wait('restored queue with history', lambda: button('Resume') and usable_send()
+                        and client.contains_text(prefix + '中文😀') and client.contains_text(follow_up))
+            assert len(requests()) == before + 1, 'Restart dispatched a paused message'
+            client.edit(composer(), draft)
+            client.click('Resume')
+            client.wait('explicit resumption after restart', lambda: usable_send()
+                        and not button('Resume') and not button('Pause')
+                        and client.contains_text(f'{reply_prefix} {before + 2} 中文😀'))
+            check_request(before + 1, follow_up)
+            assert client.contents(composer()) == draft
+
         def interrupt_and_resume():
             # The reply must still be in progress when Stop is clicked. Hold
             # only its final SSE chunk, without delaying other model requests.
@@ -175,10 +286,6 @@ def native_case(bundle, root, backend):
             draft = 'Unsent during Stop and Resume 中文😀 '
             gate = root / f'hold-reply-{len(requests()) + 1}'
             gate.touch(exist_ok=False)
-
-            def button(label):
-                return client.find(lambda n: n.get_name() == label and n.get_role_name() == 'button'
-                                   and client.showing(n) and client.sensitive(n))
 
             try:
                 before, prefix = start(prompt)
@@ -248,14 +355,10 @@ def native_case(bundle, root, backend):
         second = send('Second native request without manual Stop 中文😀')
         draft = 'Preserved draft while refreshing real backend 中文😀 '
         client.edit(composer(), draft)
-        client.click('Main menu')
-        menu = client.wait('session actions', lambda: client.find(lambda n:
-            n.get_role_name() == 'menu' and client.showing(n)))
-        client.click('Refresh sessions', parent=menu)
-        client.wait('session actions dismissed', lambda: not client.find(lambda n:
-            n == menu and client.showing(n)))
+        refresh()
         client.wait('refreshed exact history', lambda: client.contains_text(second))
         client.wait('refreshed composer', lambda: client.contents(composer()) == draft)
+        queue_across_refresh()
         count = len(requests())
         close(child)
         child, client = launch('restart')
@@ -263,12 +366,17 @@ def native_case(bundle, root, backend):
         client.wait('restarted idle composer', usable_send)
         assert len(requests()) == count, 'Restart replayed a model request'
         interrupt_and_resume()
+        paused_restart()
+        if backend == 'codex':
+            steer_live_turn()
         third = send('After native restart 中文😀')
         close(child)
         result = dict(ok=True, installedPair=True, gatewayOverride=False, applicationHooks=False,
                       realProvider=backend, providerVersion=ready['version'], externalModel=False, privateNetwork=True,
                       baselineWebAdapter=backend == 'opencode', seededByCLI=backend == 'codex', seedHistory=True, liveSse=True,
                       consecutiveTurnsWithoutStop=True, draftAcrossRefresh=True,
+                      externalCliTurn=backend == 'codex', activeRefresh=True, automaticFollowUp=True,
+                      manualPauseAcrossRestart=True, steerLiveTurn=backend == 'codex',
                       stopDuringStream=True, stopPausesQueue=True, resumeExactlyOnce=True,
                       preservedDraftAcrossStopAndResume=True, manualSendAfterResume=True,
                       restartHistory=True, restartNoReplay=True, modelRequests=len(requests()),

@@ -319,7 +319,13 @@ impl Entry {
                     self.pause("Previous turn did not complete normally");
                 }
                 if let Some(flight) = &mut self.flight {
-                    if flight.turn.as_deref() == Some(turn) || turn.is_empty() && was_active {
+                    // A failed OpenCode request can terminate before a busy
+                    // notification. Still wait for the HTTP acknowledgement
+                    // and durable dequeue. A stray idle alone cannot release it.
+                    if flight.turn.as_deref() == Some(turn)
+                        || turn.is_empty()
+                            && (was_active || self.context.kind == "opencode" && status == "failed")
+                    {
                         flight.completed = true;
                     }
                 }
@@ -546,6 +552,31 @@ mod tests {
         assert!(entry.active);
         assert!(!entry.can_prepare());
     }
+    #[test]
+    fn opencode_failure_before_busy_settles_only_after_ack_and_storage() {
+        let mut entry = entry();
+        entry.context.kind = "opencode".into();
+        entry.active = false;
+        entry.flight = Some(Flight {
+            id: "one".into(),
+            generation: 3,
+            turn: None,
+            completed: false,
+            acknowledged: false,
+            persisted: false,
+        });
+        entry.observe("turn/completed", &json!({"turn":{"status":"completed"}}));
+        assert!(!entry.flight.as_ref().unwrap().completed);
+        entry.observe("turn/completed", &json!({"turn":{"status":"failed"}}));
+        assert!(entry.paused && !entry.active && entry.flight.as_ref().unwrap().completed);
+        entry.flight.as_mut().unwrap().acknowledged = true;
+        entry.store(2, vec![message("two")], None, true).unwrap();
+        assert!(entry.flight.is_some());
+        entry.stored(2, Ok(()));
+        assert!(entry.flight.is_none() && entry.paused && !entry.can_prepare());
+        assert_eq!(entry.messages[0].id, "two");
+    }
+
     #[test]
     fn stop_disconnect_restart_and_failures_never_advance_automatically() {
         let mut entry = entry();

@@ -7079,6 +7079,12 @@ impl Ui {
                 crate::i18n_ui::bind(&self.status, "label", label);
             }
             "turn/started" => crate::i18n_ui::bind(&self.status, "label", "Working…"),
+            // OpenCode can send idle after session.error. An ID-less idle
+            // without an active turn must not overwrite the failure label.
+            "turn/completed"
+                if !status_ended_turn
+                    && model::text(&params["turn"], "id").is_empty()
+                    && params["turn"]["status"] == "completed" => {}
             "turn/completed" => {
                 let status = match params.pointer("/turn/status").and_then(Value::as_str) {
                     Some("interrupted" | "cancelled" | "canceled") => {
@@ -7087,7 +7093,14 @@ impl Ui {
                     Some("failed") => "Connected · Turn failed",
                     _ => "Connected · Turn complete",
                 };
-                crate::i18n_ui::bind(&self.status, "label", status)
+                crate::i18n_ui::bind(&self.status, "label", status);
+                if let Some(detail) = params
+                    .pointer("/turn/error/message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && params["turn"]["status"] == "failed")
+                {
+                    self.toast_error(detail);
+                }
             }
             "error" => self.error(
                 params

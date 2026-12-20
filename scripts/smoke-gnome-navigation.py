@@ -595,6 +595,11 @@ def inspect(root,bundle):
                             lambda rect: fixture.click_window_rect(client, owned, rect, 0x110, monitor=monitor))
                         check('no model turn started', not outputs.runtime.starts(root))
                         return
+                    if (root/'opencode-error').exists():
+                        import opencode_error
+                        opencode_error.exercise(root, client, visible, composer, select, counts, shot, check, TITLES['target'])
+                        check('no Codex model turn', not outputs.runtime.starts(root))
+                        return
                     if (root/'stale-turn').exists():
                         import stale_turn
                         stale_turn.exercise(root, client, visible, composer, shot, check,
@@ -882,7 +887,7 @@ def inspect(root,bundle):
             for marker in ('resume-waiting','allow-resume','resume-complete'):
                 (root/marker).unlink()
             run(restarted=True)
-        elif not (root/'stale-turn').exists() and not (root/'session-workspace').exists() and not (root/'chat-visit').exists() and not (root/'stream-input').exists():
+        elif not (root/'opencode-error').exists() and not (root/'stale-turn').exists() and not (root/'session-workspace').exists() and not (root/'chat-visit').exists() and not (root/'stream-input').exists():
             run(restarted=True)
     report['ok']=True;save(root/'navigation.json',report);print(json.dumps(report),flush=True)
 
@@ -920,6 +925,7 @@ def main():
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
     parser.add_argument('--reader-actions',choices=['light','dark'],help='Check Markdown cell copy and wrapping')
     parser.add_argument('--table-visit', action='store_true', help='Check per-session Markdown table navigation')
+    parser.add_argument('--opencode-error', action='store_true', help='Check OpenCode terminal errors without idle')
     parser.add_argument('--stale-turn', action='store_true', help='Check Stop and Steer after a missed completion')
     parser.add_argument('--session-workspace', action='store_true', help='Check session-local workspace restoration')
     parser.add_argument('bundle',type=Path);parser.add_argument('--output',type=Path,default=Path('/tmp/studio-native-quality'));parser.add_argument('--inner',type=Path,help=argparse.SUPPRESS);parser.add_argument('--large-type', action='store_true', help='Use the 20px interface and 24px content profile');args=parser.parse_args()
@@ -986,6 +992,8 @@ sys.exit(1)
             if (root/'allow-resume').exists(): break
             time.sleep(.025)
         (root/'resume-complete').touch()'''))
+    if args.opencode_error:
+        (root/'opencode-error').touch()
     if args.stale_turn:
         import stale_turn
         stale_turn.configure(root)

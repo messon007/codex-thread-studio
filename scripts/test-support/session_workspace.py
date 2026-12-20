@@ -394,6 +394,24 @@ def weight_profile(root, bundle, client, visible, composer, shot, check):
             run, _, _ = client.api.Text.get_attribute_run(node.get_text_iface(), pos, True)
             samples[needle] = int(run['weight'])
             check(f'{needle} uses weight {expected} (observed {samples[needle]})', samples[needle] == expected)
+    preview = client.contains_text('连接恢复 · Recovery')
+    def rect(node):
+        return node.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+    def ancestor(node, role):
+        while node and node.get_role_name() != role:
+            node = node.get_parent()
+        assert node, role
+        return node
+    outer = rect(ancestor(preview, 'scroll pane'))
+    label = '复制代码' if profile == 'zh' else 'Copy code'
+    copy = client.find(lambda n: n.get_role_name() == 'button' and n.get_name() == label
+                       and client.showing(n) and client.within(n, preview))
+    assert copy
+    table = rect(ancestor(visible('避免重复', 'label'), 'scroll pane'))
+    button = rect(copy)
+    for name, box in [('code action', button), ('table viewport', table)]:
+        gap = outer.x + outer.width - box.x - box.width
+        check(f'{name} retains the right reading margin ({gap}px)', gap >= 23)
     client.click('关闭文档' if profile == 'zh' else 'Close document')
     client.wait('reader closed', lambda: not client.contains_text('连接恢复 · Recovery'))
     check('draft survives split', client.contents(composer()) == draft)

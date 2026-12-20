@@ -689,6 +689,7 @@
   "server may omit older messages": "服务端可能省略较早的消息",
   "some long outputs are excerpts": "部分较长的输出仅显示节选",
   "History is unavailable; Live is retained.": "历史暂不可用；保留实时会话。",
+  "Copy code": "复制代码",
   "Copy message Markdown": "复制消息 Markdown",
   "Copy displayed excerpt": "复制显示的节选",
   "Copy displayed text": "复制显示的文本",

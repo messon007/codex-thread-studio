@@ -31,12 +31,78 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Chat code layout — 2026-12-20
+
+The previous release showed half of line number 2 below a one-line Rust
+snippet. The five-line sample also received only 58 logical pixels. Its
+last statement was hidden inside a small nested scroll area. The GTK
+widget now uses the measured height of the wrapped lines after layout,
+coalescing updates with the shared frame scheduler. The viewport stays
+bounded at 340 logical pixels. A single final line ending no longer
+creates a numbered row in the inline view. Copy code still uses the full
+parser payload. The separate full-source pane keeps the original buffer.
+
+On Ubuntu 26.04.1 with private Wayland displays and local fixture providers,
+the optimized application passed all 20 chat table and code checks. The
+five-line sample grew from 202 to 237 logical pixels on opening a document
+and returned to 202 on close. Tab and Ctrl+End reached line 100 without
+moving the 340-pixel pane. Normal and large type each passed 17 chat
+return checks. The visible headings retained their coordinates after
+restoring a cached chat and receiving an additional turn. Light, dark and
+Chinese high contrast each passed 18 typography and layout checks. During
+a simulated reply all 46 input samples appeared in the accessible text
+within 36.5 ms of injection. This excludes the final display paint.
+
+### Large document timing
+
+The first document in the full reader check opens during startup. It
+took 8,312 ms alongside a second desktop test and 2,852 ms in a separate
+run, including session initialization and draft interaction. The new
+[opening check](gnome-native-desktop-check.md#reproduce-markdown-snapshots)
+activates a private copy of the same 15,393,870-byte report only after the
+composer accepts a draft. It measures desktop activation through accessible
+Preview text, mode controls, file name and footer.
+
+| GTK build | First pair (ms) | Second pair (ms) |
+| --- | --- | --- |
+| Previous | 506, 596 | 514, 541 |
+| Current | 378, 380 | 721, 549 |
+
+Each group ran in previous, current, current, previous order. Each run
+used a fresh isolated profile and document cache. OS caches were uncontrolled.
+The second group shares the full reader check's readiness predicate.
+The samples overlap and do not establish a speedup or a regression.
+Process launch through draft entry ranged from 1,803 to 9,909 ms. The
+cause of the startup variability is unresolved.
+
+Both full runs verified outline jumps to 1,837 and 19,818, a 215,284-byte
+clipboard copy at line 1,812, column 2, and explicit paged saves on the
+generated 32 MiB LF and CRLF files. The original report hash was unchanged.
+No model turns or Web content processes were observed. The normal gateway
+was built without `reader-sdk-check`. The SDK remains under separate review.
+
+Native tests passed 496 cases. Two engine tests and the Mermaid queue test
+passed separately. The external HTTPS case was not rerun. Formatting passed.
+Clippy completed with warnings. Private installation and the local screenshot
+gallery at widths 420 and 1,320 passed. Physical input, actual accounts,
+hosted CI and consolidated user review remain open.
+
+See `review/index.html#chat-lines` for seven release screenshots and
+`review/chat-lines/` for measurements and build identity. GTK source
+`0ee28c9` and the timing fixture at `7e31b3d` are on the dedicated branch.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `f292738e1d0b299dc8642c53515d3d4caf25ec777b54cf1b01c33dd0f811d79e` |
+| Gateway | `4969d56e9ab1c196d5781bfaa8da8b52a3dec719f1bcae915e30e2f46b2a4ab5` |
+| Manifest with 2,279 entries | `206e24839d0c2f7af0cb5042871def1466f52f4c0af34bfc256a1f93b81cfc38` |
+
 ## R4.3 GTK SDK source transfer — 2026-12-20
 
 The [separate compatibility host](design/gnome/marknoria-sdk-review.md)
 now receives a single authenticated stream without building a gateway index.
 This Linux endpoint requires a managed gateway built with `reader-sdk-check`.
-The [installed package](#r43-code-inset--2026-12-20) is unchanged.
+That SDK check left the [earlier package](#r43-code-inset--2026-12-20) unchanged.
 The fixed M4 build opened a 32 MiB CRLF table but rejected a long row in
 the 15,393,870-byte review document after successful transfer. An experimental
 patch passed the six targeted row checks. Narrow toolbars and GTK binding
@@ -4813,6 +4879,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Chat code layout](#r43-chat-code-layout--2026-12-20),
 [Code inset](#r43-code-inset--2026-12-20),
 [Table viewport](#r43-table-viewport--2026-12-20),
 [Replacing an opening document](#r43-replacing-an-opening-document--2026-12-20),

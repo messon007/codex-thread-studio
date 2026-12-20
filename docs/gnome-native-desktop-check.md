@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-code-inset--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-chat-code-layout--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#code-inset`. Open a Markdown file with prose, a
+Start with `review/index.html#chat-lines`. Check a one-line Rust reply
+and a second block with blank lines, indentation and a long comment.
+Open and close the right workspace. Verify that the comment wraps,
+the block height follows it, and no extra numbered row appears after
+the closing fence. Copy the code into a text editor and check the line
+ending. Tab into a long block and press Ctrl+End. Verify the final line
+and confirm that the surrounding transcript stays in place.
+
+Continue with `review/index.html#code-inset`. Open a Markdown file with prose, a
 code block and a table. Change the interface, code and reading sizes. Check
 the prose, code header and table share the same left edge. Compare the code
 language with the column menu and SQL label. Try light, dark and high contrast.
@@ -528,9 +536,16 @@ Use a private directory for test output. It may contain document text.
 bundle=/media/rui/studio-native-quality-build/r43-workspace
 python3 scripts/smoke-gnome-documents.py "$bundle/codex-thread-studio-gateway" "$REVIEW_MD"
 python3 scripts/smoke-gnome-release-large.py "$bundle" --reference "$REVIEW_MD" --reference-cell 1812 2
+python3 scripts/smoke-gnome-release-large.py "$bundle" --reference "$REVIEW_MD" --opening-only
 python3 scripts/smoke-gnome-interface.py "$bundle" --phase cell-search
 python3 scripts/smoke-gnome-interface.py "$bundle" --phase cell-search-zh
 ```
+
+The default run includes conversation startup and draft entry in its
+first document observation. Run `--opening-only` separately for desktop
+activation after startup. Its `opening.json` records `launchToDraftMs` and
+`activationToPreviewMs` through AT-SPI. These exclude physical display
+latency. This shorter check skips the generated documents and edit tests.
 
 The [optional GTK compatibility test](design/gnome/marknoria-sdk-review.md)
 uses a separately delivered SDK. It is independent of installation and

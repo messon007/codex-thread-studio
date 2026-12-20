@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-stop-and-steer-recovery--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-offline-startup--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#stale-turn`. In a disposable Codex session,
+Start with `review/index.html#clean-runtime`. If the selected command is
+missing, check the chat area for a single explanation. The other backend
+should stay quiet. Open a local document, edit a copy and save. Select
+Reconnect and check that the document remains open. Check the per-backend
+states in connection diagnostics. After installing the command in the
+existing search path, select Reconnect. Restart Studio if you changed
+its environment or backend configuration.
+
+For `review/index.html#stale-turn`, in a disposable Codex session,
 keep a draft while stopping a reply. Confirm that Stop and Steer give way
 to Send when the turn ends. Check the draft and the queue after switching
 away and back. If the backend has already ended the turn, wait for the
@@ -318,6 +326,26 @@ uses `~/.local`; the extracted README describes an alternate prefix. Installing
 and running the bundle does not require Rust, Node, Python, Chrome or a separate
 MarkNoria checkout. Configured Codex/OpenCode executables remain provider
 prerequisites.
+
+## Optional isolated Ubuntu runtime check
+
+Use a private QA directory with two subdirectories. In `rootfs/`, prepare
+an Ubuntu 26.04 amd64 userland with the listed runtime dependencies, Bash,
+a UTF-8 locale, the GSettings and MIME databases and font caches. Exclude
+Codex and OpenCode. Install the complete review bundle into `installed/`
+using the installer's alternate prefix. The test exposes that prefix as
+`/opt/studio`, opens a temporary home and disables external networking.
+The host test driver needs bubblewrap, Python with GI and AT-SPI, D-Bus
+and a GNOME Shell that supports the private virtual display. These are
+test tools. The application runs inside the separate Ubuntu userland.
+
+```sh
+python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIRECTORY"
+STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIRECTORY"
+```
+
+Each run prints a new output directory containing screenshots and a local
+document copy. No user profile, provider login or real project is needed.
 
 ## Physical checks
 

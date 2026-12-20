@@ -31,6 +31,55 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 offline startup — 2026-12-20
+
+The [review bundle](gnome-native-desktop-check.md) now uses `1fe8ef1`.
+The optimized GTK SHA-256 is
+`9dac9e8ce2a05e04919cf70dccd1d7ebaeb565d4b39a254791eea3112b978b54`.
+The gateway SHA-256 is
+`aee5f9328297c276b6d61ab0985c34bd8f716dc807bb344839b278a64ecdd46e`.
+The 2,084-entry manifest SHA-256 is
+`60873f0d4cf63e9aa7ddb3d25329b0543eca74266a153082acf383694a40dadb`.
+See `review/clean-runtime/` for the release screenshots, build record and
+separate results for debug fault injection and installed binaries.
+
+Opening a local document without either CLI previously filled chat with
+repeated launch diagnostics from both catalogs. The gateway now reports
+a missing executable explicitly at probe or spawn. Only that backend stops
+automatic retries. GTK shows recovery instructions for the selected empty
+conversation, keeps Send disabled and leaves the right workspace usable.
+The connection panel reports each backend separately. Existing transport
+failures retain their bounded retries and stale generation checks.
+
+- A private GNOME Shell on Ubuntu 26.04.1 hosted the installed application
+  with a read-only Ubuntu 26.04 userland extracted from 363 verified packages.
+  The installation, desktop entry and offline formula checks passed. The
+  application had no host library tree, project checkout, CLI, Node, Chrome,
+  Python or Rust compiler. This exercises runtime dependencies. It does
+  not exercise distribution package maintainer scripts or an OS upgrade.
+- English light Codex and Chinese dark OpenCode passed Preview, Source,
+  Edit, retained unsaved text, explicit byte-checked save, manual retry with
+  the document open and closing the workspace. The release viewer, Git,
+  language and diagram suite passed on a fresh run after one interrupted run.
+  The final bundle also passed connection diagnostics and an explicit
+  backend configuration save in a disposable profile.
+- Fault injection now starts before both unified catalogs connect. The old
+  test first rejected OpenCode after it had already opened its event stream.
+  The corrected private proxy recorded repeated rejections before success
+  for both providers. Startup failure, event lag and subprocess exit passed
+  with draft retention, paused queues, no replay and owned-process cleanup.
+- Installed Codex CLI 0.174.0 and OpenCode 1.18.31 used private local models.
+  Both passed consecutive turns, Stop, queue resume exactly once and restart
+  without replay. The private shared Codex daemon check passed separately.
+- GTK passed 489 default tests plus four fixture checks. The gateway passed
+  290 default tests with two ignored, including a child-process helper.
+  The Linux default Web Desktop workspace check, TypeScript and 753 Web
+  tests passed. All 400 gallery screenshots loaded at 420 and 1320 pixels.
+  Earlier screenshots retain their own build identifiers.
+
+Physical monitor and input checks, external accounts, refreshed remote
+platform CI and consolidated user review remain open.
+
 ## R4.3 Stop and Steer recovery — 2026-12-20
 
 The [review build](gnome-native-desktop-check.md) uses `33e1b86` with

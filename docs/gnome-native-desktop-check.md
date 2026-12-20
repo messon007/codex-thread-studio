@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-model-selection--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-model-inheritance--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#model-catalog`. Enter a draft, change models
+Start with `review/index.html#model-inheritance`. Resume a session with a
+known model and reasoning effort. Check the composer against `/status`
+after a refresh and a restart. Select a different model, then use the
+first menu row to resume inheritance. Check the draft and confirm that
+another session keeps its own settings. With large text, check that a
+short selection still leaves enough room for the default menu entry.
+
+Continue with `review/index.html#model-catalog`. Enter a draft, change models
 and switch away from the session and back. Check the draft, model, effort
 and Fast indicator. In a disposable session, use `/status` and copy the
 details. Check long project paths, the last row and selection in both

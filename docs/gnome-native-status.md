@@ -31,9 +31,44 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Model inheritance — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) pairs GTK `62ac046`
+with the unchanged gateway `7832391`. Previously, a resumed session
+could display “Default model” and “Default effort” even when Codex
+reported both values. The composer and `/status` now prefer explicit
+choices, then observed session settings, then the applicable catalog
+defaults. A different model cannot reuse the previous model's observed
+effort. A tier-only update preserves the model. The first picker row
+returns to inheritance. Observed values stay out of saved overrides.
+
+On Ubuntu 26.04.1 with isolated GNOME Wayland displays, the installed
+navigation workflow passed 33 checks. The model catalog workflow passed
+34 checks each in light and large-text dark mode. Each sent three turns
+to a local fixture. The inherited turn contained only `threadId` and
+`input`. The other two checked explicit Standard and Fast choices.
+The Router unread workflow preserved the provider ID while translating
+the unknown effort and request status.
+
+With a short selection, the inherited option had wrapped to 187 px high
+at 20 px text. The menu now reserves space independently of the closed
+control. All five measured entries per run fit on one line, 19 px in
+the regular profile and 24 px with large text. The debug layout workflow
+passed 20 cases, including wrapping a long multilingual model ID. See
+`review/index.html#model-inheritance` and `review/model-inheritance/`.
+
+Installed Codex CLI 0.174.0 and OpenCode 1.18.31 completed 12 and 10
+requests respectively against private loopback models. Codex showed
+the inherited model after resume, refresh and restart. Both exercised
+automatic follow-up and manual queue pause across restart. The default
+Rust suite passed 503 tests and the optional reader SDK suite passed
+508, each with four ignored. The package retains Studio's GTK reader.
+Physical devices, live accounts, fresh hosted CI and consolidated user
+review remain open.
+
 ## R4.3 Model selection — 2026-12-21
 
-The [review package](gnome-native-desktop-check.md) pairs GTK `1e5b105`
+The earlier [review package](gnome-native-desktop-check.md) pairs GTK `1e5b105`
 with gateway `7832391`. The native model picker omitted entries identified
 only by `id` or `modelID`. On the previous release this also left Fast
 visible for a model with an empty tier list. The picker, composer and

@@ -4,12 +4,18 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-model-inheritance--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-live-session-status--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#model-inheritance`. Resume a session with a
+Start with `review/index.html#status-live`. In a disposable session, leave
+`/status` open while changing the model or Fast setting from another client
+connected to the same Codex server. Check the model, effort and tier against
+the composer and use Copy. Confirm the session ID and token usage still
+belong to this session.
+
+Continue with `review/index.html#model-inheritance`. Resume a session with a
 known model and reasoning effort. Check the composer against `/status`
 after a refresh and a restart. Select a different model, then use the
 first menu row to resume inheritance. Check the draft and confirm that

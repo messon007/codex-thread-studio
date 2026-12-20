@@ -31,9 +31,40 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Live session status — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) pairs GTK `680f7e6`
+with gateway `7832391`. On the previous build, a settings change switched
+the composer to `target-model` and `low` while the open `/status` dialog
+continued to describe the previous model. The dialog now updates only
+changed values in place and closes if its session changes. The copy
+action reads the same GTK labels. The dialog follows content height
+within its scroll limits. The layout check now includes the last value
+when the single-line placeholder turns into a nested usage report.
+
+On an isolated Ubuntu 26.04.1 GNOME Wayland display, the installed
+`--model-catalog` workflow passed 39 checks in each of two profiles,
+light and large-text dark. The open dialog followed a model change and
+a partial tier update. Two sessions reported 4,242 and 9,090 tokens.
+Only the selected session's 4,242 appeared in the dialog and clipboard.
+Ordinary navigation passed 33 checks. See `review/index.html#status-live`
+for captures and `review/status-live/` for the build and test records.
+
+The default and optional reader SDK Rust suites passed 503 and 508
+tests respectively, with four ignored in each. The full debug workflow
+passed on Wayland, including command-palette and inline status, queue
+recovery, documents, diagrams, terminal, Git, OpenCode and restart. For
+`scripts/smoke-gnome-native.py`, put the debug GTK binary in a private
+copy of the complete native bundle alongside the gateway, Mermaid worker,
+PlantUML, D2 and PDFium. Running the binary directly from a bare debug
+directory caused the diagram check to time out on missing renderers.
+
+The previous CLI results below apply to their original build. Physical
+devices, live accounts, hosted CI and consolidated review remain open.
+
 ## R4.3 Model inheritance — 2026-12-21
 
-The [review package](gnome-native-desktop-check.md) pairs GTK `62ac046`
+The earlier [review package](gnome-native-desktop-check.md) pairs GTK `62ac046`
 with the unchanged gateway `7832391`. Previously, a resumed session
 could display “Default model” and “Default effort” even when Codex
 reported both values. The composer and `/status` now prefer explicit

@@ -31,6 +31,66 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Table viewport — 2026-12-20
+
+The [installed table checks](gnome-native-desktop-check.md#reproduce-table-viewport-checks)
+exercise `86a4ece`. Optimized GTK SHA-256 is
+`2a89c3b68dab9a80da7b3caed97a05ccdb0a8550620b363c613ebe6bf7e7daea`.
+The gateway and rendering engines are unchanged. The 2,242-entry manifest
+SHA-256 is `c4e8f4a50ea7cb2ef7842e38ba4fc0f7e8345fea7fc159ad4d73406815fedc31`. The local
+`review/index.html#table-viewport` group has eleven screenshots.
+`review/table-viewport/` contains the corresponding measurements.
+
+On the previous installed build, switching sessions kept page two of a
+101-row Markdown table but lost 130 horizontal and 165 vertical pixels.
+The reader now keeps both scroll adjustments in the same bounded visit
+as the page and column widths. Only 32 adjusted tables per visit can be
+retained. A new document revision invalidates these positions. An explicit
+search target takes priority. A different viewport size can clamp either
+coordinate. No document text or hidden GTK tables are kept for restoration.
+
+On Ubuntu 26.04.1 private Wayland displays, the following measurements
+matched both after switching sessions and after Source → Preview.
+
+| Type profile | Header x | Row relative to header | Previous and Next x | Button y |
+| --- | ---: | --- | --- | ---: |
+| Default | 914 | C060 at 209 px | 1189 and 1289 | 128 |
+| UI 20, reading 24 | 914 | C058 at 231 px | 1261 and 1375 | 161 |
+
+Both 34 × 34 controls kept their coordinates on the one-row last page and
+on return. Reading the complete row count at the default split required
+reducing the text buttons' horizontal padding. The large-font check also
+exposed both column menus and SQL inheriting 24px bold reading text.
+They now match the compact sidebar controls at 18px and weight 400.
+The 11 and 14px interface settings both yielded 12px controls. Three
+font profiles passed 16 checks each including existing code and emphasis
+checks. Both table visits passed nine checks each. The English and Chinese
+chart workflows and eight chat table checks passed.
+
+One early run waited for an offscreen row after the fix had correctly
+scrolled it away. The revised probe waits for an overlapping row, then
+compares the original coordinates. One private run terminated with signal
+15 before results and was repeated separately. A test that assumed exactly
+two column menus missed a previous chat turn. The assertion now requires
+both panes and verifies every exposed matching label.
+
+The installed large-file run opened the 15,393,870-byte report copy in
+3,202 ms and the generated LF and CRLF tables in 794 and 626 ms.
+Return in the outline to the updated footer took 191, 459 and 454 ms
+respectively. This timing excludes browsing the list. These are single
+observations on a virtual display. Both generated files exercised explicit
+paged editing, filtering and hidden-column search. The report cell on
+line 1812 copied 215,284 bytes. The original checksum was unchanged.
+One earlier combined run terminated with signal 15 during column selection.
+The cause was undetermined. The figures are from a separate complete run.
+
+Native regression passed 495 tests. Four opt-in diagram and HTTPS tests
+passed separately. Clippy completed with warnings. The local Web suite
+passed 753 tests. Package verification and gallery checks cover the local
+delivery only. Account, physical input, GPU and cross-platform CI checks
+remain separate. The independent MarkNoria GTK widget is still under
+evaluation. The changes here apply to Studio's shipping GTK controls.
+
 ## R4.3 Replacing an opening document — 2026-12-20
 
 The [installed checks](gnome-native-desktop-check.md#reproduce-consecutive-document-opens)
@@ -4680,6 +4740,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Table viewport](#r43-table-viewport--2026-12-20),
 [Replacing an opening document](#r43-replacing-an-opening-document--2026-12-20),
 [Font roles](#r43-font-roles--2026-12-20),
 [Outline tree](#r43-outline-tree--2026-12-20),
@@ -4758,8 +4819,8 @@ Remaining validation is explicit:
    as corrections close. The final width package and default continuous-reader
    workflow now pass their installed checks below; prior optimized checkpoints
    remain preserved.
-2. [Draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50) is
-   published. Application/workflow inputs at `4788ce3` pass the existing
+2. [Draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50)
+   closed without merging on 2026-11-06. Historical inputs at `4788ce3` passed the
    three-platform CI and complete Native GNOME push workflow, including the
    fresh independent runtime job. The [remote qualification](#remote-qualification-of-4788ce3)
    identifies exact runs and scope. The December application and packaging

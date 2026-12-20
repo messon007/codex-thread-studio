@@ -23,7 +23,7 @@ This is an independent native version on its own development branch. Main keeps
 the Web Desktop application. Native-to-main integration is not an acceptance gate.
 
 The user authorized continued development and consolidated review after
-the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-replacing-an-opening-document--2026-12-20)
+the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-table-viewport--2026-12-20)
 records the installed GTK and gateway builds and outstanding physical
 desktop checks. The [cross-page search checkpoint](gnome-native-status.md#r43-cross-page-search--2026-12-20)
 includes local Web regression results for this branch. The
@@ -148,8 +148,9 @@ checks did not establish completeness or satisfactory usability.
 On 2026-12-19 the user authorized continuous work and consolidated review.
 Retain evidence by milestone and keep final usability acceptance open.
 
-The feature branch is now published through SSH and
-[draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50) is open.
+[Draft PR #50](https://github.com/messon007/codex-thread-studio/pull/50)
+closed on 2026-11-06 at `aac4062` without merging. The current native work
+continues independently. Main keeps Web Desktop.
 Remote checks exposed audit, fresh-cache and Windows-path corrections; the
 [main integration follow-up](gnome-native-status.md#main-integration-and-initial-remote-checks)
 records their scope. Application/workflow inputs at `4788ce3` now have a

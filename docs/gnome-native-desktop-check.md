@@ -4,12 +4,18 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-replacing-an-opening-document--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-table-viewport--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#replace-opening`. Open a large Markdown file
+Start with `review/index.html#table-viewport`. On page two of a wide Markdown
+table, scroll right and down. Note a row and column near the center. Switch
+sessions and return. Switch to Source and back without moving the caret.
+Verify the same row and column are still visible, along with the chat draft.
+Page to the last row and back. Check the arrow buttons stay in place.
+
+Continue with `review/index.html#replace-opening`. Open a large Markdown file
 and immediately open a different one. Confirm the second title and text
 remain visible and that the chat draft is intact. In a disposable document
 edit a line and open another Markdown file. Cancel and check the editor,
@@ -404,6 +410,27 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce table viewport checks
+
+Use the same installed directory throughout. Each command owns its own
+GNOME Shell session. Compare the header x coordinate and the row offset
+from the header in `wide-return-positions.txt` and `wide-preview-positions.txt`.
+The three samples in each file cover the starting page, wheel input and
+return. Inspect the controls in the screenshots too.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+qa=$(mktemp -d)
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/normal" --table-visit
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/large" --table-visit --large-type
+python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/charts" --phase charts
+python3 scripts/smoke-gnome-interface.py "$bundle" --output "$qa/charts-zh" --phase charts-zh
+```
+
+Run the [text checks](#reproduce-text-weight-and-split-checks) below for
+three UI sizes. Compare the type of the compact sidebar label and both
+column menus with SQL in `toolbar-fonts.json`.
 
 ## Reproduce consecutive document opens
 

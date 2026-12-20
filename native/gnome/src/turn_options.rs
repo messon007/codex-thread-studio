@@ -8,6 +8,112 @@ pub struct Options {
     pub effort: String,
     pub service_tier: String,
 }
+/// Match Web Desktop's ModelReference for both session and catalog payloads.
+pub fn model_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| {
+            ["model", "id", "modelID"]
+                .into_iter()
+                .filter_map(|key| value.get(key)?.as_str())
+                .find(|id| !id.trim().is_empty())
+        })
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+pub fn session_model(result: &Value) -> String {
+    model_id(&result["model"])
+        .or_else(|| model_id(&result["thread"]["model"]))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    pub models: Vec<String>,
+    pub default_model: String,
+    capabilities: std::collections::HashMap<String, Capabilities>,
+}
+
+struct Capabilities {
+    fast: Option<bool>,
+    efforts: Option<Vec<String>>,
+    default_effort: Option<String>,
+}
+
+impl Catalog {
+    pub fn read(result: &Value) -> Self {
+        let mut catalog = Self::default();
+        for entry in result["data"].as_array().into_iter().flatten() {
+            let Some(id) = model_id(entry) else { continue };
+            if entry["isDefault"] == true && catalog.default_model.is_empty() {
+                catalog.default_model = id.to_owned();
+            }
+            // One picker row per wire identity. Like Web, use the first matching descriptor.
+            if catalog.capabilities.contains_key(id) {
+                continue;
+            }
+            let fast = (entry["serviceTiers"].is_array()
+                || entry["additionalSpeedTiers"].is_array())
+            .then(|| supports_fast(entry));
+            let efforts = entry["supportedReasoningEfforts"].as_array().map(|list| {
+                list.iter()
+                    .filter_map(|effort| effort["reasoningEffort"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            });
+            let default_effort = entry["defaultReasoningEffort"].as_str().map(str::to_owned);
+            catalog.models.push(id.to_owned());
+            catalog.capabilities.insert(
+                id.to_owned(),
+                Capabilities {
+                    fast,
+                    efforts,
+                    default_effort,
+                },
+            );
+        }
+        catalog
+    }
+
+    pub fn resolve<'a>(&'a self, model: &'a str, session: &'a str) -> &'a str {
+        [model, session, &self.default_model]
+            .into_iter()
+            .map(str::trim)
+            .find(|id| !id.is_empty())
+            .unwrap_or_default()
+    }
+
+    pub fn fast(&self, model: &str) -> Option<bool> {
+        self.capabilities.get(model)?.fast
+    }
+
+    pub fn efforts(&self, model: &str) -> Option<&[String]> {
+        self.capabilities.get(model)?.efforts.as_deref()
+    }
+
+    /// A picker change is an explicit choice. Merely reading a catalog, a
+    /// session or a live tier update must never rewrite saved settings.
+    pub fn change_model(&self, options: &mut Options, model: String, session: &str) {
+        options.model = model;
+        let selected = self.resolve(&options.model, session);
+        let caps = self.capabilities.get(selected);
+        let efforts = self.efforts(selected).unwrap_or_default();
+        if !efforts.contains(&options.effort) {
+            options.effort = caps
+                .and_then(|c| c.default_effort.as_ref())
+                .filter(|default| efforts.contains(default))
+                .cloned()
+                .unwrap_or_default();
+        }
+        if is_fast(&options.service_tier) && self.fast(selected) != Some(true) {
+            options.service_tier = "default".into();
+        }
+    }
+}
+
 fn is_fast(tier: &str) -> bool {
     let tier = tier.trim();
     tier.eq_ignore_ascii_case("priority") || tier.eq_ignore_ascii_case("fast")
@@ -106,6 +212,60 @@ impl Options {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn catalog_follows_web_aliases_and_keeps_capabilities_together() {
+        let catalog = Catalog::read(&json!({"data":[
+            {"modelID":" first ","serviceTiers":[],"isDefault":true},
+            {"id":"second","additionalSpeedTiers":["priority"]},
+            {"id":"second","serviceTiers":[]},
+            {"model":"third","id":"alias"},
+            {"model":"", "id":"fourth"}, {}, null
+        ]}));
+        assert_eq!(catalog.models, ["first", "second", "third", "fourth"]);
+        assert_eq!(catalog.resolve("", ""), "first");
+        assert_eq!(catalog.resolve("", "second"), "second");
+        assert_eq!(catalog.resolve("third", "second"), "third");
+        assert_eq!(catalog.fast("first"), Some(false));
+        assert_eq!(catalog.fast("second"), Some(true));
+        assert_eq!(catalog.fast("third"), None);
+        assert_eq!(
+            session_model(&json!({"model":{"modelID":" first "}})),
+            "first"
+        );
+        assert_eq!(
+            session_model(&json!({"thread":{"id":"not-a-model","model":{"id":"second"}}})),
+            "second"
+        );
+        assert_eq!(session_model(&json!({"thread":{"id":"not-a-model"}})), "");
+    }
+
+    #[test]
+    fn model_change_keeps_compatible_overrides_and_drops_unsupported_effort() {
+        let catalog = Catalog::read(&json!({"data":[
+            {"id":"first", "supportedReasoningEfforts":[{"reasoningEffort":"high"}],
+             "defaultReasoningEffort":"high", "serviceTiers":[{"id":"priority"}]},
+            {"model":"second","supportedReasoningEfforts":[{"reasoningEffort":"high"}],
+             "defaultReasoningEffort":"low","serviceTiers":[]},
+            {"model":"third","supportedReasoningEfforts":[],"defaultReasoningEffort":"bad"}
+        ]}));
+        let mut options = Options {
+            effort: "low".into(),
+            ..Default::default()
+        };
+        catalog.change_model(&mut options, "first".into(), "");
+        assert_eq!(options.effort, "high");
+        assert_eq!(options.service_tier, "");
+        options.service_tier = "fast".into();
+        catalog.change_model(&mut options, "second".into(), "");
+        assert_eq!(options.effort, "high");
+        assert_eq!(options.service_tier, "default");
+        catalog.change_model(&mut options, String::new(), "third");
+        assert_eq!(options.effort, "");
+        let mut params = json!({});
+        options.apply(&mut params, true);
+        assert_eq!(params, json!({"serviceTier":"default"}));
+    }
+
     #[test]
     fn inheritance_explicit_default_and_backend_capabilities_are_preserved() {
         let mut options = Options::default();

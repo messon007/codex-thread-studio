@@ -39,14 +39,7 @@ impl Ui {
             .iter()
             .find(|b| b.id == state.backend)?
             .clone();
-        let model = if !state.options.model.is_empty() {
-            &state.options.model
-        } else if !state.session_model.is_empty() {
-            &state.session_model
-        } else {
-            &state.default_model
-        }
-        .clone();
+        let model = state.effective_model().to_owned();
         Some(crate::translation::Context {
             backend,
             socket: state.socket_generation,

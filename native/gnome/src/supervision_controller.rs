@@ -500,7 +500,7 @@ impl Ui {
                 .is_some_and(|t| t.id == source.context.thread)
         {
             return if state.session_model.is_empty() {
-                state.default_model.clone()
+                state.catalog.default_model.clone()
             } else {
                 state.session_model.clone()
             };

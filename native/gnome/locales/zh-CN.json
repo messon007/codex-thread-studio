@@ -995,6 +995,7 @@
   "Copy error": "复制错误信息",
   "Copy link address": "复制链接地址",
   "Copy session ID": "复制会话 ID",
+  "Copy session status": "复制会话状态",
   "Could not delete session": "无法删除会话",
   "Could not export chart": "无法导出图表",
   "Could not show file: {error}": "无法显示文件，{error}",

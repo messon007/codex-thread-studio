@@ -826,6 +826,24 @@ pub fn button(name: &str, tooltip: &str) -> gtk::Button {
     crate::i18n_ui::bind(&button, "tooltip-text", tooltip);
     button
 }
+/// Keep the same action and confirmation for copyable session details.
+pub fn copy_button(action: &'static str, text: impl Fn() -> String + 'static) -> gtk::Button {
+    let copy = button("edit-copy-symbolic", action);
+    copy.add_css_class("flat");
+    crate::i18n_ui::accessible_label(&copy, action);
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(&text());
+        button.set_icon_name("object-select-symbolic");
+        let weak = button.downgrade();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(b) = weak.upgrade() {
+                b.set_icon_name("edit-copy-symbolic");
+            }
+        });
+    });
+    copy
+}
+
 pub fn footer() -> gtk::Label {
     let label = gtk::Label::builder()
         .xalign(0.0)

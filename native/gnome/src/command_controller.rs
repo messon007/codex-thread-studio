@@ -241,19 +241,10 @@ impl Ui {
             .map(|thread| format!("{}:{}", state.backend, thread.id))
             .unwrap_or_default();
         let usage = state.command_data.get(&key).usage;
-        let field = |key: &'static str, value: Part| {
-            vec![
-                Part::message(key, &[]),
-                Part::literal(": "),
-                value,
-                Part::literal("\n"),
-            ]
-        };
         let optional = |value: Option<&str>, fallback: &'static str| {
             value.map_or_else(|| Part::message(fallback, &[]), Part::literal)
         };
-        let mut parts = Vec::new();
-        for (key, value) in [
+        let fields = [
             ("Backend", Part::literal(state.backend.clone())),
             (
                 "Session",
@@ -265,11 +256,11 @@ impl Ui {
             ),
             (
                 "Model",
-                Part::literal(if state.options.model.is_empty() {
-                    &state.session_model
+                if state.effective_model().is_empty() {
+                    Part::message("Default model", &[])
                 } else {
-                    &state.options.model
-                }),
+                    Part::literal(state.effective_model())
+                },
             ),
             (
                 "Effort",
@@ -281,7 +272,14 @@ impl Ui {
             ),
             (
                 "Service tier",
-                Part::literal(state.options.effective_tier(state.tiers.get(&key))),
+                Part::message(
+                    if state.fast_enabled(&key) {
+                        "Fast"
+                    } else {
+                        "Standard"
+                    },
+                    &[],
+                ),
             ),
             (
                 "Active turn",
@@ -299,37 +297,76 @@ impl Ui {
                 ),
             ),
             ("Gateway", Part::literal(state.gateway_version.clone())),
-        ] {
-            parts.extend(field(key, value));
-        }
-        parts.extend([
-            Part::literal("\n"),
-            Part::message("Token usage", &[]),
-            Part::literal("\n"),
-            optional(usage.as_deref(), "No data reported"),
-        ]);
+            (
+                "Token usage",
+                optional(usage.as_deref(), "No data reported"),
+            ),
+        ];
         drop(state);
+
         let dialog = adw::Dialog::builder()
-            .title("Session status")
             .content_width(620)
-            .content_height(400)
-            .build();
+            .build()
+            .ui_text("title", "Session status");
         let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        let label = gtk::Label::builder()
-            .selectable(true)
-            .xalign(0.0)
-            .yalign(0.0)
-            .wrap(true)
+        let header = adw::HeaderBar::new();
+        let grid = gtk::Grid::builder()
+            .column_spacing(20)
+            .row_spacing(10)
             .margin_start(20)
             .margin_end(20)
             .margin_top(12)
             .margin_bottom(20)
             .build();
-        i18n_ui::bind(&dialog, "title", "Session status");
-        i18n_ui::bind_parts(&label, "label", parts, "");
-        toolbar.set_content(Some(&gtk::ScrolledWindow::builder().child(&label).build()));
+        // Chinese and Latin fallback fonts can have different ascents.
+        // Align the first text baselines even when a value wraps.
+        let mut rows = Vec::with_capacity(fields.len());
+        for (index, (key, value)) in fields.into_iter().enumerate() {
+            let caption = gtk::Label::builder()
+                .xalign(0.0)
+                .valign(gtk::Align::BaselineFill)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .max_width_chars(20)
+                .css_classes(["dim-label"])
+                .build()
+                .ui_text("label", key);
+            let text = gtk::Label::builder()
+                .xalign(0.0)
+                .valign(gtk::Align::BaselineFill)
+                .hexpand(true)
+                .selectable(true)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .build();
+            i18n_ui::bind_parts(&text, "label", vec![value], "");
+            text.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+                caption.upcast_ref()
+            ])]);
+            grid.attach(&caption, 0, index as i32, 1, 1);
+            grid.attach(&text, 1, index as i32, 1, 1);
+            rows.push((caption, text));
+        }
+        // Copy the same localized labels and literal values that are on screen.
+        // Focusing this action avoids GTK selecting the first value on open.
+        let copy = crate::workspace_ui::copy_button("Copy session status", move || {
+            rows.iter()
+                .map(|(key, value)| format!("{}: {}", key.label(), value.label()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        header.pack_start(&copy);
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(680)
+                .child(&grid)
+                .build(),
+        ));
         dialog.set_child(Some(&toolbar));
+        dialog.set_focus(Some(&copy));
         let weak = Rc::downgrade(self);
         dialog.connect_closed(move |_| {
             if let Some(ui) = weak.upgrade() {
@@ -562,13 +599,7 @@ impl Ui {
                 }
                 params["command"] = json!(command);
                 if context.opencode {
-                    let model = if !state.options.model.is_empty() {
-                        &state.options.model
-                    } else if !state.session_model.is_empty() {
-                        &state.session_model
-                    } else {
-                        &state.default_model
-                    };
+                    let model = state.effective_model();
                     if !model.contains('/') {
                         return Err(
                             "Choose an OpenCode model before running a shell command".into()

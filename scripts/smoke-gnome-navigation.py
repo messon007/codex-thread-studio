@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loaded-workset contract through the actual release GTK UI on private Wayland.
 
-No application hooks, production profile, model turns or network providers.
+No application hooks, production profile or network providers. Test turns use local fixtures.
 Retains screenshots for coordinator review; does not claim overall UX acceptance.
 """
 import argparse
@@ -582,6 +582,12 @@ def inspect(root,bundle):
                     client.wait('catalog titles',lambda:TITLES['other'] in title_rows())
                     owned.focus_only_window()
                     time.sleep(.3)
+                    if (root/'model-catalog').exists():
+                        import model_catalog
+                        model_catalog.exercise(root, client, visible, composer, shot, check, keys, owned,
+                                               lambda key: select(TITLES[key]), outputs.runtime.starts)
+                        check('only the two explicit test turns started', len(outputs.runtime.starts(root)) == 2)
+                        return
                     if (root/'sdk-reader').exists():
                         import sdk_reader
                         sdk_reader.exercise(root,client,visible,composer,shot,check,
@@ -876,7 +882,7 @@ def inspect(root,bundle):
         run()
         if (root/'sdk-reader').exists():
             check('clean shutdown',not any((root/'sdk-temp').glob('studio-snapshot-*')))
-        elif (root/'cold-open').exists():
+        elif (root/'cold-open').exists() or (root/'model-catalog').exists():
             check('initial lock released', report['initialLockReleased'])
         elif (root/'startup-create').exists():
             check('created one session',sum(r.get('method')=='thread/start' for r in outputs.runtime.requests(root))==1)
@@ -894,6 +900,7 @@ def inspect(root,bundle):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model-catalog', action='store_true', help='Check model IDs, compatible effort and Fast overrides')
     parser.add_argument('--sdk-reader',action='store_true',help='Exercise the embedded GTK reader with a separate SDK build')
     parser.add_argument('--sdk-document',type=Path)
     parser.add_argument('--cold-open', choices=['replace','close','retry'], help='Open Markdown before gateway readiness and monitor cancelled file reads')
@@ -934,6 +941,9 @@ def main():
     bundle=args.bundle.resolve();base=args.output.resolve();base.mkdir(parents=True,exist_ok=True)
     if args.inner:return inspect(args.inner.resolve(),bundle)
     root=Path(tempfile.mkdtemp(prefix='navigation-workset-',dir=base));prepare(root)
+    if args.model_catalog:
+        import model_catalog
+        model_catalog.prepare(root, args.large_type)
     if args.sdk_reader:
         import sdk_reader
         sdk_reader.prepare(root)

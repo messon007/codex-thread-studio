@@ -503,8 +503,17 @@ def run(root, all_diagrams=False, language=False, backends=False, git_review=Fal
             session='会话' if chinese else 'Session'
             project='项目' if chinese else 'Project'
             usage='令牌用量' if chinese else 'Token usage'
-            body=until('translated fields and literal status values',lambda:find(lambda a:showing(a) and within(a,status) and f'{backend}: codex\n' in a.get_name() and f'{session}: target\n' in a.get_name() and f'{project}: {root / "project"}\n' in a.get_name() and usage in a.get_name()))
-            assert ('消息权限: 继承会话' if chinese else 'Message permissions: Inherit session') in body.get_name()
+            expected_fields = {
+                backend: 'codex', session: 'target', project: str(root/'project'),
+                '消息权限' if chinese else 'Message permissions': '继承会话' if chinese else 'Inherit session',
+            }
+            def status_fields():
+                labels = [text(a) for a in tree() if showing(a) and within(a,status)
+                          and a.get_role_name() == 'label']
+                return usage in labels and all(
+                    any(labels[i:i+2] == [key, value] for i in range(len(labels)-1))
+                    for key, value in expected_fields.items())
+            until('translated fields and literal status values', status_fields)
             close_dialog(status)
             open_command('permissions')
             title='消息权限' if chinese else 'Message permissions'

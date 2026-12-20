@@ -294,12 +294,9 @@ struct State {
     options_request: u64,
     options_loaded: bool,
     updating_options: bool,
-    fast_models: HashSet<String>,
-    default_model: String,
+    catalog: crate::turn_options::Catalog,
     session_model: String,
     tiers: crate::turn_options::ObservedTiers,
-    tier_catalogs: HashSet<String>,
-    model_efforts: HashMap<String, Vec<String>>,
     efforts: Vec<String>,
     activity: HashMap<String, crate::activity::Activity>,
     // Process-local loaded workset, independent of unread activity and LRU eviction.
@@ -342,7 +339,6 @@ struct State {
     selected: Option<Thread>,
     items: Vec<Arc<Item>>,
     active_turn: Option<String>,
-    models: Vec<String>,
     gateway_version: String,
     pending: HashMap<u64, PendingRequest>,
     sequence: u64,
@@ -361,6 +357,17 @@ enum RejectedTurn {
 }
 
 impl State {
+    fn effective_model(&self) -> &str {
+        self.catalog
+            .resolve(&self.options.model, &self.session_model)
+    }
+
+    fn fast_enabled(&self, key: &str) -> bool {
+        let fast = self.catalog.fast(self.effective_model());
+        self.options
+            .fast_enabled(self.tiers.get(key), fast == Some(true), fast.is_some())
+    }
+
     fn awaiting_first_chat(&self) -> bool {
         !self.initial_draft_claimed
             && !self.archived
@@ -1612,13 +1619,7 @@ fn build(
             .iter()
             .find(|b| b.id == state.backend)?
             .clone();
-        let model = if !state.options.model.is_empty() {
-            state.options.model.clone()
-        } else if !state.session_model.is_empty() {
-            state.session_model.clone()
-        } else {
-            state.default_model.clone()
-        };
+        let model = state.effective_model().to_owned();
         Some(crate::translation::Context {
             backend,
             socket: state.socket_generation,
@@ -3351,36 +3352,26 @@ impl Ui {
             let mut state = self.state.borrow_mut();
             state.updating_options = true;
             let missing = if !state.options.model.is_empty()
-                && !state.models.contains(&state.options.model)
+                && !state.catalog.models.contains(&state.options.model)
             {
                 let model = state.options.model.clone();
-                state.models.push(model.clone());
+                state.catalog.models.push(model.clone());
                 Some(model)
             } else {
                 None
             };
             let model = state
+                .catalog
                 .models
                 .iter()
                 .position(|model| model == &state.options.model)
                 .map_or(0, |index| index + 1);
-            let effective = if !state.options.model.is_empty() {
-                &state.options.model
-            } else if !state.session_model.is_empty() {
-                &state.session_model
-            } else {
-                &state.default_model
-            };
             let mut efforts = vec![String::new()];
-            efforts.extend(
-                state
-                    .model_efforts
-                    .get(effective)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]
-                    }),
-            );
+            if let Some(supported) = state.catalog.efforts(state.effective_model()) {
+                efforts.extend_from_slice(supported);
+            } else {
+                efforts.extend(["low", "medium", "high", "xhigh"].map(str::to_owned));
+            }
             if !state.options.effort.is_empty() && !efforts.contains(&state.options.effort) {
                 efforts.push(state.options.effort.clone());
             }
@@ -3442,43 +3433,31 @@ impl Ui {
                 String::new()
             } else {
                 state
+                    .catalog
                     .models
                     .get(self.model.selected().saturating_sub(1) as usize)
                     .cloned()
                     .unwrap_or_default()
             };
-            let effort = state
-                .efforts
-                .get(self.effort.selected() as usize)
-                .cloned()
-                .unwrap_or_default();
-            let effective = if !model.is_empty() {
-                &model
-            } else if !state.session_model.is_empty() {
-                &state.session_model
-            } else {
-                &state.default_model
-            };
-            let tier = if fast_changed {
-                if self.fast.is_active() {
-                    "fast".into()
+            let mut options = state.options.clone();
+            if fast_changed {
+                options.service_tier = if self.fast.is_active() {
+                    "fast"
                 } else {
-                    "default".into()
+                    "default"
                 }
-            } else if model != state.options.model
-                && self.fast.is_active()
-                && state.tier_catalogs.contains(effective)
-                && !state.fast_models.contains(effective)
-            {
-                "default".into()
+                .into();
+            } else if model != options.model {
+                state
+                    .catalog
+                    .change_model(&mut options, model, &state.session_model);
             } else {
-                state.options.service_tier.clone()
-            };
-            let options = crate::turn_options::Options {
-                model,
-                effort,
-                service_tier: tier,
-            };
+                options.effort = state
+                    .efforts
+                    .get(self.effort.selected() as usize)
+                    .cloned()
+                    .unwrap_or_default();
+            }
             if options == state.options {
                 return;
             }
@@ -4420,10 +4399,7 @@ impl Ui {
             state.items.clear();
             state.sending = false;
             state.loading = false;
-            state.models.clear();
-            state.fast_models.clear();
-            state.tier_catalogs.clear();
-            state.default_model.clear();
+            state.catalog = Default::default();
             state.session_model.clear();
             state.options_loaded = false;
             state.updating_options = true;
@@ -5044,18 +5020,7 @@ impl Ui {
             && !state.session_mutation;
         self.model.set_sensitive(controls);
         self.effort.set_sensitive(controls);
-        let effective_model = if !state.options.model.is_empty() {
-            &state.options.model
-        } else if !state.session_model.is_empty() {
-            &state.session_model
-        } else {
-            &state.default_model
-        };
-        let enabled = state.options.fast_enabled(
-            state.tiers.get(&key),
-            state.fast_models.contains(effective_model),
-            state.tier_catalogs.contains(effective_model),
-        );
+        let enabled = state.fast_enabled(&key);
         self.fast.set_visible(!open_code);
         self.fast.set_active(enabled);
         // Session changes clear verification/options before their replies arrive;
@@ -5068,8 +5033,9 @@ impl Ui {
                 && !state.loading
                 && enabled,
         );
-        self.fast
-            .set_sensitive(controls && (state.fast_models.contains(effective_model) || enabled));
+        self.fast.set_sensitive(
+            controls && (state.catalog.fast(state.effective_model()) == Some(true) || enabled),
+        );
         let images_loading = state.selected.as_ref().is_some_and(|thread| {
             state
                 .images
@@ -6480,56 +6446,17 @@ impl Ui {
                 }
             }
             Pending::Models => {
-                let entries = result["data"].as_array().cloned().unwrap_or_default();
-                let models = entries
-                    .iter()
-                    .filter_map(|model| model["model"].as_str().map(str::to_owned))
+                let catalog = crate::turn_options::Catalog::read(&result);
+                let labels = std::iter::once("Default model")
+                    .chain(catalog.models.iter().map(String::as_str))
                     .collect::<Vec<_>>();
-                let tier_catalogs = entries
-                    .iter()
-                    .filter(|m| {
-                        m["serviceTiers"].is_array() || m["additionalSpeedTiers"].is_array()
-                    })
-                    .filter_map(|m| m["model"].as_str().map(str::to_owned))
-                    .collect();
-                let fast_models = entries
-                    .iter()
-                    .filter(|model| crate::turn_options::supports_fast(model))
-                    .filter_map(|model| model["model"].as_str().map(str::to_owned))
-                    .collect();
-                let default_model = entries
-                    .iter()
-                    .find(|model| model["isDefault"] == true)
-                    .and_then(|model| model["model"].as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let model_efforts = entries
-                    .iter()
-                    .filter_map(|model| {
-                        let id = model["model"].as_str()?;
-                        let efforts = model["supportedReasoningEfforts"]
-                            .as_array()?
-                            .iter()
-                            .filter_map(|effort| {
-                                effort["reasoningEffort"].as_str().map(str::to_owned)
-                            })
-                            .collect::<Vec<_>>();
-                        Some((id.to_owned(), efforts))
-                    })
-                    .collect();
-                let mut labels = vec!["Default model".to_owned()];
-                labels.extend(models.iter().cloned());
-                let labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
+                let choices = gtk::StringList::new(&labels);
                 {
                     let mut state = self.state.borrow_mut();
                     state.updating_options = true;
-                    state.models = models;
-                    state.fast_models = fast_models;
-                    state.tier_catalogs = tier_catalogs;
-                    state.default_model = default_model;
-                    state.model_efforts = model_efforts;
+                    state.catalog = catalog;
                 }
-                self.model.set_model(Some(&gtk::StringList::new(&labels)));
+                self.model.set_model(Some(&choices));
                 self.apply_options();
             }
             Pending::Select(id, _) => {
@@ -6647,11 +6574,7 @@ impl Ui {
                         }
                     }
                     state.queues.dirty = true;
-                    state.session_model = result["model"]
-                        .as_str()
-                        .or(result.pointer("/thread/model").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .into();
+                    state.session_model = crate::turn_options::session_model(&result);
                     let key = format!("{}:{id}", state.backend);
                     if !state.archived {
                         state.loaded_sessions.insert(key.clone());
@@ -6710,7 +6633,7 @@ impl Ui {
                     self.state.borrow_mut().render_dirty = true;
                     self.state.borrow_mut().active_turn = None;
                     self.state.borrow_mut().session_model =
-                        result["model"].as_str().unwrap_or("").into();
+                        crate::turn_options::session_model(&result);
                     self.state.borrow_mut().loading = false;
                     self.state.borrow_mut().history_verified = true;
                     self.state.borrow_mut().history_changes.settled();

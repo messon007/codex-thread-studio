@@ -19,26 +19,8 @@ fn copy_row(text: &str, action: &'static str) -> gtk::Box {
         .max_width_chars(50)
         .build();
     crate::i18n_ui::literal(&label, "label", text);
-    let copy = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
-        .css_classes(["flat"])
-        .valign(gtk::Align::Center)
-        .build()
-        .ui_text("tooltip-text", action);
-    crate::i18n_ui::accessible_label(&copy, action);
-    copy.connect_clicked({
-        let value = text.to_owned();
-        move |button| {
-            button.clipboard().set_text(&value);
-            button.set_icon_name("object-select-symbolic");
-            let weak = button.downgrade();
-            glib::timeout_add_local_once(Duration::from_secs(2), move || {
-                if let Some(b) = weak.upgrade() {
-                    b.set_icon_name("edit-copy-symbolic");
-                }
-            });
-        }
-    });
+    let value = text.to_owned();
+    let copy = crate::workspace_ui::copy_button(action, move || value.clone());
     row.append(&label);
     row.append(&copy);
     row

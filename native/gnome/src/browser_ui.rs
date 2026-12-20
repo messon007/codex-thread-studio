@@ -24,6 +24,8 @@ mod file_acceptance;
 #[path = "browser_restore_acceptance.rs"]
 mod restore_acceptance;
 
+#[path = "browser_find.rs"]
+mod browser_find;
 #[path = "browser_downloads.rs"]
 mod downloads;
 
@@ -76,7 +78,8 @@ pub struct Browser {
     reload: gtk::Button,
     progress: gtk::ProgressBar,
     status: gtk::Label,
-    search: gtk::SearchEntry,
+    search: crate::reader_frame::FindBar,
+    find_owner: glib::WeakRef<webkit6::FindController>,
     engine: RefCell<Option<Engine>>,
     preferences: RefCell<Option<BrowserPreferences>>,
     pending: RefCell<Option<String>>,
@@ -112,7 +115,6 @@ pub struct Browser {
             Option<(glib::WeakRef<webkit6::WebView>, u64)>,
         )>,
     >,
-    search_row: gtk::Box,
 }
 impl Browser {
     #[cfg(debug_assertions)]
@@ -467,7 +469,7 @@ impl Browser {
         while !self
             .active()
             .is_some_and(|w| !w.is_loading() && w.uri().as_deref() == Some(url))
-            || self.search.text() != quote
+            || self.search.entry.text() != quote
         {
             if started.elapsed() > std::time::Duration::from_secs(20) {
                 return Err(format!(
@@ -477,7 +479,7 @@ impl Browser {
             }
             glib::timeout_future(std::time::Duration::from_millis(25)).await;
         }
-        if !self.search_row.is_visible() {
+        if !self.search.bar.is_visible() {
             return Err("Browser source search was hidden".into());
         }
         let web = self.active().ok_or("Browser source page disappeared")?;
@@ -493,6 +495,7 @@ impl Browser {
             let matches = matches.clone();
             move |_| matches.set(Some(0))
         });
+        self.finish_find();
         self.find();
         while matches.get().is_none() && started.elapsed() < std::time::Duration::from_secs(25) {
             glib::timeout_future(std::time::Duration::from_millis(25)).await;
@@ -584,22 +587,14 @@ impl Browser {
         let progress = gtk::ProgressBar::new();
         progress.set_visible(false);
         widget.add_top_bar(&progress);
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("Find in page")
-            .hexpand(true)
-            .build();
-        let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        find_row.set_margin_start(8);
-        find_row.set_margin_end(8);
-        find_row.append(&search);
-        let previous = button("go-up-symbolic", "Previous match");
-        let next = button("go-down-symbolic", "Next match");
-        let close_find = button("window-close-symbolic", "Close search");
-        find_row.append(&previous);
-        find_row.append(&next);
-        find_row.append(&close_find);
-        find_row.set_visible(false);
-        widget.add_top_bar(&find_row);
+        let search = crate::reader_frame::FindBar::new("Find in page", 16 * 1024);
+        // Reserve the translated count even while typing. Shrink the query
+        // before moving the entire navigation group to the next line.
+        search.bar.set_wrap_policy(adw::WrapPolicy::Minimum);
+        search.count.set_width_chars(16);
+        search.count.set_max_width_chars(16);
+        search.count.set_justify(gtk::Justification::Center);
+        widget.add_top_bar(&search.bar);
         widget.set_content(Some(&tabs));
         let status = gtk::Label::builder()
             .label("Browser is stopped")
@@ -617,7 +612,6 @@ impl Browser {
             "placeholder-text",
             "Enter an HTTP or HTTPS address",
         );
-        crate::i18n_ui::bind(&search, "placeholder-text", "Find in page");
         let download_page = downloads::Downloads::new();
         let pages = gtk::Stack::builder()
             .hhomogeneous(false)
@@ -666,7 +660,7 @@ impl Browser {
             epochs: RefCell::new(std::collections::HashMap::new()),
             tab_targets: RefCell::new(std::collections::HashMap::new()),
             quote: RefCell::new(None),
-            search_row: find_row.clone(),
+            find_owner: glib::WeakRef::new(),
         });
         let weak = Rc::downgrade(&this);
         this.address.connect_activate(move |entry| {
@@ -721,7 +715,7 @@ impl Browser {
             if let Some(b) = weak.upgrade() {
                 b.sync();
                 b.remember_tabs();
-                b.find();
+                b.finish_find();
                 if let Some(web) = b.active().filter(|web| !web.is_loading()) {
                     b.source_loaded(&web);
                 }
@@ -750,50 +744,15 @@ impl Browser {
             }
             glib::Propagation::Stop
         });
-        let weak = Rc::downgrade(&this);
-        this.search.connect_search_changed(move |_| {
-            if let Some(b) = weak.upgrade() {
-                b.find();
-            }
-        });
-        let weak = Rc::downgrade(&this);
-        previous.connect_clicked(move |_| {
-            if let Some(web) = weak.upgrade().and_then(|b| b.active()) {
-                if let Some(c) = web.find_controller() {
-                    c.search_previous();
-                }
-            }
-        });
-        let weak = Rc::downgrade(&this);
-        next.connect_clicked(move |_| {
-            if let Some(web) = weak.upgrade().and_then(|b| b.active()) {
-                if let Some(c) = web.find_controller() {
-                    c.search_next();
-                }
-            }
-        });
-        let weak = Rc::downgrade(&this);
-        let row = find_row.clone();
-        close_find.connect_clicked(move |_| {
-            row.set_visible(false);
-            if let Some(b) = weak.upgrade() {
-                if let Some(c) = b.active().and_then(|w| w.find_controller()) {
-                    c.search_finish();
-                }
-            }
-        });
+        this.wire_find(&widget);
         for (name, action) in actions {
             let weak = Rc::downgrade(&this);
             let popover = popover.clone();
-            let find_row = find_row.clone();
             action.connect_clicked(move |_| {
                 popover.popdown();
                 if let Some(b) = weak.upgrade() {
                     match name {
-                        "find" => {
-                            find_row.set_visible(true);
-                            b.search.grab_focus();
-                        }
+                        "find" => b.open_find(),
                         "zoom-in" | "zoom-out" | "zoom-reset" => {
                             if let Some(web) = b.active() {
                                 web.set_zoom_level(if name == "zoom-reset" {
@@ -841,20 +800,14 @@ impl Browser {
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&this);
         key.connect_key_pressed(move |_, key, _, modifiers| {
-            if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                && !modifiers.intersects(
-                    gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SUPER_MASK,
-                )
+            if modifiers & gtk::accelerator_get_default_mod_mask()
+                == gtk::gdk::ModifierType::CONTROL_MASK
             {
                 if let Some(b) = weak.upgrade() {
                     match key {
                         gtk::gdk::Key::l | gtk::gdk::Key::L => {
                             b.address.grab_focus();
                             b.address.select_region(0, -1);
-                        }
-                        gtk::gdk::Key::f | gtk::gdk::Key::F => {
-                            find_row.set_visible(true);
-                            b.search.grab_focus();
                         }
                         gtk::gdk::Key::t | gtk::gdk::Key::T => {
                             b.add_tab(None);
@@ -932,10 +885,10 @@ impl Browser {
             }
         };
         if let Some(quote) = quote {
-            self.search_row.set_visible(true);
-            self.search.set_text(&quote);
-            self.find();
+            self.search.entry.set_text(&quote);
+            self.search.bar.set_visible(true);
         }
+        self.find();
     }
     #[cfg(debug_assertions)]
     pub fn smoke_tabs_idle(&self) -> bool {
@@ -1299,6 +1252,7 @@ impl Browser {
         self.epochs
             .borrow_mut()
             .insert(web.as_ptr() as usize, epoch.clone());
+        self.watch_find(&web);
         let page = self.tabs.append(&web);
         page.set_title("New Tab");
         self.tabs.set_selected_page(&page);
@@ -1407,6 +1361,9 @@ impl Browser {
         web.connect_web_process_terminated(move |web, _| {
             if let Some(b) = weak.upgrade() {
                 b.cancel_page_file_dialogs(web);
+                if b.active().as_ref() == Some(web) {
+                    b.finish_find();
+                }
                 {
                     let Some(page) = b.page_for(web) else {
                         return;
@@ -1426,6 +1383,9 @@ impl Browser {
             if let Some(b) = weak.upgrade() {
                 if event == webkit6::LoadEvent::Started {
                     b.cancel_page_file_dialogs(web);
+                    if b.active().as_ref() == Some(web) {
+                        b.finish_find();
+                    }
                 }
                 {
                     let Some(page) = b.page_for(web) else {
@@ -1533,21 +1493,6 @@ impl Browser {
         } else {
             self.address.set_text("");
             self.progress.set_visible(false);
-        }
-    }
-    fn find(&self) {
-        if let Some(controller) = self.active().and_then(|w| w.find_controller()) {
-            let query = self.search.text();
-            if query.is_empty() {
-                controller.search_finish();
-            } else {
-                controller.search(
-                    &query,
-                    (webkit6::FindOptions::CASE_INSENSITIVE | webkit6::FindOptions::WRAP_AROUND)
-                        .bits(),
-                    1000,
-                );
-            }
         }
     }
     fn error(&self, message: &str) {
@@ -1678,6 +1623,10 @@ impl Browser {
         self.loading_preferences.set(false);
         self.pending.borrow_mut().take();
         self.quote.borrow_mut().take();
+        self.search.bar.set_visible(false);
+        self.finish_find();
+        self.search.entry.set_text("");
+        self.search.case.set_active(false);
         self.preferences.borrow_mut().take();
         let _ = self.cancel_file_dialogs(|_| true);
         let transfers = std::mem::take(&mut *self.downloads.borrow_mut());

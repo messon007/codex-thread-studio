@@ -274,7 +274,8 @@ impl Source {
         .await?;
         self.smoke_find_query("missing query");
         until("native HTML Find empty", || {
-            self.smoke_find_count().contains('0')
+            self.smoke_find_count() == crate::language::tr("No matches found")
+                && !self.smoke_html_can_step()
         })
         .await?;
         self.smoke_find_close();

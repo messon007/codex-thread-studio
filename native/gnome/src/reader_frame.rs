@@ -174,6 +174,27 @@ pub struct FindBar {
     pub count: gtk::Label,
 }
 
+/// WebKit reports u32::MAX when the match budget is exceeded.
+pub fn bind_web_matches(label: &gtk::Label, count: u32, limit: u32) {
+    crate::i18n_ui::bind_format(
+        label,
+        "label",
+        match count {
+            0 => "No matches found",
+            1 => "1 match",
+            _ => "{count} matches",
+        },
+        &[(
+            "count",
+            &if count == u32::MAX {
+                format!("{limit}+")
+            } else {
+                count.to_string()
+            },
+        )],
+    );
+}
+
 impl FindBar {
     pub fn new(placeholder: &str, limit: i32) -> Self {
         let bar = crate::adaptive::toolbar(6);

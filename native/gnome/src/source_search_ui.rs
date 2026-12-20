@@ -229,22 +229,10 @@ impl Source {
                 .upgrade()
                 .filter(|s| s.html_active() && s.search.bar.is_visible())
             {
-                crate::i18n_ui::bind_format(
+                crate::reader_frame::bind_web_matches(
                     &source.search.count,
-                    "label",
-                    if count == 1 {
-                        "1 match"
-                    } else {
-                        "{count} matches"
-                    },
-                    &[(
-                        "count",
-                        &if count == u32::MAX {
-                            format!("{}+", crate::html_ui::MATCH_LIMIT)
-                        } else {
-                            count.to_string()
-                        },
-                    )],
+                    count,
+                    crate::html_ui::MATCH_LIMIT,
                 );
                 source.search.previous.set_sensitive(count > 0);
                 source.search.next.set_sensitive(count > 0);
@@ -286,6 +274,10 @@ impl Source {
     #[cfg(debug_assertions)]
     pub(super) fn smoke_find_close(&self) {
         self.search.close.emit_clicked();
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn smoke_html_can_step(&self) -> bool {
+        self.search.next.is_sensitive() || self.search.previous.is_sensitive()
     }
     #[cfg(debug_assertions)]
     pub(super) fn smoke_find_count(&self) -> String {

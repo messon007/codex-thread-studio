@@ -1,5 +1,5 @@
 //! Private compatibility fixture. Grant only a private read-only fixture.
-use codex_thread_studio_gnome::content_widgets::rich;
+use codex_thread_studio_gnome::{content_widgets::rich, sdk_snapshot::Snapshot};
 use marknoria_gtk::{
     Lifecycle, ReaderOptions, ReaderWidget, adw,
     adw::prelude::AdwWindowExt,
@@ -33,7 +33,7 @@ fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
 
 // The source is a disposable fixture. Even that file may only reach the
 // SDK through the gateway's canonical project scope and immutable source API.
-fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_snapshot::Snapshot {
+fn gateway_snapshot(root: &std::path::Path) -> (Snapshot, Option<Snapshot>) {
     use codex_thread_studio_gnome::sdk_snapshot::private_gateway;
     use std::time::Instant;
     let project = root.join("project");
@@ -58,7 +58,7 @@ fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_sn
         heartbeat.set((Instant::now(), gap.max(last.elapsed()), count + 1));
         glib::ControlFlow::Continue
     });
-    let input = glib::MainContext::default().block_on(async {
+    let (input, candidate) = glib::MainContext::default().block_on(async {
         if interrupt {
             // Drop a partial export with no replacement, then replace the
             // second one. Both cancellations must run their Close operation.
@@ -78,6 +78,12 @@ fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_sn
                 }
             }
         }
+        let candidate = if std::env::var_os("STUDIO_SDK_INTERRUPT_INDEX").is_some() {
+            loader.open(&project, &pending).unwrap();
+            Some(loader.receive().await.unwrap())
+        } else {
+            None
+        };
         loader.open(&project, &file).unwrap();
         let input = loader.receive().await;
         drop(loader);
@@ -102,13 +108,19 @@ fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_sn
                     assert!(left[..n] == right[..n]);
                 }
                 assert_eq!(copy.read(&mut right).unwrap(), 0);
-                input
+                (input, candidate)
             })
             .await
             .unwrap()
     });
     source.remove();
     let (last, gap, ticks) = tick.get();
+    if let Some(candidate) = &candidate {
+        eprintln!(
+            "Separate pending GTK input: {} bytes in {} windows",
+            candidate.bytes, candidate.windows
+        );
+    }
     eprintln!(
         "Gateway {} bytes in {} windows, outside path and symlink denied, {}ms elapsed, {} GTK ticks, {}ms max gap",
         input.bytes,
@@ -130,10 +142,151 @@ fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_sn
             })
             .map(|entry| entry.path())
             .collect::<Vec<_>>();
-        assert_eq!(live, [input.path().parent().unwrap()]);
+        assert_eq!(live.len(), 1 + usize::from(candidate.is_some()));
+        for approved in std::iter::once(&input).chain(candidate.as_ref()) {
+            assert!(
+                live.iter()
+                    .any(|dir| dir == approved.path().parent().unwrap())
+            );
+        }
         std::fs::write(root.join("interrupt-verified"), "").unwrap();
     }
-    input
+    (input, candidate)
+}
+
+// Observe only this probe's children. Opening is emitted before the index
+// process exists, so a lifecycle-only test can pass without interrupting I/O.
+fn active_index(input: &std::path::Path) -> Option<(PathBuf, PathBuf)> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+        let children = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
+        for pid in children.split_whitespace() {
+            let process = PathBuf::from("/proc").join(pid);
+            let bytes = std::fs::read(process.join("cmdline")).unwrap_or_default();
+            let mut args = bytes.split(|b| *b == 0).skip(1);
+            if args.next() == Some(b"--marknoria-index".as_slice())
+                && args.next() == Some(input.as_os_str().as_bytes())
+            {
+                // Require actual partial indexing, not just exec of the worker.
+                // These file names are specific to the verified M4 fixture.
+                let cache = PathBuf::from(OsStr::from_bytes(args.next()?));
+                if cache
+                    .join("lines.bin")
+                    .metadata()
+                    .is_ok_and(|m| m.len() > 0)
+                    && !cache.join("index.json").exists()
+                    && process.exists()
+                {
+                    return Some((process, cache));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn interrupt_index(reader: &ReaderWidget, pending: &Snapshot, file: &std::path::Path) {
+    use marknoria_gtk::{CommandError, ReaderEvent};
+    use std::time::Instant;
+    let context = glib::MainContext::default();
+    let before = reader.state();
+    let original = before.descriptor.unwrap();
+    assert_ne!(pending.revision, original.revision);
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let _subscription = reader.subscribe(move |event| {
+        if let ReaderEvent::Completed { context, result } = event {
+            seen.borrow_mut().push((context.request, result));
+        }
+    });
+    for action in ["cancel", "close", "replace"] {
+        let request = reader
+            .open(FileGrant::read_only(pending.path()).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        let (process, cache) = loop {
+            context.iteration(false);
+            assert_eq!(reader.state().lifecycle, Lifecycle::Opening);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no active partial index"
+            );
+            if let Some(process) = active_index(pending.path()) {
+                break process;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let interrupted = Instant::now();
+        let (done, lifecycle) = match action {
+            "cancel" => {
+                assert!(reader.cancel(request).unwrap());
+                (None, Lifecycle::Ready)
+            }
+            "close" => (Some(reader.close().unwrap()), Lifecycle::Closed),
+            _ => (
+                Some(reader.open(FileGrant::read_only(file).unwrap()).unwrap()),
+                Lifecycle::Ready,
+            ),
+        };
+        let mut reaped = None;
+        loop {
+            context.iteration(false);
+            let state = reader.state();
+            assert!(
+                state
+                    .descriptor
+                    .as_ref()
+                    .is_none_or(|d| d.revision != pending.revision)
+            );
+            if !process.exists() {
+                reaped.get_or_insert_with(|| interrupted.elapsed());
+            }
+            if !state.busy && state.lifecycle == lifecycle && reaped.is_some() && !cache.exists() {
+                if action == "close" {
+                    assert!(state.descriptor.is_none() && state.error.is_none());
+                } else {
+                    let current = state.descriptor.unwrap();
+                    assert_eq!(current.revision, original.revision);
+                    if action == "cancel" {
+                        assert_eq!(current.id, original.id);
+                        assert_eq!(state.source_line, before.source_line);
+                        assert_eq!(state.view, View::Source);
+                        assert_eq!(state.error, Some(CommandError::Cancelled));
+                    } else {
+                        assert_ne!(current.id, original.id);
+                        assert!(state.error.is_none());
+                        assert_eq!(state.view, View::Preview);
+                    }
+                }
+                break;
+            }
+            assert!(
+                interrupted.elapsed() < Duration::from_secs(30),
+                "{action}: {:?} {:?}",
+                state.lifecycle,
+                state.error
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let events = events.borrow();
+        let results = |id| {
+            events
+                .iter()
+                .filter(|(r, _)| *r == id)
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(results(request), [Err(CommandError::Cancelled)]);
+        if let Some(id) = done {
+            assert_eq!(results(id), [Ok(())]);
+        }
+        eprintln!(
+            "Index {action}: child reaped by {}ms, settled {}ms, line {}",
+            reaped.unwrap().as_millis(),
+            interrupted.elapsed().as_millis(),
+            reader.state().source_line
+        );
+    }
 }
 
 fn main() {
@@ -194,7 +347,13 @@ fn main() {
     clock.disconnect(handler);
     assert!(message.is_mapped());
     eprintln!("First paint after {}ms", present.elapsed().as_millis());
-    let grant = std::env::var_os("STUDIO_SDK_GATEWAY").map(|_| gateway_snapshot(&root));
+    let (grant, candidate) = match std::env::var_os("STUDIO_SDK_GATEWAY") {
+        Some(_) => {
+            let (input, candidate) = gateway_snapshot(&root);
+            (Some(input), candidate)
+        }
+        None => (None, None),
+    };
     let file = grant
         .as_ref()
         .map(|g| g.path().to_owned())
@@ -202,7 +361,8 @@ fn main() {
     let started = std::time::Instant::now();
     reader.open(FileGrant::read_only(&file).unwrap()).unwrap();
     let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs(if candidate.is_some() { 90 } else { 45 });
     let wait = |lifecycle, view: Option<View>| loop {
         context.iteration(false);
         let state = reader.state();
@@ -384,6 +544,16 @@ fn main() {
             std::thread::sleep(Duration::from_millis(2));
         }
         eprintln!("Full cell main-loop max gap {}ms", gap.as_millis());
+    }
+    if let Some(candidate) = candidate {
+        reader.set_view(View::Source).unwrap();
+        wait(Lifecycle::Ready, Some(View::Source));
+        reader.go_to_source_line(target).unwrap();
+        wait(Lifecycle::Ready, Some(View::Source));
+        assert_eq!(reader.state().source_line, target);
+        interrupt_index(&reader, &candidate, &file);
+        drop(candidate);
+        std::fs::write(root.join("index-verified"), "").unwrap();
     }
     reader.close().unwrap();
     wait(Lifecycle::Closed, None);

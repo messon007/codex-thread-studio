@@ -88,6 +88,8 @@ def main():
     parser.add_argument("--gateway", type=Path, help="Exercise the installed Studio gateway before granting a snapshot to GTK")
     parser.add_argument("--interrupt", action="store_true",
                         help="Replace and cancel gateway exports after the first source window")
+    parser.add_argument("--interrupt-index", action="store_true",
+                        help="Cancel, close and replace active GTK index workers on Linux")
     parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
     parser.add_argument("--verify-table-line", type=int, action="append", default=[], metavar="LINE",
                         help="Compare a plain pipe row, including <br>, with both SDK projections (repeatable)")
@@ -95,6 +97,8 @@ def main():
     parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
     parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
     args = parser.parse_args()
+    if args.interrupt_index and not args.gateway:
+        parser.error("--interrupt-index requires --gateway")
     if args.interrupt and not args.gateway:
         parser.error("--interrupt requires --gateway")
     if args.cell_dialog and (not args.long_table or args.line not in (None, 6)):
@@ -140,6 +144,7 @@ def main():
         env.pop("STUDIO_SDK_CELL_DIALOG", None)
         env.pop("STUDIO_SDK_GATEWAY", None)
         env.pop("STUDIO_SDK_INTERRUPT", None)
+        env.pop("STUDIO_SDK_INTERRUPT_INDEX", None)
         if args.gateway:
             gateway = args.gateway.resolve(strict=True)
             if not gateway.is_file() or not os.access(gateway, os.X_OK):
@@ -150,14 +155,17 @@ def main():
             (project / "external.md").symlink_to(home / "outside.md")
             fixture.rename(project / "review.md")
             fixture = project / "review.md"
-            if args.interrupt:
-                # Distinct multi-window input. It must never reach ReaderWidget.
+            if args.interrupt or args.interrupt_index:
+                # A separate completed read-only snapshot is required for GTK.
                 old = project / "pending.md"
                 with old.open("wb") as out:
                     for i in range(1024):
                         out.write(f"## Pending {i}\n\n".encode() + b"x" * 4096 + b"\n\n")
                 old.chmod(0o400)
+            if args.interrupt:
                 env["STUDIO_SDK_INTERRUPT"] = "1"
+            if args.interrupt_index:
+                env["STUDIO_SDK_INTERRUPT_INDEX"] = "1"
             snapshots = home / "snapshots"
             snapshots.mkdir(mode=0o700)
             env.update(STUDIO_SDK_GATEWAY="1", CODEX_THREAD_STUDIO_GATEWAY_BIN=str(gateway),
@@ -181,6 +189,10 @@ def main():
             raise RuntimeError("Gateway export left a private snapshot directory")
         if args.interrupt and not (home / "interrupt-verified").is_file():
             raise RuntimeError("Gateway interrupt checks were skipped")
+        if args.interrupt_index and not (home / "index-verified").is_file():
+            raise RuntimeError("GTK index interrupt checks were skipped")
+        if args.interrupt_index and any((home / "indexes").glob("mn-reader-*")):
+            raise RuntimeError("GTK index directory survived close")
         if args.cell_dialog and (home / "dialog-verified").read_text() != str(len(long_cell.value().encode())):
             raise RuntimeError("Incomplete clipboard check")
         if (home / "probe-completed").read_text() != str(args.line):
@@ -195,7 +207,8 @@ def main():
                 shutil.copyfile(home / name, args.snapshots / name)
         print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
                           "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
-                          "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt, "sourceLine": args.line, "bytes": fixture.stat().st_size}))
+                          "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt,
+                          "interruptIndex": args.interrupt_index, "sourceLine": args.line, "bytes": fixture.stat().st_size}))
 
 
 if __name__ == "__main__":

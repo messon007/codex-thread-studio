@@ -1,5 +1,39 @@
 # MarkNoria GTK SDK 消费方验收
 
+## 2026-12-20 GTK 控件索引中断
+
+新增的 `--interrupt-index` 在 Linux 上使用实际索引进程。它和
+`--interrupt` 分别验证控件索引与网关导出，可以组合。宿主只交付完整的
+只读快照。等待本测试启动的子进程为指定快照写出非空行号索引，且完整
+索引尚未生成时，再调用公开的取消、关闭或替换命令。此观测使用 Linux
+`/proc` 和 M4 的缓存文件名，仅用于验证固定交付，生产代码不依赖这些细节。
+
+使用 Ubuntu 26.04.1 的独立 Mutter Wayland 会话和安装包网关。初测只确认了
+子进程启动，以下复测增加了部分索引文件的检查。每次中断的候选文档均为
+4,212,650 字节、经 34 次读取生成的独立快照。时间为单次调试构建下从发出
+命令到观察到旧进程消失、再到状态稳定且临时索引删除的累计毫秒数。
+
+| 原文档 | 取消 | 关闭 | 替换 |
+| --- | --- | --- | --- |
+| 93 字节，M4 原始源码，对齐 GTK 绑定 | 42 / 52 | 41 / 44 | 42 / 111 |
+| 15,393,870 字节，另加临时长行补丁 | 36 / 104 | 25 / 32 | 45 / 1687 |
+
+取消后保留原文档标识和 Source 行号，分别为第 5 和 1812 行。公开状态中
+仍有 `Cancelled` 标记。关闭后清空文档。替换从尚未完成的打开操作转向
+原始快照，新文档标识变更，版本一致，显示 Preview。每次旧请求都只收到
+一次取消结果，测试退出后无残留快照和阅读器索引。真实报告副本的第
+1810–1815 行通过逐格检查，原稿哈希未变。
+
+```sh
+gateway="$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --interrupt --interrupt-index --line 5 --verify-table-line 5
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --interrupt-index --experiment "$PATCH" --document "$REVIEW_MD" --line 1812 --verify-table-line 1810 --verify-table-line 1811 --verify-table-line 1812 --verify-table-line 1813 --verify-table-line 1814 --verify-table-line 1815
+```
+
+固定交付仍报告表格工具栏最小宽度为 669 像素。长行补丁只应用到临时
+解包目录。此项验证不解除绑定、长行、窄栏及重复索引的集成限制，未改动
+普通构建和本地验收包。
+
 ## 2026-12-20 后台快照、取消和替换
 
 再次核对了 #36 和 `native-desktop`，开发分支仍为 `15db75c`。沿用固定
@@ -34,7 +68,7 @@ python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway"
 python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --interrupt --experiment "$PATCH" --document "$REVIEW_MD" --line 1812 --verify-table-line 1810 --verify-table-line 1811 --verify-table-line 1812 --verify-table-line 1813 --verify-table-line 1814 --verify-table-line 1815
 ```
 
-这里只验证了复制阶段的取消。控件自行索引时的取消、远程文档、相对资源、
+本节只验证复制阶段的取消。控件索引中断见上节。远程文档、相对资源、
 批注与编辑冲突仍需验证。重复索引、绑定和长行限制仍在。主程序继续使用
 现有原生阅读器，未引入外部源码、运行时或新的普通构建依赖。
 

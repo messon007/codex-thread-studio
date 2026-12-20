@@ -167,7 +167,6 @@ impl Presentation {
                     .name(format!("studio-flow-syntax-{next}"))
                     .foreground_rgba(&rgba(paint.foreground))
                     .background_rgba(&rgba(paint.background))
-                    .weight(if paint.bold { 700 } else { 400 })
                     .style(if paint.italic {
                         gtk::pango::Style::Italic
                     } else {
@@ -179,6 +178,15 @@ impl Presentation {
                         gtk::pango::Underline::None
                     })
                     .build();
+                use crate::appearance_ui::{watch_text_role, TextRole};
+                watch_text_role(
+                    &tag,
+                    if paint.bold {
+                        TextRole::CodeStrong
+                    } else {
+                        TextRole::Syntax
+                    },
+                );
                 buffer.tag_table().add(&tag);
                 tag
             });

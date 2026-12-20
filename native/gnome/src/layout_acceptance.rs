@@ -202,6 +202,11 @@ pub(super) async fn run(
         }
         for position in [600, 420, 320, 960] {
             ui.workspace.set_position(position);
+            // Observe the settled allocation, including the application's
+            // deferred width policy. A single timer can sample a transient
+            // position before the idle handler has even run.
+            until(|| !ui.layout_queued.get() && ui.workspace.position() == ui.conversation.width())
+                .await?;
             glib::timeout_future(Duration::from_millis(80)).await;
             if matches!(phase, "context" | "queued" | "large-type") {
                 context(ui, directory)?;
@@ -309,7 +314,7 @@ pub(super) async fn run(
                             if let Some(tag) = start
                                 .tags()
                                 .into_iter()
-                                .find(|tag| tag.weight() >= 700 && tag.scale() > 1.0)
+                                .find(|tag| tag.weight() == 500 && tag.scale() > 1.0)
                             {
                                 if let Some(mut font) = view.pango_context().font_description() {
                                     let factor = if font.is_size_absolute() {
@@ -320,7 +325,7 @@ pub(super) async fn run(
                                     heading_body_pixels = Some(
                                         font.size() as f64 / gtk::pango::SCALE as f64 * factor,
                                     );
-                                    font.set_weight(gtk::pango::Weight::Bold);
+                                    font.set_weight(gtk::pango::Weight::Medium);
                                     let size = font.size() as f64 * tag.scale();
                                     if font.is_size_absolute() {
                                         font.set_absolute_size(size);
@@ -340,7 +345,7 @@ pub(super) async fn run(
                         } else {
                             96.0 / 72.0
                         };
-                    font.weight() != gtk::pango::Weight::Bold
+                    font.weight() != gtk::pango::Weight::Medium
                         || match heading_body_pixels {
                             Some(body) => (body - 24.0).abs() > 0.5 || pixels < body * 1.25,
                             None => (pixels - 48.0).abs() > 0.5,
@@ -372,7 +377,7 @@ pub(super) async fn run(
             {
                 return Err("Responsive model selector truncated the stored display value".into());
             }
-            samples.push(json!({"phase":phase,"headingBodyPixels":heading_body_pixels,"headingFont":heading_font.map(|f|f.to_string()),"contextVisible":matches!(phase,"context"|"large-type"),"reader":reader,"requested":position,"effective":ui.workspace.position(),"minimumPosition":ui.workspace.min_position(),"maximumPosition":ui.workspace.max_position(),"conversation":geometry(&ui.conversation,&ui.window),"composer":composer,"transcript":geometry(&ui.transcript_view,&ui.conversation),"horizontalValue":ui.transcript_scroll.hadjustment().value(),"horizontalUpper":ui.transcript_scroll.hadjustment().upper(),"rows":rows,"controls":buttons,"offenders":offenders}));
+            samples.push(json!({"phase":phase,"headingBodyPixels":heading_body_pixels,"headingFont":heading_font.map(|f|f.to_string()),"contextVisible":matches!(phase,"context"|"large-type"),"reader":reader,"requested":position,"effective":ui.workspace.position(),"available":ui.conversation.width()+ui.tools.width(),"minimumPosition":ui.workspace.min_position(),"maximumPosition":ui.workspace.max_position(),"conversation":geometry(&ui.conversation,&ui.window),"composer":composer,"transcript":geometry(&ui.transcript_view,&ui.conversation),"horizontalValue":ui.transcript_scroll.hadjustment().value(),"horizontalUpper":ui.transcript_scroll.hadjustment().upper(),"rows":rows,"controls":buttons,"offenders":offenders}));
             if phase == "long-names" && position == 320 {
                 popup_result = model_popup(ui, &long_name, directory).await?;
             }

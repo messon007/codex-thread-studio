@@ -206,10 +206,7 @@ pub fn formatted_at(
     buffer.set_enable_undo(false);
     let line_height = crate::appearance_ui::markdown_line_tag(&buffer, content.source_only);
     let tags = [
-        gtk::TextTag::builder()
-            .name("studio-bold")
-            .weight(700)
-            .build(),
+        gtk::TextTag::builder().name("studio-bold").build(),
         gtk::TextTag::builder()
             .name("studio-italic")
             .style(gtk::pango::Style::Italic)
@@ -228,8 +225,7 @@ pub fn formatted_at(
     }
     crate::appearance_ui::watch_inline_tag(&tags[3]);
     let link = crate::appearance_ui::link_tag(&buffer);
-    // Strong emphasis stays stronger than the configured inline-code weight.
-    tags[0].set_priority(buffer.tag_table().size() - 1);
+    crate::appearance_ui::watch_text_role(&tags[0], crate::appearance_ui::TextRole::ReadingStrong);
     let (scroll, view) = scrollable(&buffer, content.source_only);
     reading.scroll.attach(&view, &scroll);
     if !content.source_only {
@@ -310,6 +306,7 @@ pub fn formatted_at(
                 ),
             );
         }
+        crate::appearance_ui::emphasize_inline_code(&text, &tags[0], &tags[3]);
         for id in &part.links {
             let span = &source.links[*id];
             text.apply_tag(

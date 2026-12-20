@@ -282,7 +282,16 @@ impl Divider {
         let limits = (width, minimum, maximum);
         let min = minimum.max((width * 35 + 50) / 100).min(maximum);
         let max = maximum.min(width - 310).max(min);
-        if self.allocation == Some(limits) && self.last != observed {
+        // GTK can coalesce a font remeasurement with a later divider move.
+        // With unchanged total width a new minimum/maximum can only clamp
+        // the old position. Any other movement represents a fresh request.
+        let moved = self.allocation.is_some_and(|(previous_width, _, _)| {
+            previous_width == width
+                && observed != self.last
+                && (self.allocation == Some(limits)
+                    || observed != self.last.clamp(minimum.min(maximum), maximum))
+        });
+        if moved {
             self.preferred = Some(width - observed.clamp(min, max));
         }
         self.allocation = Some(limits);
@@ -301,4 +310,21 @@ fn shared_divider_respects_measurement_without_losing_drag_intent() {
     assert_eq!(d.resolve(900, 400, 590, 500), 400);
     assert_eq!(d.resolve(1200, 320, 890, 600), 550);
     assert_eq!(d.resolve(1200, 320, 890, 980), 890);
+}
+
+#[test]
+fn remeasured_panes_keep_only_deliberate_divider_changes() {
+    let mut d = Divider::default();
+    d.resolve(1279, 405, 938, 694);
+    assert_eq!(d.resolve(1279, 405, 938, 938), 938);
+    // The first observation after the change may be the new request.
+    let mut moved = d;
+    assert_eq!(moved.resolve(1279, 419, 933, 420), 448);
+    assert_eq!(moved.resolve(1279, 405, 938, 448), 448);
+    assert_eq!(moved.resolve(1279, 419, 933, 600), 600);
+    // Merely clamping after a font change must restore the old preference.
+    assert_eq!(d.resolve(1279, 419, 933, 933), 933);
+    assert_eq!(d.resolve(1279, 405, 938, 933), 938);
+    assert_eq!(d.resolve(1000, 405, 680, 650), 659);
+    assert_eq!(d.invalidate().resolve(1279, 405, 938, 500), 938);
 }

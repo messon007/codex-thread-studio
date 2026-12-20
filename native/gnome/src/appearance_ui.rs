@@ -24,6 +24,13 @@ mod inline_acceptance;
 #[path = "appearance_markdown_acceptance.rs"]
 mod markdown_acceptance;
 thread_local! {static ACTIVE:RefCell<Weak<Runtime>>=RefCell::new(Weak::new());}
+#[derive(Clone, Copy)]
+pub(crate) enum TextRole {
+    CodeFont,
+    ReadingStrong,
+    CodeStrong,
+    Syntax,
+}
 pub struct Runtime {
     provider: gtk::CssProvider,
     display: gdk::Display,
@@ -32,7 +39,7 @@ pub struct Runtime {
     clamps: RefCell<Vec<glib::WeakRef<adw::Clamp>>>,
     terminals: RefCell<Vec<glib::WeakRef<vte::Terminal>>>,
     inline_labels: RefCell<Vec<Weak<InlineLabel>>>,
-    inline_tags: RefCell<Vec<glib::WeakRef<gtk::TextTag>>>,
+    inline_tags: RefCell<Vec<(glib::WeakRef<gtk::TextTag>, TextRole)>>,
     markdown_blocks: RefCell<Vec<(glib::WeakRef<gtk::Widget>, i32, i32)>>,
     markdown_lines: RefCell<Vec<(glib::WeakRef<gtk::TextTag>, bool)>>,
     diagrams: RefCell<Vec<Weak<dyn Fn()>>>,
@@ -161,9 +168,9 @@ impl Runtime {
                 false
             }
         });
-        self.inline_tags.borrow_mut().retain(|weak| {
+        self.inline_tags.borrow_mut().retain(|(weak, role)| {
             if let Some(tag) = weak.upgrade() {
-                Self::inline_tag(&tag, Some(&reply.plan));
+                Self::inline_tag(&tag, *role, Some(&reply.plan));
                 true
             } else {
                 false
@@ -215,7 +222,22 @@ impl Runtime {
     fn font(terminal: &vte::Terminal, plan: &Plan) {
         terminal.set_font(Self::code_font(Some(plan)).as_ref());
     }
-    fn inline_tag(tag: &gtk::TextTag, plan: Option<&Plan>) {
+    fn inline_tag(tag: &gtk::TextTag, role: TextRole, plan: Option<&Plan>) {
+        let code = plan.and_then(|p| p.code.as_ref()).map(|c| c.2);
+        let weight = match role {
+            TextRole::ReadingStrong => Some(
+                plan.and_then(|p| p.content_weight)
+                    .map(appearance::emphasis)
+                    .unwrap_or(700),
+            ),
+            TextRole::CodeStrong => Some(code.map(appearance::emphasis).unwrap_or(700)),
+            TextRole::Syntax => Some(code.unwrap_or(400)),
+            TextRole::CodeFont => None,
+        };
+        if let Some(weight) = weight {
+            tag.set_weight(weight.into());
+            return;
+        }
         if let Some(font) = Self::code_font(plan) {
             tag.set_font_desc(Some(&font));
         } else {
@@ -335,7 +357,7 @@ pub fn watch_terminal(terminal: &vte::Terminal) {
     });
 }
 
-/// Weak bindings update realized inline code after Save without rebuilding rows.
+/// Weak bindings update realized code and emphasis after Save without rebuilding rows.
 /// A label can later change between markup and plain text; its override follows it.
 struct InlineLabel {
     widget: glib::WeakRef<gtk::Label>,
@@ -366,7 +388,8 @@ pub fn watch_inline_label(label: &gtk::Label) {
                 }
                 binding.applied.replace(None);
                 binding.source.replace(
-                    (label.uses_markup() && markup.contains("<tt>")).then(|| markup.to_string()),
+                    (label.uses_markup() && (markup.contains("<tt>") || markup.contains("<b>")))
+                        .then(|| markup.to_string()),
                 );
                 if Runtime::inline_label(&binding, runtime.plan.borrow().as_ref())
                     && !binding.registered.replace(true)
@@ -416,16 +439,66 @@ pub fn link_tag(buffer: &gtk::TextBuffer) -> gtk::TextTag {
     tag
 }
 pub fn watch_inline_tag(tag: &gtk::TextTag) {
+    watch_text_role(tag, TextRole::CodeFont);
+}
+
+pub(crate) fn watch_text_role(tag: &gtk::TextTag, role: TextRole) {
     ACTIVE.with(|active| {
-        if let Some(runtime) = active.borrow().upgrade() {
-            Runtime::inline_tag(tag, runtime.plan.borrow().as_ref());
+        let runtime = active.borrow().upgrade();
+        let plan = runtime.as_ref().map(|r| r.plan.borrow());
+        Runtime::inline_tag(tag, role, plan.as_deref().and_then(Option::as_ref));
+        if let Some(runtime) = runtime.as_ref() {
             let mut tags = runtime.inline_tags.borrow_mut();
             if tags.len() % 64 == 0 {
-                tags.retain(|w| w.upgrade().is_some());
+                tags.retain(|(w, _)| w.upgrade().is_some());
             }
-            tags.push(tag.downgrade());
+            tags.push((tag.downgrade(), role));
         }
     });
+}
+
+/// Only the intersection of strong and inline code uses the code emphasis
+/// weight. Walk tag boundaries once per bounded page, independent of the
+/// parser's span order. Reuse the same tag when paging the buffer.
+pub(crate) fn emphasize_inline_code(
+    buffer: &gtk::TextBuffer,
+    bold: &gtk::TextTag,
+    code: &gtk::TextTag,
+) {
+    let table = buffer.tag_table();
+    let mut cursor = buffer.start_iter();
+    let mut overlay = table.lookup("studio-strong-code");
+    while !cursor.is_end() {
+        if !cursor.has_tag(code) {
+            if !cursor.forward_to_tag_toggle(Some(code)) {
+                break;
+            }
+            continue;
+        }
+        if !cursor.has_tag(bold) {
+            if !cursor.forward_to_tag_toggle(Some(bold)) {
+                break;
+            }
+            continue;
+        }
+        let start = cursor;
+        let mut end = cursor;
+        cursor.forward_to_tag_toggle(Some(code));
+        end.forward_to_tag_toggle(Some(bold));
+        if end.offset() < cursor.offset() {
+            cursor = end;
+        }
+        if cursor.offset() <= start.offset() {
+            break;
+        }
+        let tag = overlay.get_or_insert_with(|| {
+            let tag = gtk::TextTag::builder().name("studio-strong-code").build();
+            watch_text_role(&tag, TextRole::CodeStrong);
+            table.add(&tag);
+            tag
+        });
+        buffer.apply_tag(tag, &start, &cursor);
+    }
 }
 pub fn watch_markdown_block(widget: &impl IsA<gtk::Widget>) {
     let widget = widget.upcast_ref::<gtk::Widget>();
@@ -1234,6 +1307,7 @@ impl Panel {
         }
         inline.verify(true)?;
         inline.selection_round_trip(&self.runtime)?;
+        let weights = inline_acceptance::weight_matrix(&self.runtime).await?;
         let modes = self.smoke_markdown_modes(directory, true).await?;
         let late_inline = inline_acceptance::Probe::new().await?;
         late_inline.verify(true)?;
@@ -1363,7 +1437,7 @@ impl Panel {
             ));
         }
         Ok(
-            json!({"ok":true,"explicitSave":true,"invalidRetained":true,"conflictRetained":true,"reloadCancellation":true,"closeCancellation":true,"nativeFontReset":true,"terminalFont":font.to_string(),"existingAndNewWidth":true,"widthAllocations":width_allocations,"inlineCodeTypography":true,"inlineCodeReset":true,"inlineCodeReuse":true,"inlineCodeSelection":true,"inlineCodeEmphasis":true,"markdownModes":modes,"defaultFontModes":true,"cssErrors":errors.borrow().len()}),
+            json!({"ok":true,"explicitSave":true,"invalidRetained":true,"conflictRetained":true,"reloadCancellation":true,"closeCancellation":true,"nativeFontReset":true,"terminalFont":font.to_string(),"existingAndNewWidth":true,"widthAllocations":width_allocations,"inlineCodeTypography":true,"inlineCodeReset":true,"inlineCodeReuse":true,"inlineCodeSelection":true,"inlineCodeEmphasis":true,"weightMatrix":weights,"markdownModes":modes,"defaultFontModes":true,"cssErrors":errors.borrow().len()}),
         )
     }
 }

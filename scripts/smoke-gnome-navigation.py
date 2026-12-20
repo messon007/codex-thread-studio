@@ -317,7 +317,7 @@ def inspect(root,bundle):
     def check(name,value):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
-    chinese = (root/'outline-tree-zh').exists()
+    chinese = (root/'outline-tree-zh').exists() or (root/'type-zh').exists()
     monitor = (1280, 800) if chinese or (root/'compact-find').exists() else (1600, 1000)
     with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
         if any((root / kind).exists() for kind in ('chat-find', 'pdf-visit', 'outline-visit')):
@@ -526,7 +526,9 @@ def inspect(root,bundle):
                         return
                     if (root / 'session-workspace').exists():
                         import session_workspace
-                        if (root / 'image-visit').exists():
+                        if (root/'type-profile').exists():
+                            report['weights'] = session_workspace.weight_profile(root, bundle, client, visible, composer, shot, check)
+                        elif (root / 'image-visit').exists():
                             session_workspace.image_visit(root, bundle, client, TITLES, visible, select, composer, shot, check,
                                                             owned, fixture.click_window_rect)
                         elif (root / 'html-visit').exists():
@@ -789,6 +791,7 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
+    parser.add_argument('--type-profile', choices=['light','dark','zh'], help='Check live Markdown weights in chat and the reader')
     parser.add_argument('--outline-tree-zh', action='store_true', help='Check the Chinese outline at 1280x800 with high contrast')
     parser.add_argument('--outline-tree', action='store_true', help='Check collapsing and filtering Markdown sections')
     parser.add_argument('--outline-visit', action='store_true', help='Check session-local contents and exact search')
@@ -916,6 +919,13 @@ def main():
     if args.table_visit:
         args.session_workspace=True
         (root / 'table-visit').touch()
+    if args.type_profile:
+        args.session_workspace = True
+        (root/'type-profile').write_text(args.type_profile)
+        if args.type_profile == 'zh':
+            (root/'type-zh').touch()
+        import session_workspace
+        session_workspace.prepare_weights(root, args.type_profile)
     if args.session_workspace:
         (root / 'session-workspace').touch()
         prefs = root / 'config/codex-thread-studio/gnome.json'

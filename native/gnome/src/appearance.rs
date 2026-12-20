@@ -71,6 +71,7 @@ pub struct Plan {
     pub maximum: i32,
     pub threshold: i32,
     pub code: Option<(String, f64, u16)>,
+    pub content_weight: Option<u16>,
     pub markdown: MarkdownMode,
     pub diagram: crate::diagram_style::Style,
 }
@@ -131,17 +132,26 @@ impl MarkdownMode {
         css
     }
 }
+pub fn emphasis(weight: u16) -> u16 {
+    weight.saturating_add(100).min(700)
+}
+
+fn pango_weight(weight: u16) -> gtk::pango::Weight {
+    use gtk::pango::Weight;
+    match weight {
+        500 => Weight::Medium,
+        600 => Weight::Semibold,
+        700 => Weight::Bold,
+        _ => Weight::Normal,
+    }
+}
 impl Plan {
     pub fn code_font(&self) -> Option<gtk::pango::FontDescription> {
         self.code.as_ref().map(|(family, size, weight)| {
             let mut font = gtk::pango::FontDescription::new();
             font.set_family(family);
             font.set_absolute_size(size * gtk::pango::SCALE as f64);
-            font.set_weight(match weight {
-                500 => gtk::pango::Weight::Medium,
-                600 => gtk::pango::Weight::Semibold,
-                _ => gtk::pango::Weight::Normal,
-            });
+            font.set_weight(pango_weight(*weight));
             font
         })
     }
@@ -149,10 +159,17 @@ impl Plan {
     /// not a Markdown/HTML parser: source HTML is already escaped by the worker.
     /// Pango still owns parsing, UTF-8 ranges, links, shaping and selection.
     pub fn inline_markup(&self, original: &str) -> String {
-        let Some(_) = &self.code else {
+        let Some((_, _, code_weight)) = &self.code else {
             return original.to_owned();
         };
+        let strong = format!(
+            "<span weight=\"{}\">",
+            self.content_weight.map(emphasis).unwrap_or(700)
+        );
         if !original.contains("<tt>") {
+            if original.contains("<b>") {
+                return original.replace("<b>", &strong).replace("</b>", "</span>");
+            }
             return original.to_owned();
         }
         let base = self.code_font().unwrap();
@@ -165,7 +182,7 @@ impl Plan {
                     gtk::pango::Style::Normal
                 });
                 if index & 1 != 0 {
-                    font.set_weight(gtk::pango::Weight::Bold);
+                    font.set_weight(pango_weight(emphasis(*code_weight)));
                 }
                 let font = font
                     .to_string()
@@ -174,7 +191,12 @@ impl Plan {
                     .replace('>', "&gt;")
                     .replace('"', "&quot;")
                     .replace('\'', "&apos;");
-                format!("<span font_desc=\"{font}\">")
+                let weight = if index & 1 != 0 {
+                    emphasis(*code_weight)
+                } else {
+                    *code_weight
+                };
+                format!("<span font_desc=\"{font}\" weight=\"{weight}\">")
             })
             .collect();
         let mut output = String::with_capacity(original.len());
@@ -190,11 +212,11 @@ impl Plan {
             match tag {
                 "<b>" => {
                     bold += 1;
-                    output.push_str(tag);
+                    output.push_str(&strong);
                 }
                 "</b>" => {
                     bold = bold.saturating_sub(1);
-                    output.push_str(tag);
+                    output.push_str("</span>");
                 }
                 "<i>" => {
                     italic += 1;
@@ -253,6 +275,7 @@ impl Snapshot {
             maximum,
             threshold,
             code: None,
+            content_weight: None,
             markdown,
             diagram: crate::diagram_style::Style::default(),
         };
@@ -271,6 +294,7 @@ impl Snapshot {
             }
             let content_size = t.content_font_size.unwrap_or(t.ui_font_size);
             let content_weight = t.content_font_weight.unwrap_or(t.ui_font_weight);
+            plan.content_weight = Some(content_weight);
             if ![
                 t.ui_font_size,
                 t.workspace_font_size,
@@ -322,20 +346,21 @@ impl Snapshot {
                  .studio-shell row:selected .studio-session-title {{ font-weight: {}; }}\n",
                 (t.ui_font_size - 2.0).max(12.0),
                 t.ui_font_weight,
-                (t.ui_font_weight + 100).min(700),
+                emphasis(t.ui_font_weight),
             ));
             plan.css.push_str(&format!(
                 ".studio-shell .studio-menu-count {{ font-size: {}px; font-weight: {}; }}\n\
                  .studio-shell .studio-browser-engine {{ font-size: {}px; }}\n",
                 (t.ui_font_size - 4.).max(10.),
-                (t.ui_font_weight + 100).min(700),
+                emphasis(t.ui_font_weight),
                 (t.ui_font_size - 2.).max(12.),
             ));
             // Role typography sets the base size; retain Markdown heading hierarchy.
             for (class, scale) in [("title-1", 2.0), ("title-2", 1.5), ("title-3", 1.25)] {
                 plan.css.push_str(&format!(
-                    ".studio-content.{class} {{ font-size: {}px; font-weight: 700; }}\n",
-                    content_size * scale
+                    ".studio-content.{class} {{ font-size: {}px; font-weight: {}; }}\n",
+                    content_size * scale,
+                    emphasis(content_weight)
                 ));
             }
             plan.contrast = t.high_contrast;
@@ -428,12 +453,66 @@ mod tests {
         }
     }
     #[test]
+    fn emphasis_uses_the_source_profile() {
+        let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "revision":"a".repeat(64),
+            "values":{"typography":{"uiFontFamily":"sans-serif","uiFontWeight":600,
+                "codeFontFamily":"monospace","codeFontSize":14,"codeFontWeight":400,
+                "highContrast":false}},
+            "fonts":{"ui":["sans-serif"],"content":["sans-serif"],"workspace":["sans-serif"],"code":["monospace"]}
+        })).unwrap();
+        for (body, code) in [(400, 500), (500, 600), (600, 400)] {
+            snapshot.values["typography"]["contentFontWeight"] = body.into();
+            snapshot.values["typography"]["codeFontWeight"] = code.into();
+            let plan = snapshot.plan().unwrap();
+            let source = "<b>中文 <i><tt>strong</tt></i></b> <tt>plain</tt> &lt;b&gt;";
+            let markup = plan.inline_markup(source);
+            let (attrs, text, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
+            assert_eq!(text.as_str(), "中文 strong plain <b>");
+            let mut it = attrs.iterator();
+            let mut found = Vec::new();
+            loop {
+                let (a, b) = it.range();
+                for (key, expected) in [
+                    ("中文", body + 100),
+                    ("strong", code + 100),
+                    ("plain", code),
+                ] {
+                    let start = text.find(key).unwrap() as i32;
+                    if a <= start && start < b {
+                        use gtk::glib::translate::IntoGlib;
+                        assert_eq!(
+                            it.font().0.weight().into_glib(),
+                            expected,
+                            "{key} in {markup}"
+                        );
+                        found.push(key);
+                    }
+                }
+                if !it.next_style_change() {
+                    break;
+                }
+            }
+            assert_eq!(found, ["中文", "strong", "plain"]);
+            assert!(plan.css.contains(&format!(
+                ".studio-content.title-1 {{ font-size: 28px; font-weight: {};",
+                body + 100
+            )));
+            let standalone = plan.inline_markup("<b>text</b>");
+            let (attrs, _, _) = gtk::pango::parse_markup(&standalone, '\0').unwrap();
+            use gtk::glib::translate::IntoGlib;
+            assert_eq!(attrs.iterator().font().0.weight().into_glib(), body + 100);
+        }
+    }
+
+    #[test]
     fn inline_code_profile_round_trips_pango_text_and_nested_emphasis() {
         let plan = Plan {
             css: String::new(),
             contrast: false,
             maximum: 960,
             threshold: 960,
+            content_weight: Some(400),
             code: Some(("Font \"quote\" & <literal>,monospace".into(), 15.0, 600)),
             markdown: MarkdownMode::Technical,
             diagram: Default::default(),

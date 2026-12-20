@@ -732,6 +732,7 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
         });
         widget.connect_unmap(move |_| paintable.set_widget(None::<&gtk::Widget>));
     }
+    let mut heading_tags: [Option<gtk::TextTag>; 3] = std::array::from_fn(|_| None);
     let mut inline_tags: [Option<gtk::TextTag>; 4] = std::array::from_fn(|_| None);
     let mut code_tag: Option<gtk::TextTag> = None;
     for span in &document.spans {
@@ -740,6 +741,24 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
                 let tag = crate::appearance_ui::markdown_line_tag(&buffer, true);
                 tag.set_family(Some("monospace"));
                 crate::appearance_ui::watch_inline_tag(&tag);
+                tag
+            });
+            buffer.apply_tag(
+                tag,
+                &buffer.iter_at_offset(span.characters.start as i32),
+                &buffer.iter_at_offset(span.characters.end as i32),
+            );
+            continue;
+        }
+        if let Style::Heading(level) = &span.style {
+            let i = usize::from(level.saturating_sub(1).min(2));
+            let tag = heading_tags[i].get_or_insert_with(|| {
+                let tag = gtk::TextTag::builder().scale([1.7, 1.4, 1.15][i]).build();
+                crate::appearance_ui::watch_text_role(
+                    &tag,
+                    crate::appearance_ui::TextRole::ReadingStrong,
+                );
+                buffer.tag_table().add(&tag);
                 tag
             });
             buffer.apply_tag(
@@ -769,7 +788,12 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
         let tag = match &span.style {
             Style::Inline(style) => match style {
                 studio_markdown_native::inline::Style::Bold => {
-                    gtk::TextTag::builder().weight(700).build()
+                    let tag = gtk::TextTag::new(None);
+                    crate::appearance_ui::watch_text_role(
+                        &tag,
+                        crate::appearance_ui::TextRole::ReadingStrong,
+                    );
+                    tag
                 }
                 studio_markdown_native::inline::Style::Italic => gtk::TextTag::builder()
                     .style(gtk::pango::Style::Italic)
@@ -781,15 +805,7 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
                     gtk::TextTag::builder().family("monospace").build()
                 }
             },
-            Style::Heading(level) => gtk::TextTag::builder()
-                .weight(700)
-                .scale(match level {
-                    1 => 1.7,
-                    2 => 1.4,
-                    _ => 1.15,
-                })
-                .build(),
-            Style::Code(_) => gtk::TextTag::builder().family("monospace").build(),
+            Style::Heading(_) | Style::Code(_) => unreachable!("handled by shared tags above"),
             Style::Paragraph { indent, quote } => gtk::TextTag::builder()
                 .left_margin(24 + *indent as i32 * 16)
                 .pixels_above_lines(if *quote { 4 } else { 0 })
@@ -811,8 +827,12 @@ pub fn view_with_options(prepared: Prepared, options: Options) -> Result<View, S
             &buffer.iter_at_offset(span.characters.end as i32),
         );
     }
-    if let Some(bold) = &inline_tags[0] {
-        bold.set_priority(buffer.tag_table().size() - 1);
+    if let Some(code) = &inline_tags[3] {
+        // Code inside a heading uses the code profile, regardless of tag creation order.
+        code.set_priority(buffer.tag_table().size() - 1);
+        if let Some(bold) = &inline_tags[0] {
+            crate::appearance_ui::emphasize_inline_code(&buffer, bold, code);
+        }
     }
     if !document.links.is_empty() {
         let tag = crate::appearance_ui::link_tag(&buffer);

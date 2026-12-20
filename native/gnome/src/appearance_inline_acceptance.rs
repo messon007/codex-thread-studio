@@ -41,6 +41,123 @@ fn code_font(label: &gtk::Label, needle: &str) -> Result<gtk::pango::FontDescrip
         }
     }
 }
+fn effective_weight(buffer: &gtk::TextBuffer, needle: &str) -> Result<i32, String> {
+    let (start, _) = buffer
+        .start_iter()
+        .forward_search(needle, gtk::TextSearchFlags::TEXT_ONLY, None)
+        .ok_or_else(|| format!("Missing typography sample {needle}"))?;
+    start
+        .tags()
+        .into_iter()
+        .filter(|tag| tag.property::<bool>("weight-set"))
+        .max_by_key(|tag| tag.priority())
+        .map(|tag| tag.weight())
+        .ok_or_else(|| format!("Missing weight for {needle}"))
+}
+
+/// Change the live appearance while the same short, paged and continuous
+/// widgets remain in memory. Do not save the temporary profiles.
+pub(super) async fn weight_matrix(runtime: &Runtime) -> Result<Value, String> {
+    use gtk::glib::translate::IntoGlib;
+    let original = runtime
+        .snapshot
+        .borrow()
+        .clone()
+        .ok_or("No saved profile")?;
+    let (prepared, content) = gio::spawn_blocking(|| -> Result<_, String> {
+        let text = "**正文 中文😀 `bold-code` 尾部** and `plain-code` and **`second-code`**";
+        let md = format!("# Heading\n\n{text}\n\n```rust\nlet value = 42;\n```");
+        let fragment = serde_json::from_value(json!({
+            "page":0, "documentId":"weights", "revision":"a".repeat(64),
+            "metadata":{"start":0,"end":md.len(),"line":1,"rows":0,"rowStart":0},
+            "source":{"start":0,"end":md.len(),"line":1,"endLine":md.lines().count(),"text":md}
+        }))
+        .map_err(|e| format!("Typography fixture: {e}"))?;
+        let prepared = crate::text_flow::prepare(&fragment)?;
+        let long = format!("{text} {} **末页 `end-code`**", "段落 ".repeat(2000));
+        let Some(studio_markdown_native::BlockKind::Paragraph(content)) =
+            studio_markdown_native::parse_text(&long)?
+                .into_iter()
+                .next()
+                .map(|b| b.kind)
+        else {
+            return Err("Missing paragraph".into());
+        };
+        Ok((prepared, content))
+    })
+    .await
+    .map_err(|_| "Typography worker stopped")??;
+    let preview = crate::text_flow::view(prepared, Rc::new(|_| {}))?;
+    let paged = crate::content_widgets::formatted_at(&content, Rc::new(|_| {}), Default::default());
+    let long = text_view(&paged).ok_or("Expected paged text")?;
+    let cell = crate::content_widgets::rich("", Rc::new(|_| {}));
+    cell.set_markup("<b>复用单元格</b>");
+    cell.select_region(0, 2);
+    let mut matrix = Vec::new();
+    for (body, code) in [(400, 500), (600, 400), (500, 600)] {
+        let mut snapshot = original.clone();
+        snapshot.values["typography"]["contentFontWeight"] = body.into();
+        snapshot.values["typography"]["codeFontWeight"] = code.into();
+        runtime.apply(&Reply {
+            plan: snapshot.plan()?,
+            snapshot,
+        });
+        let mut sample = json!({"content":body,"code":code});
+        for (name, view) in [("paged", &long), ("continuous", &preview.widget)] {
+            let buffer = view.buffer();
+            for (needle, expected) in [
+                ("正文", body + 100),
+                ("尾部", body + 100),
+                ("plain-code", code),
+                ("bold-code", code + 100),
+                ("second-code", code + 100),
+            ] {
+                let measured =
+                    effective_weight(&buffer, needle).map_err(|e| format!("{name}: {e}"))?;
+                if measured != expected {
+                    return Err(format!("{name} {needle}: {measured}, expected {expected}"));
+                }
+                sample[name][needle] = measured.into();
+            }
+        }
+        let heading = effective_weight(&preview.widget.buffer(), "Heading")?;
+        let cell_weight = code_font(&cell, "复用")?.weight().into_glib();
+        let syntax = effective_weight(&preview.widget.buffer(), "value")?;
+        if heading != body + 100
+            || cell_weight != body + 100
+            || syntax != code
+            || cell.selection_bounds() != Some((0, 2))
+        {
+            return Err(format!("Profile {body}/{code}, heading={heading}, cell={cell_weight}, syntax={syntax}, selection={:?}",cell.selection_bounds()));
+        }
+        sample["heading"] = heading.into();
+        sample["syntax"] = syntax.into();
+        sample["cell"] = cell_weight.into();
+        let table = long.buffer().tag_table();
+        let count = table.size();
+        paged
+            .activate_action("rich.last-page", None)
+            .map_err(|e| e.to_string())?;
+        let end_weight = effective_weight(&long.buffer(), "end-code")?;
+        if end_weight != code + 100 || effective_weight(&long.buffer(), "末页")? != body + 100 {
+            return Err("Last page did not retain mixed emphasis".into());
+        }
+        paged
+            .activate_action("rich.first-page", None)
+            .map_err(|e| e.to_string())?;
+        if effective_weight(&long.buffer(), "bold-code")? != code + 100 || table.size() != count {
+            return Err("Returning to the first page lost emphasis or accumulated tags".into());
+        }
+        sample["lastPageCode"] = end_weight.into();
+        matrix.push(sample);
+    }
+    runtime.apply(&Reply {
+        plan: original.plan()?,
+        snapshot: original,
+    });
+    Ok(matrix.into())
+}
+
 impl Probe {
     pub fn select(&self) {
         let text = self.short.text();

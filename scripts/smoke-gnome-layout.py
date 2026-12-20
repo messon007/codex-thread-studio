@@ -22,7 +22,14 @@ def main():
     parser.add_argument('native')
     parser.add_argument('gateway')
     parser.add_argument('--probe', action='store_true', help='record existing failures for diagnosis; not an acceptance pass')
+    parser.add_argument('--headless', action='store_true', help='Use a private Wayland compositor')
+    parser.add_argument('--inside-private-display', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.headless and not args.inside_private_display:
+        sys.path.insert(0, str(Path(__file__).with_name('test-support')))
+        from private_wayland import run_private_fixture
+        run_private_fixture([str(Path(__file__).resolve()), *sys.argv[1:]])
+        return
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     artifacts = Path(os.environ.get('STUDIO_NATIVE_QA_DIR') or Path(__file__).resolve().parents[1] / 'target/gnome-native-smoke')
     artifacts.mkdir(parents=True,exist_ok=True)
@@ -62,8 +69,14 @@ def main():
     if not args.probe:
         assert len(result['samples']) == 20, (root, 'Missing layout cases')
         for sample in result['samples']:
-            effective=max(sample['minimumPosition'],min(sample['requested'],sample['maximumPosition']))
-            assert abs(sample['effective']-effective)<=1, (root,sample['phase'],'GTK did not enforce the measured pane limits')
+            # The right workspace is capped at 65% and requests at least
+            # 310px, subject to the actual GTK minimums on both sides.
+            available = sample['available']
+            assert available == sample['conversation']['width'] + sample['reader']['width']
+            minimum = min(sample['maximumPosition'], max(sample['minimumPosition'], (available*35+50)//100))
+            maximum = max(minimum, min(sample['maximumPosition'], available-310))
+            effective = max(minimum, min(sample['requested'], maximum))
+            assert abs(sample['effective']-effective)<=1, (root, sample['phase'], sample['requested'], sample['effective'], effective)
             assert sample['conversation']['width']==sample['effective'], (root,sample['phase'],'Divider allocation differs from the visible pane')
             assert sample['composer']['width'] > 0 and sample['composer']['height'] > 0
             for control in sample['controls'].values():

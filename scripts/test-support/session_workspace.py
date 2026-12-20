@@ -335,6 +335,71 @@ def tree_visit(root, client, titles, visible, select, shot, check, keys, click):
     check('same directory sessions keep independent positions', abs(bounds('build-80.md').y - end) <= 2)
 
 
+WEIGHT_PROFILES = {'light': (14, 400, 500, 16), 'dark': (11, 600, 400, 16), 'zh': (20, 500, 600, 24)}
+
+
+def prepare_weights(root, profile):
+    import json
+    ui, body, code, size = WEIGHT_PROFILES[profile]
+    settings = root / 'config/codex-thread-studio/settings.json'
+    config = json.loads(settings.read_text())
+    config.update(language='zh-CN' if profile == 'zh' else 'en-US', typography=dict(
+        uiFontFamily='DejaVu Sans', uiFontSize=ui, uiFontWeight=400,
+        contentFontFamily='DejaVu Sans', contentFontSize=size, contentFontWeight=body,
+        workspaceFontFamily='DejaVu Sans', workspaceFontSize=ui,
+        codeFontFamily='monospace', codeFontSize=min(size, 18), codeFontWeight=code,
+        highContrast=profile == 'zh'))
+    settings.write_text(json.dumps(config))
+    shell = settings.with_name('gnome.json')
+    shell.write_text(json.dumps(dict(json.loads(shell.read_text()), theme='light' if profile == 'light' else 'dark')))
+    messages = root / 'raw-items.json'
+    rows = json.loads(messages.read_text())
+    rows[-1]['text'] = ('### 重试策略 · Retry policy\n\n'
+                       '队列繁忙时，**保留草稿**。使用 `retry`，**避免 `force` 重复发送**。\n\n'
+                       '| 阶段 | 检查结果 |\n|---|---|\n| 入队 | **消息已保存** |\n| 恢复 | 等待确认 |')
+    messages.write_text(json.dumps(rows))
+    (root/'project/recovery.md').write_text(
+        '# 连接恢复 · Recovery\n\n断线后，**检查状态**。用 `resume` 恢复，**不要 `resend`**。\n\n'
+        '```rust\nlet retry_count = 3;\n```\n\n'
+        '| 步骤 | 目标 |\n|---|---|\n| 恢复连接 | 保留上次进度 |\n| 检查队列 | **避免重复** |\n')
+
+
+def weight_profile(root, bundle, client, visible, composer, shot, check):
+    profile = (root/'type-profile').read_text()
+    draft = '请核对恢复流程，保留未发送的内容。'
+    client.edit(composer(), draft)
+    client.wait('chat table', lambda: visible('消息已保存', 'label'))
+    shot('chat')
+    path = root/'project/recovery.md'
+    subprocess.run([str(bundle/'codex-thread-studio-gnome'), str(path)], check=True, timeout=12, capture_output=True)
+    client.wait('preview heading', lambda: client.contains_text('连接恢复 · Recovery'))
+    client.wait('reader table', lambda: visible('避免重复', 'label'))
+    shot('split')
+    _, body, code, _ = WEIGHT_PROFILES[profile]
+    samples = {}
+    for anchor, ranges in [
+        ('队列繁忙时', [('保留草稿', body+100), ('retry', code), ('force', code+100)]),
+        ('消息已保存', [('消息已保存', body+100)]),
+        ('连接恢复 · Recovery', [('Recovery', body+100), ('检查状态', body+100),
+                               ('resume', code), ('resend', code+100), ('retry_count', code)]),
+        ('避免重复', [('避免重复', body+100)]),
+    ]:
+        node = client.find(lambda n: client.showing(n) and n.get_text_iface()
+                           and anchor in (client.contents(n) or ''))
+        assert node, anchor
+        text = client.contents(node)
+        for needle, expected in ranges:
+            # AT-SPI uses Unicode character positions, including in mixed Chinese/Latin runs.
+            pos = text.index(needle)
+            run, _, _ = client.api.Text.get_attribute_run(node.get_text_iface(), pos, True)
+            samples[needle] = int(run['weight'])
+            check(f'{needle} uses weight {expected} (observed {samples[needle]})', samples[needle] == expected)
+    client.click('关闭文档' if profile == 'zh' else 'Close document')
+    client.wait('reader closed', lambda: not client.contains_text('连接恢复 · Recovery'))
+    check('draft survives split', client.contents(composer()) == draft)
+    return samples
+
+
 def outline_tree(root, bundle, client, titles, visible, select, composer, shot, check, keys, owned, pointer):
     zh = (root/'outline-tree-zh').exists()
     monitor = (1280, 800) if zh else (1600, 1000)

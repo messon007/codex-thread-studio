@@ -31,6 +31,52 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Markdown snapshots — 2026-12-20
+
+The [installed check](gnome-native-desktop-check.md#reproduce-markdown-snapshots)
+uses code `0f0b5e2`. The optimized GTK SHA-256 is
+`541f00155a696d3fba89e8ed3d880d3cd41dc7e3942e2f95db19d6ea29d8f072`.
+The gateway and diagram worker are unchanged. The 2,148-entry manifest
+SHA-256 is `2d7b21e346f9de113f8473f569b6515a95178698106433e7a02f8ff62efb6217`. See `review/reader-snapshot/` for
+reports and synthetic screenshots. No project file or screenshot of the
+private report is included.
+
+Native Markdown source and search requests now carry the current document ID.
+The client checks the revision, byte range and requested edge of each source
+window before displaying it. The initial save test read the new document
+before its index was ready and received HTTP 409. After waiting for the
+new index and verifying its identity and revision, the test confirms
+both routes reject the retired ID and return saved content with the new ID.
+
+Private Ubuntu 26.04.1 Wayland checks ran the optimized installation from
+its desktop entry without application hooks. The 15,393,870-byte report
+copy opened with 779 indexed fragments. The original digest did not change.
+Heading navigation reached line 1837. The result near the end of line 1812,
+column 2 was visible and the full clipboard value matched all 215,284 bytes.
+Generated LF and CRLF files over 32 MiB each reached line 19818, with
+bounded source windows, explicit paged saves and an intact chat draft.
+The test observed no Web content process or model turns. Peak sampled RSS
+was 366,148 KiB for GTK and 72,204 KiB for the gateway. The first launch
+through the desktop entry took 6.6 s to the automation readiness check.
+Warm opens of the generated files took 0.82 and 1.09 s. These single-run
+observations include accessibility polling. They do not isolate rendering.
+
+Separate English light and Chinese high-contrast desktop runs found a match
+on page 29 and copied all 231,849 bytes of a synthetic cell. In the narrow
+Chinese view the table scrolls horizontally and the rightmost column is
+partially visible. All 490 native unit tests, four additional checks and
+32 focused Web tests passed. A second release build produced an identical
+GTK hash and still emitted 154 warnings.
+
+The [SDK experiment](design/gnome/marknoria-sdk-review.md) separately
+verified read-only gateway snapshots in a compatibility host. M4 still fails
+on the unmodified long-row input without an experimental SDK fix and needs
+binding alignment. The consumer experiment is excluded from the installed
+reader. The install and file integrity checks passed. All 433 images loaded at
+420 and 1320 pixels in the local gallery without horizontal overflow.
+Real displays, external accounts, updated remote CI and the user's
+consolidated review remain open.
+
 ## R4.3 PDF find — 2026-12-20
 
 The [review bundle](gnome-native-desktop-check.md#reproduce-pdf-find)

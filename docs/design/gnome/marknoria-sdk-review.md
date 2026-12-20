@@ -1,5 +1,40 @@
 # MarkNoria GTK SDK 消费方验收
 
+## 2026-12-20 通过 Studio 网关读取只读快照
+
+重新核对了 [#36](https://github.com/messon007/marknoria/issues/36) 和开发分支。
+固定交付仍为 `667e3ec`，开发分支仍为 `15db75c`。以下结果仅适用于
+固定交付，沿用下文独立 Cargo 清单对齐绑定。普通构建不启用
+`reader-sdk-check`，也不打包外部 GTK 控件或实验补丁。
+
+新增 `--gateway` 路径复用 Studio 的网关启动、项目授权、索引和源码请求。
+先确认项目外的直接路径和符号链接均返回 403，再以只读方式打开项目中的副本。
+每次分段读取都绑定文档 ID，检查版本和字节范围，按顺序写入独立私有目录。
+整份文件的 SHA-256 必须匹配索引版本。读取结束后关闭网关会话。
+控件只获得新副本的只读 FileGrant，测试核对了控件报告的版本、长度和编辑权限，
+并在关闭控件后确认副本已删除。测试目录、用户配置和剪贴板均使用隔离环境。
+
+| 输入 | 通过网关后的控件表现 |
+| --- | --- |
+| 93 字节，原始 M4 | 第 5 行可见。GTK 仍报告工具栏要求 669 像素，实际只有 657 像素。 |
+| 15,393,870 字节，原始 M4 | 网关分 132 次读完，内容一致。控件仍报 `A table row exceeds the prototype event budget`。 |
+| 同一评审稿，实验补丁 | 25 个标题，源码切回预览后 457 毫秒确认第 1812 行可见。第 1810–1815 行逐格一致。 |
+| 209,156 字节合成稿，实验补丁 | 3 次读取，全文对话框复制 203,303 字节，GTK 主循环最大间隔 13 毫秒。 |
+
+计时来自一次开发构建，源码切回时间不包含首次网关索引或文件复制。
+联调程序在展示界面前等待快照，并由控件重新索引。该方案验证了授权和
+字节一致性，仍有重复索引和临时磁盘开销。正式接入前还需解决下文列出的
+依赖、行预算和界面问题，并验证取消、相对资源、远程文档、编辑冲突和批注。
+下面第二条命令用于复现上游限制，预期失败。实验补丁摘要见下文。
+
+```sh
+gateway="$BUNDLE/codex-thread-studio-gateway"
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --line 5 --verify-table-line 5
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --document "$REVIEW_MD" --line 1812
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --experiment "$PATCH" --document "$REVIEW_MD" --line 1812 --verify-table-line 1810 --verify-table-line 1811 --verify-table-line 1812 --verify-table-line 1813 --verify-table-line 1814 --verify-table-line 1815
+python3 scripts/check-gnome-marknoria-sdk.py "$M4_DELIVERY" --gateway "$gateway" --experiment "$PATCH" --long-table --cell-dialog
+```
+
 ## 2026-12-20 固定交付与开发分支复核
 
 通过 GitHub 只读核对了 [M4 交付说明](https://github.com/messon007/marknoria/issues/36#issuecomment-6811932118)

@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-pdf-find--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-markdown-snapshots--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#pdf-find`. Open a multi-page PDF and press
+Start with `review/index.html#reader-snapshot`. Use a copy of a large
+Markdown table. Find a phrase near the end of a long cell, open its
+full text and verify the selection and complete copy. Confirm that
+Source shows the matching line. On a separate editable copy save a
+change, wait for indexing and search again. Confirm the saved text
+appears in both the result and Source. Leave a draft in chat throughout.
+
+Continue with `review/index.html#pdf-find`. Open a multi-page PDF and press
 Ctrl+F in Preview. Search for a word in the document, then try a term
 with no matches. The empty list should disappear and the page should
 take back its width. While results are pending, type a different page
@@ -368,6 +375,25 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce Markdown snapshots
+
+The gateway and installed desktop tests copy the reference file. Set
+`REVIEW_MD` to the matching 15,393,870-byte report. For other large
+reports omit the specific cell check or choose an appropriate long cell.
+Use a private directory for test output. It may contain document text.
+
+```sh
+bundle=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-documents.py "$bundle/codex-thread-studio-gateway" "$REVIEW_MD"
+python3 scripts/smoke-gnome-release-large.py "$bundle" --reference "$REVIEW_MD" --reference-cell 1812 2
+python3 scripts/smoke-gnome-interface.py "$bundle" --phase cell-search
+python3 scripts/smoke-gnome-interface.py "$bundle" --phase cell-search-zh
+```
+
+The [optional GTK compatibility test](design/gnome/marknoria-sdk-review.md)
+uses a separately delivered SDK. It is independent of installation and
+the normal Studio reader.
 
 ## Reproduce PDF find
 

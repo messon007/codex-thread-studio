@@ -48,7 +48,6 @@ pub struct Input {
     pub heading: Option<String>,
     pub missing_fragment: Box<dyn Fn()>,
     pub source: bool,
-    pub chinese: bool,
     pub back_to: Option<String>,
     pub close: Box<dyn Fn()>,
     pub link: Box<dyn Fn(String)>,
@@ -56,6 +55,8 @@ pub struct Input {
 
 pub trait Mounted {
     fn widget(&self) -> &gtk::Box;
+    /// Replace only the SDK's UI messages. Keep the grant and document state.
+    fn set_language(&self, locale: &str) -> Result<(), String>;
     /// Navigate within the active read-only grant, even on a missing fragment.
     fn navigate(&self, heading: Option<&str>, line: Option<usize>);
     /// None while opening, so a second session switch retains the original target.
@@ -102,6 +103,18 @@ impl Reader {
     pub(crate) fn install_sdk(&self, factory: Factory, headers: &gtk::SizeGroup) {
         self.sdk.headers.get_or_init(|| headers.clone());
         self.sdk.factory.set(Some(factory));
+    }
+
+    pub(crate) fn refresh_sdk_language(&self) {
+        let result = self
+            .sdk
+            .active
+            .borrow()
+            .as_ref()
+            .map(|view| view.set_language(crate::language::current_locale()));
+        if let Some(Err(error)) = result {
+            self.error(&error);
+        }
     }
 
     pub(crate) fn retire_sdk(&self) {
@@ -232,7 +245,6 @@ impl Reader {
                     r.missing_fragment();
                 }
             }),
-            chinese: crate::language::current_locale() == "zh-CN",
             back_to,
             close: Box::new(move || {
                 if let Some(r) = close
@@ -251,6 +263,7 @@ impl Reader {
                 }
             }),
         })?;
+        view.set_language(crate::language::current_locale())?;
         if let (Some(group), Some(header)) = (self.sdk.headers.get(), view.widget().first_child()) {
             group.add_widget(&header);
         }

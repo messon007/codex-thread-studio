@@ -97,9 +97,10 @@ class Client:
                     for i in range(position))
         assert self.api.Selection.select_child(parent.get_selection_iface(), index)
 
-    def focus_by_tab(self, node, keys):
+    def focus_by_tab(self, node, keys, scope=None):
         for _ in range(80):
-            current = self.find(lambda n: n.get_state_set().contains(self.api.StateType.FOCUSED))
+            current = self.find(lambda n: n.get_state_set().contains(self.api.StateType.FOCUSED)
+                                and (scope is None or self.within(n, scope)))
             parent = node.get_parent()
             if current and (self.within(current, node) or (parent and parent.get_role_name() == 'list item' and self.within(current, parent))):
                 return
@@ -118,7 +119,11 @@ class Client:
         keys([0xffe3, ord(',')])
         self.wait('language controls', lambda: self.text('Apply language') or self.text('应用语言'))
         combo = self.wait('language picker', lambda: self.find(lambda n: n.get_role_name() == 'combo box' and n.get_name() in ['Language', '语言'] and self.showing(n)))
-        self.focus_by_tab(combo, keys)
+        # The active link in the document can still expose FOCUSED behind
+        # a modal settings dialog. Only follow the dialog's keyboard focus.
+        dialog = self.wait('language dialog', lambda: self.find(lambda n: n.get_role_name() == 'dialog'
+                           and n.get_name() in ('Settings', '设置') and self.within(combo, n)))
+        self.focus_by_tab(combo, keys, dialog)
         keys([0x20])
         self.wait('language popup', lambda: self.text('简体中文') and self.text('English'))
         keys([0xff50])

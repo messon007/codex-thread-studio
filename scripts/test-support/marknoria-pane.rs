@@ -8,24 +8,52 @@ use marknoria_gtk::{
 };
 use std::{cell::Cell, rc::Rc};
 
-// The test profile covers the embedded table toolbar. The host supplies
-// messages through the public SDK API, never by rewriting rendered text.
-pub fn translate_table(reader: &ReaderWidget) {
-    let mut messages = marknoria_gtk::UiMessages {
-        locale: "zh-CN".into(),
-        ..Default::default()
-    };
+// Translate owned controls via the public SDK. Restoring its default
+// messages also removes every translation from the previous locale.
+pub fn set_language(reader: &ReaderWidget, locale: &str) -> Result<(), String> {
+    let mut messages = marknoria_gtk::UiMessages::default();
+    if locale != "zh-CN" {
+        return reader.set_ui_messages(messages).map_err(|e| e.to_string());
+    }
+    messages.locale = locale.into();
     for (key, source) in [
         ("Previous table rows", "Previous table page"),
         ("Next table rows", "Next table page"),
         ("Chart", "Chart"),
         ("Full width", "Full width"),
         ("Wrap table cell text", "Wrap table cells"),
+        ("Visible columns", "Visible columns"),
+        ("Search columns", "Find column…"),
+        ("Select all", "Select all"),
+        ("Clear", "Clear selection"),
+        ("Reset widths", "Reset column widths"),
+        ("Apply", "Apply"),
+        ("Contents", "Table of contents"),
+        ("Close Contents", "Close document outline"),
+        ("No headings match this filter", "No matching sections"),
     ] {
         messages.messages.insert(key.into(), sdk_host::tr(source));
     }
     for (key, text) in [
         ("Columns", "列"),
+        ("{count} columns selected", "已选 {count} 列"),
+        (
+            "{count} columns selected · not applied",
+            "已选 {count} 列 · 尚未应用",
+        ),
+        ("Filter all headings…", "筛选所有标题…"),
+        (
+            "Filter headings throughout the document",
+            "在整篇文档中筛选标题",
+        ),
+        ("Loading headings…", "正在加载标题…"),
+        ("Filtering headings…", "正在筛选标题…"),
+        ("Open a document to view its headings", "打开文档后查看目录"),
+        ("This document has no headings", "此文档没有标题"),
+        (
+            "Use at most 256 UTF-8 bytes on one line",
+            "请输入单行文本，限 256 个 UTF-8 字节",
+        ),
         ("Copy cell", "复制单元格"),
         ("Table {table}", "表格 {table}"),
         (
@@ -37,7 +65,7 @@ pub fn translate_table(reader: &ReaderWidget) {
     ] {
         messages.messages.insert(key.into(), text.into());
     }
-    reader.set_ui_messages(messages).unwrap();
+    reader.set_ui_messages(messages).map_err(|e| e.to_string())
 }
 
 pub struct Pane {
@@ -54,6 +82,7 @@ pub struct Pane {
 impl Pane {
     pub fn mount(reader: &ReaderWidget, name: &str, folder: &str) -> (Rc<Self>, Subscription) {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        widget.add_css_class("studio-sdk-reader");
         let header = Header::append(&widget, Access::Snapshot);
         // Only display the host's file identity. The worker sees a random
         // private filename for the lifetime of the snapshot.

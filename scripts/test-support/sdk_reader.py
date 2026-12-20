@@ -30,7 +30,22 @@ def prepare(root):
         + '## Details\n\nFinal verification.\n')
 
 
-def exercise(root, client, visible, composer, shot, check, select, click):
+def outline_covers_heading(root, left):
+    # On the fixed private monitor the space between the Contents title
+    # and count covers the second half of "Project review". Check actual
+    # glyph positions, so an empty baseline cannot pass this test.
+    from PIL import Image
+    region = (left + 80, 86, left + 220, 122)
+    with Image.open(root/'desktop-zh.png') as before, Image.open(root/'outline-zh.png') as after:
+        heading = before.crop(region).convert('L')
+        panel = after.crop(region).convert('L')
+        ink = [(x, y) for y in range(heading.height) for x in range(heading.width)
+               if heading.getpixel((x, y)) > 145]
+        return len(ink) > 100 and all(panel.getpixel(p) < 120 for p in ink)
+
+
+def exercise(root, client, visible, composer, shot, check, keys, owned, select, click):
+    dark = (root/'sdk-zh-dark').exists()
     base = root/'project'
     launch = desktop_launcher(client)
     draft = 'Keep the conversation draft'
@@ -88,27 +103,55 @@ def exercise(root, client, visible, composer, shot, check, select, click):
         return client.find(lambda n: client.showing(n) and n.get_role_name() == 'label' and
                            n.get_name().endswith(f' · Line {line}'))
 
-    def check_headers():
+    bounds = {}
+
+    def table_group(chinese):
+        # The chat also contains a table with identical actions. Use the
+        # smallest ancestor containing the SDK title and its copy button.
+        title = visible('表格 1' if chinese else 'Table 1', 'label')
+        copy = '复制单元格' if chinese else 'Copy cell'
+        group = client.wait(copy, lambda: client.find(
+            lambda n: n.get_name() == copy and n.get_role_name() == 'button'))
+        while group and not client.within(title, group):
+            group = group.get_parent()
+        assert group and group.get_role_name() not in ('frame', 'application')
+        return group
+
+    def check_headers(chinese=False):
         # GTK header bars can report child-relative AT-SPI y coordinates.
         # Compare the painted icons on the owned 1600x1000 monitor instead.
         from PIL import Image
-        with Image.open(root/'desktop-preview.png') as image:
+        capture = 'desktop-zh.png' if chinese else 'desktop-preview.png'
+        with Image.open(root/capture) as image:
             pixels = image.convert('L')
         # Collect geometry even when the SDK clips its controls. Report it
         # separately so the remaining navigation checks can still execute.
-        bounds = {}
-        for name in ('Copy cell', 'Wrap table cell text'):
+        group = table_group(chinese)
+        names = (('上一页表格', '下一页表格', '列', 'SQL', '全宽', '图表', '复制单元格', '单元格自动换行')
+                 if chinese else ('Previous table rows', 'Next table rows', 'Columns', 'SQL',
+                                   'Full width', 'Chart', 'Copy cell', 'Wrap table cell text'))
+        prefix = 'zh-CN/' if chinese else 'en-US/'
+        left = group.get_component_iface().get_extents(client.api.CoordType.WINDOW).x
+        for name in names:
             button = client.wait(name, lambda: client.find(lambda n:
-                n.get_name() == name and n.get_role_name() in ('button', 'toggle button')))
+                n.get_name() == name and n.get_role_name() in ('button', 'toggle button')
+                and client.within(n, group)), seconds=6)
             rect = button.get_component_iface().get_extents(client.api.CoordType.WINDOW)
-            bounds[name] = dict(x=rect.x, width=rect.width, window=pixels.width)
-        (root/'table-bounds.json').write_text(json.dumps(bounds, indent=2))
+            bounds[prefix+name] = dict(x=rect.x, y=rect.y, width=rect.width, height=rect.height,
+                                       left=left, window=pixels.width)
+        (root/'table-bounds.json').write_text(json.dumps(bounds, ensure_ascii=False, indent=2))
+
+        def is_ink(value):
+            return value > 145 if dark else value < 140
+
         centers = []
-        for label in ('Toggle session sidebar', 'Find in conversation (Ctrl+F)', 'Search document'):
+        labels = (('显示或隐藏会话侧栏', '在会话中查找 (Ctrl+F)', '搜索文档') if chinese else
+                  ('Toggle session sidebar', 'Find in conversation (Ctrl+F)', 'Search document'))
+        for label in labels:
             button = client.wait(label, lambda: visible(label, 'button'))
             rect = button.get_component_iface().get_extents(client.api.CoordType.WINDOW)
             x = rect.x + rect.width // 2
-            ink = [y for y in range(40) if any(pixels.getpixel((i, y)) < 140
+            ink = [y for y in range(40) if any(is_ink(pixels.getpixel((i, y)))
                                                 for i in range(x-10, x+11))]
             assert ink, (label, rect.x, rect.width)
             centers.append((min(ink) + max(ink)) / 2)
@@ -122,6 +165,45 @@ def exercise(root, client, visible, composer, shot, check, select, click):
     client.wait('line reference from chat', lambda: on_line(5), seconds=8)
     shot('desktop-preview')
     check_headers()
+    if dark:
+        snapshot = snapshots()
+        editor = composer()
+        client.switch_language(root, owned, keys, True)
+        client.wait('translated reader header', lambda: visible('关闭文档'))
+        shot('desktop-zh')
+        client.wait('translated SDK toolbar', lambda: visible('表格 1') and visible('复制单元格'), seconds=5)
+        check_headers(True)
+        group = table_group(True)
+        check('Chinese table and position', client.find(lambda n: n.get_name() == '1–2 / 2 行'
+              and client.within(n, group)) and not visible('Edit') and
+              not visible('编辑') and bool(client.text('· 第 5 行')))
+        check('language preserves source identity and draft', snapshots() == snapshot and
+              client.contents(editor) == draft and visible('Validation matrix'))
+        client.click('列', group)
+        client.wait('Chinese column picker', lambda: visible('显示列') and visible('已选 3 列'))
+        check('translated column actions', all(visible(n) for n in ('全选', '清空选择', '重置列宽', '应用')))
+        # A mapped Wayland popover owns a separate surface. Capture
+        # the entire private virtual display, not just the main window.
+        shot('columns-zh', screen=True)
+        keys([0xff1b])
+        client.wait('column picker closed', lambda: not visible('显示列'))
+        client.click('目录')
+        client.wait('translated contents', lambda: visible('关闭文档目录'))
+        shot('outline-zh')
+        check('opaque contents panel', outline_covers_heading(root, bounds['zh-CN/SQL']['left']))
+        client.click('关闭文档目录')
+        client.wait('contents closed', lambda: not visible('关闭文档目录'))
+        check('outline keeps source and line', snapshots() == snapshot and bool(client.text('· 第 5 行')))
+        client.reading_mode('源码', '阅读模式')
+        client.wait('Chinese source', lambda: client.contains_text('## Validation matrix'))
+        shot('source-zh')
+        client.reading_mode('预览', '阅读模式')
+        client.wait('Chinese table restored', lambda: visible('表格 1'))
+        client.switch_language(root, owned, keys, False)
+        client.wait('English table restored', lambda: visible('Table 1') and visible('Copy cell'))
+        check('English labels and original position return', bool(on_line(5)) and snapshots() == snapshot
+              and client.contents(composer()) == draft and visible('Wrap table cell text'))
+        shot('desktop-en-restored')
     client.reading_mode('Source')
     client.wait('source', lambda: client.contains_text('## Validation matrix'))
     select('other')

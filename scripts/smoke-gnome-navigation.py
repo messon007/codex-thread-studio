@@ -341,7 +341,7 @@ def inspect(root,bundle):
     chinese = (root/'outline-tree-zh').exists() or (root/'type-zh').exists()
     monitor = (1280, 800) if chinese or (root/'compact-find').exists() else (1600, 1000)
     with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
-        if any((root / kind).exists() for kind in ('chat-find', 'pdf-visit', 'outline-visit')):
+        if any((root / kind).exists() for kind in ('chat-find', 'pdf-visit', 'outline-visit', 'sdk-zh-dark')):
             # Alt+Print generates a stack of screenshot banners over the
             # split view's Next button. Only change the owned Shell profile,
             # after its private bus and configuration have been verified.
@@ -457,8 +457,10 @@ def inspect(root,bundle):
                     assert 0 <= box.x < 300 and box.width <= 320
                     fixture.click_window_rect(client,owned,box,272)
                     client.wait('pointer selection '+title,lambda:selected(title))
-                def shot(name):
-                    time.sleep(.4);before=set((root/'home').rglob('*.png'));keys([0xffe9,0xff61])
+                def shot(name, *, screen=False):
+                    time.sleep(.4)
+                    before = set((root/'home').rglob('*.png'))
+                    keys([0xffe1 if screen else 0xffe9, 0xff61])
                     found=client.wait('screenshot',lambda:next((p for p in (root/'home').rglob('*.png') if p not in before and p.stat().st_size>24),None))
                     path=root/(name+'.png');shutil.copy2(found,path);report['screenshots'].append(str(path));save(root/'navigation.json',report)
                     save(root/(name+'-tree.json'),client.describe())
@@ -590,7 +592,7 @@ def inspect(root,bundle):
                         return
                     if (root/'sdk-reader').exists():
                         import sdk_reader
-                        sdk_reader.exercise(root,client,visible,composer,shot,check,
+                        sdk_reader.exercise(root,client,visible,composer,shot,check,keys,owned,
                             lambda key: select(TITLES[key]),
                             lambda rect: fixture.click_window_rect(client,owned,rect,272,monitor=monitor))
                         check('no model turn started',not outputs.runtime.starts(root))
@@ -901,6 +903,7 @@ def inspect(root,bundle):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model-catalog', action='store_true', help='Check model IDs, compatible effort and Fast overrides')
+    parser.add_argument('--sdk-zh-dark',action='store_true',help='Switch the embedded reader to Chinese and back on a dark desktop')
     parser.add_argument('--sdk-reader',action='store_true',help='Exercise the embedded GTK reader with a separate SDK build')
     parser.add_argument('--sdk-document',type=Path)
     parser.add_argument('--cold-open', choices=['replace','close','retry'], help='Open Markdown before gateway readiness and monitor cancelled file reads')
@@ -944,9 +947,15 @@ def main():
     if args.model_catalog:
         import model_catalog
         model_catalog.prepare(root, args.large_type)
+    if args.sdk_zh_dark and not args.sdk_reader:
+        parser.error('--sdk-zh-dark requires --sdk-reader')
     if args.sdk_reader:
         import sdk_reader
         sdk_reader.prepare(root)
+        if args.sdk_zh_dark:
+            (root/'sdk-zh-dark').touch()
+            prefs = root/'config/codex-thread-studio/gnome.json'
+            save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
     if args.startup_create:
         if args.startup_search:
             parser.error('--startup-create does not load history for --startup-search')

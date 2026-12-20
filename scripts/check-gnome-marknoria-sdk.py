@@ -92,7 +92,9 @@ def desktop_result(output):
         log)))
     bounds = json.loads((workset / "table-bounds.json").read_text())
     outside = [name for name, rect in bounds.items()
-               if rect["width"] <= 0 or rect["x"] < 0 or rect["x"] + rect["width"] > rect["window"]]
+               if rect["width"] <= 0 or rect.get("height", 1) <= 0
+               or rect["x"] < max(0, rect.get("left", 0))
+               or rect["x"] + rect["width"] > rect["window"]]
     checks = navigation["assertions"]
     passed = navigation["ok"] and bool(checks) and all(item["passed"] for item in checks)
     result = dict(ok=passed and not clipped and not outside, navigation=passed, checks=len(checks),
@@ -126,9 +128,9 @@ def main():
     parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
     parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
     args = parser.parse_args()
-    if args.desktop and (not args.gateway or args.zh_dark or args.long_table or args.line or
+    if args.desktop and (not args.gateway or args.long_table or args.line or
                          args.verify_table_line or args.interrupt or args.interrupt_index or args.snapshots or args.cell_dialog):
-        parser.error("--desktop requires --gateway and supports only --experiment and --document")
+        parser.error("--desktop requires --gateway and supports --experiment, --document and --zh-dark")
     if args.zh_dark and args.cell_dialog:
         parser.error("--cell-dialog uses English accessibility names")
     if args.interrupt_index and not args.gateway:
@@ -170,6 +172,8 @@ def main():
                 shutil.copy2(source, bundle / filename)
             cmd = [sys.executable, str(SCRIPTS / "smoke-gnome-navigation.py"), str(bundle),
                    "--output", str(args.desktop.resolve()), "--sdk-reader"]
+            if args.zh_dark:
+                cmd.append("--sdk-zh-dark")
             if args.document:
                 cmd.extend(["--sdk-document", str(args.document.resolve())])
             output = args.desktop.resolve()
@@ -179,7 +183,7 @@ def main():
                 with path.open('rb') as stream:
                     return hashlib.file_digest(stream, 'sha256').hexdigest()
 
-            inputs = dict(sdk=REVISION, archive=SOURCE, profile="dev", readOnly=True,
+            inputs = dict(sdk=REVISION, archive=SOURCE, profile="dev", readOnly=True, zhDark=args.zh_dark,
                           experiment=EXPERIMENT if args.experiment else None,
                           binaries={p.name: digest(p) for p in sorted(bundle.iterdir())})
             if args.document:

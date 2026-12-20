@@ -121,6 +121,12 @@ impl Runtime {
         // Keep shell defaults available before settings arrive; user typography
         // and contrast overrides remain last on every appearance reload.
         let mut css = include_str!("shell_style.css").to_owned();
+        // In dark Adwaita, card backgrounds can be translucent. The SDK
+        // places its Contents card directly over readable document text.
+        #[cfg(feature = "reader-sdk-check")]
+        css.push_str(
+            ".studio-shell .studio-sdk-reader .background.card { background-color: var(--window-bg-color); color: var(--window-fg-color); }\n",
+        );
         let Some(plan) = self.plan.borrow().clone() else {
             self.provider.load_from_string(&css);
             return;

@@ -31,6 +31,22 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Embedded reader language and contrast — 2026-12-21
+
+In the optional [read-only GTK integration](design/gnome/marknoria-sdk-review.md),
+changing Studio's language now updates the open table, column picker and
+outline without reopening the document. The dark outline covers the text
+underneath it. A screenshot regression failed on both earlier captures.
+On Ubuntu 26.04.1 GNOME Wayland the temporary experiment passed 32 dark
+and 23 light checks. The original archive still clips the English table
+toolbar. The default reader remains unchanged.
+
+The optimized review package below passed 12 Chinese high-contrast
+outline checks at 1280 × 800 and 39 large-type model catalog checks.
+The default and optional SDK Rust suites passed 503 and 508 tests
+respectively, with four ignored in each. Both desktop profiles ran on
+private displays without live provider accounts.
+
 ## R4.3 Live session status — 2026-12-21
 
 The [review package](gnome-native-desktop-check.md) pairs GTK `680f7e6`

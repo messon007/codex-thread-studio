@@ -38,6 +38,9 @@ impl Mounted for Handle {
     fn widget(&self) -> &gtk::Box {
         &self.0.pane.widget
     }
+    fn set_language(&self, locale: &str) -> Result<(), String> {
+        pane::set_language(&self.0.pane.reader, locale)
+    }
     fn navigate(&self, heading: Option<&str>, line: Option<usize>) {
         self.0.navigate(heading, line);
     }
@@ -56,9 +59,6 @@ fn mount(input: Input) -> Result<Box<dyn Mounted>, String> {
     options.cache_root = Some(input.snapshot.path().parent().unwrap().join("cache"));
     let grant = FileGrant::read_only(input.snapshot.path()).map_err(|e| e.to_string())?;
     let reader = ReaderWidget::new(options);
-    if input.chinese {
-        pane::translate_table(&reader);
-    }
     let (pane, bindings) = pane::Pane::mount(&reader, &input.name, &input.folder);
     if let Some(file) = &input.back_to {
         sdk_host::bind_back(&pane.header.close, file);

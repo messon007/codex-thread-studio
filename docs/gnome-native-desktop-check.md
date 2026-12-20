@@ -79,6 +79,10 @@ controls and check the focus ring. Return to a source search after switching
 sessions and verify that the match, case and trailing spaces survive.
 The default release uses the Studio reader. The separate read-only SDK
 compatibility checks are described in the [consumer review](design/gnome/marknoria-sdk-review.md).
+For that build, use `--desktop` with `--zh-dark` to check language changes
+with a document open. Confirm that the outline hides the text underneath,
+the column picker uses the new language, and the line and draft survive.
+The test captures the column popup on its private virtual display.
 
 Continue with `review/index.html#cold-open`. Launch with a Markdown file, type
 in the composer and open a different file while startup is in progress.

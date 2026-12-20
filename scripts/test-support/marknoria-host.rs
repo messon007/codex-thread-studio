@@ -425,7 +425,7 @@ fn main() {
     let _appearance = sdk_host::Appearance::install();
     let reader = ReaderWidget::new(options);
     if chinese {
-        pane::translate_table(&reader);
+        pane::set_language(&reader, "zh-CN").unwrap();
     }
     let (frame, _frame_subscription) = pane::Pane::mount(&reader, "review.md", "project");
     let close = reader.clone();

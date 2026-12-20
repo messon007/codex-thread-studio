@@ -1821,6 +1821,8 @@ fn connect(ui: &Rc<Ui>) {
             update_menu(&ui.menu);
             ui.workspace_browser_status();
             ui.message_flow.refresh_language();
+            #[cfg(feature = "reader-sdk-check")]
+            ui.reader.refresh_sdk_language();
         }
     }));
     let weak = Rc::downgrade(ui);

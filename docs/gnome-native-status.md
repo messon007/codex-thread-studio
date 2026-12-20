@@ -38,6 +38,72 @@ implementation tasks, so physical-desktop feedback is not the sole blocker.
 Astra owns their design and complex implementation; Sol receives only precisely
 specified small tasks. Earlier passing checks remain valid only within scope.
 
+## R4.3 Reader accessibility and scaling — 2026-12-20
+
+The [review build](gnome-native-desktop-check.md) uses `cf464ae` on the
+independent GNOME branch. It retains the gateway and engines from the
+previous package. Local main stayed at `7f8241e`. GitHub main was `015a585`
+when checked. The GTK executable SHA-256 is
+`3295287520e831cc61abe5b89c5ef3c6c15907a78382eef93ec279304200cd8e`.
+The 2,044-entry manifest SHA-256 is
+`71ac8e888ead5ede1594ec045a78cb74ef1c8b205770c2e9fe1a551a6f8002ff`.
+See `review/reader-access/` for the build record, eight screenshots and
+checks. Earlier gallery sections identify the builds they exercised.
+
+### Document focus and display changes
+
+On the previous build, keyboard focus reached Source and Edit. Both
+reported an empty accessible name. Orca announced the text role and first
+line without identifying the mode. Markdown and ordinary file views now
+share translated names for these two text widgets. Preview, SQL and query
+results keep their existing labels. The installed Markdown workflow
+verified English Orca output for Document source, Source editor and Preview
+on entering the actual text, plus the editable states. It also covered
+the composer and Settings. English and Chinese checks read the names via
+AT-SPI and verified the scroll, edit and undo round trip. A patch file
+exercised ordinary Source and Edit in English.
+
+The initial display test timed out on the third placement. The compact
+menu exposed toggle buttons while the old test searched for a plain button.
+`41e6156` uses the shared reader mode helper and scopes compact entries to
+their menu so a diagram's Source toggle cannot win. Both the previous and
+current packages passed eight placements across two virtual monitors
+at 100%, 125%, 150% and 200%. Wayland output events confirmed the scale.
+The conversation stayed available at 960–2,560 logical pixels. The original
+CRLF document and draft survived the transitions.
+
+```sh
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --orca
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --displays
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --output "$QA" --phase visits-zh
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --git --all-diagrams --language
+```
+
+### Regression coverage
+
+- Ubuntu 26.04.1 private GNOME Shell with real IBus libpinyin passed
+  composition, cancellation, Enter and Ctrl+Enter. The explicit send ran once.
+- Installed Codex CLI 0.174.0 and OpenCode 1.18.31 used local models in
+  separate private networks. Each sent six expected requests. Consecutive
+  turns reached idle without a manual stop. Stop paused queued work,
+  Resume dispatched it once and restart did not replay requests.
+- 487 native tests and four separately run environment checks passed.
+  Formatting, the translation snapshot, 21 isolation tests and four cache
+  tests passed. The optimized native build emitted 154 warnings.
+- A snapshot of all 1,379 tracked files passed the Linux Tauri check,
+  TypeScript check, 753 Web tests and 453 default workspace tests. The two
+  ignored entries were a helper invoked by its parent test and a real CLI
+  test run separately with `scripts/smoke-codex-shared.py`. Both paths passed.
+- Private install, upgrade, integrity and desktop entry checks passed.
+  All 437 gallery links resolved. All 388 images loaded at 420 and
+  1,320 pixels without horizontal overflow.
+
+This checks generated English speech with silent output. Audible voice
+quality, Chinese speech, physical monitors, input devices, GPU and suspend
+behavior, external models, fresh macOS and Windows CI and consolidated
+user acceptance remain open.
+
 ## R4.3 Markdown source position — 2026-12-20
 
 The [local review package](gnome-native-desktop-check.md) uses GTK source
@@ -4103,6 +4169,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Reader accessibility and scaling](#r43-reader-accessibility-and-scaling--2026-12-20),
 [Markdown source position](#r43-markdown-source-position--2026-12-20),
 [Independent build](#r43-independent-build--2026-12-20),
 [Workspace focus](#r43-workspace-focus--2026-12-20),
@@ -4177,7 +4244,7 @@ Remaining validation is explicit:
    not change those tested inputs; their PR check status remains visible separately.
 3. Physical GNOME pointer interaction, input-method/device combinations beyond
    the real IBus pinyin check below, physical Orca use beyond the automated
-   composer/menu checks below, physical display/GPU behavior beyond the virtual
+   composer, menu and Markdown checks above, physical display/GPU behavior beyond the virtual
    mixed-scale checks below,
    voice quality and external-provider configurations remain
    manual checks. Real Shell launcher/notification keyboard flows now pass the

@@ -23,7 +23,7 @@ This is an independent native version on its own development branch. Main keeps
 the Web Desktop application. Native-to-main integration is not an acceptance gate.
 
 The user authorized continued development and consolidated review after
-the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-markdown-source-position--2026-12-20)
+the first R4.3 checkpoint. The [current native checkpoint](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
 records the installed GTK and gateway builds and outstanding physical
 desktop checks. The [cross-page search checkpoint](gnome-native-status.md#r43-cross-page-search--2026-12-20)
 includes local Web regression results for this branch. The
@@ -187,9 +187,10 @@ now cover eight real monitor transitions at 100/125/150/200%, protocol scale/out
 events, responsive layouts and Source/draft retention, with captured window images.
 They do not establish physical hotplug, GPU/color or suspend/resume behavior.
 Actual [Orca generated-speech/keyboard checks](gnome-native-status.md#actual-orca-composer-and-menu-validation)
-now cover the composer and native Settings menu using the installed screen
-reader with a private silent speech sink; broader document/menu coverage remains
-explicitly outside that passing scope. Real installed cold D-Bus activation/Open now also passes in an
+cover the composer and native Settings menu. The
+[reader follow-up](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
+also checks the three Markdown text surfaces with a private silent speech
+sink. Other document types have narrower coverage. Real installed cold D-Bus activation/Open now also passes in an
 [owned actual GNOME Shell session](gnome-native-status.md#real-gnome-shell-session-validation).
 Private Wayland/AT-SPI, actual GNOME portals and isolated Ubuntu runtime checks
 establish only their documented automated scope. Cold D-Bus startup is now checked on the native executable,

@@ -4,12 +4,18 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-markdown-source-position--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-reader-accessibility-and-scaling--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#source-scroll`. Open a Markdown file with
+Start with `review/index.html#reader-access`. Move a window with a draft and
+a Markdown table between displays. Check the reading modes at narrow and
+wide widths. Close the document and confirm that the draft remains intact.
+The gallery records virtual displays. Use the physical checks below for
+device-specific results.
+
+For `review/index.html#source-scroll`, open a Markdown file with
 several headings in Source. Click near the beginning, then scroll until
 the caret is off screen. Try both a wheel and a touchpad. Check that the
 footer follows a visible line and Preview shows its enclosing heading.
@@ -331,7 +337,7 @@ the automated virtual-display results do not substitute for them.
 | Returning to a conversation | Leave a draft at the newest turn, switch sessions and return with the keyboard. Check the draft and turn counter. Scroll up during a response and verify that new output leaves the reading position alone. |
 | Real file dialogs | Open and cancel the GNOME file chooser; save an edit to the document copy. Cancel leaves the current view usable and no pending operation blocks closing it. |
 | Physical monitors and appearance | Move/maximize the window on the monitors and scales normally used. Check dark/light appearance, larger text, CJK/emoji, menus and dialogs for clipping or lost focus. |
-| Orca and speech | With the normal screen-reader setup, navigate the composer, menus and document controls by keyboard. Check announcements and actual speech clarity. |
+| Orca and speech | With the normal screen-reader setup, navigate the composer, menus and document controls by keyboard. Tab into the body in each mode. Listen for Preview, Document source or Source editor and verify the read-only distinction. Repeat in Chinese and check speech clarity. |
 | Resume and monitor changes | After a normal suspend/resume or monitor change, confirm that the window redraws, the draft/source position survives, and the connection can recover. |
 | Configured providers | In the disposable session, send two ordinary messages with the configured provider. Each finishes and permits the next message without manual Stop. |
 

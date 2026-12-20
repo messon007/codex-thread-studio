@@ -72,7 +72,8 @@ name = "studio-consumer-probe"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-codex-thread-studio-gnome = {{ path = {studio} }}
+codex-thread-studio-gnome = {{ path = {studio}, features = ["reader-sdk-check"] }}
+tokio = {{ version = "1", features = ["rt-multi-thread"] }}
 marknoria-gtk = {{ package = "studio-gtk-compatible", path = "../bindings" }}
 """)
     shutil.copyfile(SCRIPTS / "test-support/marknoria-host.rs", host / "src/main.rs")
@@ -84,6 +85,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--long-table", action="store_true", help="Generate a large UTF-8 table row and check its neighbors")
     source.add_argument("--document", type=Path, help="Test a private copy of a Markdown file with headings")
+    parser.add_argument("--gateway", type=Path, help="Exercise the installed Studio gateway before granting a snapshot to GTK")
     parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
     parser.add_argument("--verify-table-line", type=int, action="append", default=[], metavar="LINE",
                         help="Compare a plain pipe row, including <br>, with both SDK projections (repeatable)")
@@ -132,6 +134,24 @@ def main():
                    GDK_BACKEND="wayland", GIO_USE_VFS="local", GIO_USE_VOLUME_MONITOR="unix")
         env.pop("STUDIO_SDK_CAPTURE", None)
         env.pop("STUDIO_SDK_CELL_DIALOG", None)
+        env.pop("STUDIO_SDK_GATEWAY", None)
+        if args.gateway:
+            gateway = args.gateway.resolve(strict=True)
+            if not gateway.is_file() or not os.access(gateway, os.X_OK):
+                parser.error("Expected an executable gateway")
+            project = home / "project"
+            project.mkdir(mode=0o700)
+            (home / "outside.md").write_text("# Outside project")
+            (project / "external.md").symlink_to(home / "outside.md")
+            fixture.rename(project / "review.md")
+            fixture = project / "review.md"
+            snapshots = home / "snapshots"
+            snapshots.mkdir(mode=0o700)
+            env.update(STUDIO_SDK_GATEWAY="1", CODEX_THREAD_STUDIO_GATEWAY_BIN=str(gateway),
+                       CODEX_HOME=str(home / "codex"), READER_CACHE_DIR=str(home / "reader-cache"),
+                       CODEX_THREAD_STUDIO_CODEX_BIN="/nonexistent/sdk-codex",
+                       CODEX_THREAD_STUDIO_OPENCODE_BIN="/nonexistent/sdk-opencode", TMPDIR=str(snapshots))
+            env.pop("CODEX_THREAD_STUDIO_BACKENDS_CONFIG", None)
         driver = [sys.executable, str(Path(long_cell.__file__).resolve())] if args.cell_dialog else []
         if args.snapshots:
             env["STUDIO_SDK_CAPTURE"] = "1"
@@ -141,7 +161,9 @@ def main():
                 "--wayland-display", "studio-sdk", "--virtual-monitor", "1600x1000", "--",
                 "env", "G_DEBUG=fatal-criticals", *driver, str(target / "debug/studio-consumer-probe"),
                 str(target / "debug/marknoria-native-worker"), str(args.line), *map(str, checks)
-            ], cwd=home, env=private, timeout=60, check=True)
+            ], cwd=home, env=private, timeout=160 if args.gateway else 60, check=True)
+        if args.gateway and not (home / "snapshot-removed").is_file():
+            raise RuntimeError("Gateway snapshot cleanup was not verified")
         if args.cell_dialog and (home / "dialog-verified").read_text() != str(len(long_cell.value().encode())):
             raise RuntimeError("Incomplete clipboard check")
         if (home / "probe-completed").read_text() != str(args.line):
@@ -156,7 +178,7 @@ def main():
                 shutil.copyfile(home / name, args.snapshots / name)
         print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
                           "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
-                          "sourceLine": args.line, "bytes": fixture.stat().st_size}))
+                          "gatewaySnapshot": bool(args.gateway), "sourceLine": args.line, "bytes": fixture.stat().st_size}))
 
 
 if __name__ == "__main__":

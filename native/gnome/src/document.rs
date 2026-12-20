@@ -12,6 +12,9 @@ use tokio::sync::mpsc;
 use crate::{gateway::Api, protocol::Event};
 #[path = "document_resume.rs"]
 mod resume;
+#[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+#[path = "document_sdk_snapshot.rs"]
+pub mod sdk_snapshot;
 
 #[derive(Debug)]
 pub enum Background {
@@ -975,10 +978,21 @@ async fn handle(
                 || format!("line={line}"),
                 |offset| format!("offset={offset}&previous={previous}"),
             );
+            let index = session
+                .index
+                .as_ref()
+                .ok_or("Wait for the document index")?;
             let raw = api
-                .json(Method::GET, &format!("{base}/source?{target}"), None)
+                .json_document(
+                    Method::GET,
+                    &format!("{base}/source?{target}"),
+                    None,
+                    Some(&session.document),
+                )
                 .await?;
-            Ok(Reply::Source(decode(raw["result"].clone())?))
+            Ok(Reply::Source(source_window(
+                raw, index, *line, *offset, *previous,
+            )?))
         }
         Request::Edit {
             line,
@@ -1057,7 +1071,12 @@ async fn handle(
         Request::Search(query) => {
             let query: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
             let raw = api
-                .json(Method::GET, &format!("{base}/search?query={query}"), None)
+                .json_document(
+                    Method::GET,
+                    &format!("{base}/search?query={query}"),
+                    None,
+                    Some(&session.document),
+                )
                 .await?;
             Ok(Reply::Search(decode(raw["matches"].clone())?))
         }
@@ -1118,6 +1137,39 @@ async fn handle(
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| format!("Invalid document response: {error}"))
+}
+
+// Line navigation, bidirectional byte paging and SDK snapshot export must all
+// refer to the same indexed bytes, including partial UTF-8 lines.
+fn source_window(
+    mut raw: Value,
+    index: &Index,
+    line: usize,
+    offset: Option<usize>,
+    previous: bool,
+) -> Result<SourceWindow, String> {
+    if raw["revision"] != index.revision {
+        return Err("Document snapshot changed".into());
+    }
+    let window: SourceWindow = decode(raw["result"].take())?;
+    let anchored = match offset {
+        Some(cursor) if previous => window.end == cursor && (cursor == 0 || window.start < cursor),
+        Some(cursor) => {
+            window.start == cursor && (cursor == index.source_bytes || window.end > cursor)
+        }
+        None => window.line == line,
+    };
+    if !anchored
+        || window.end > index.source_bytes
+        || window.end.checked_sub(window.start) != Some(window.text.len())
+        || window.text.len() > 128 * 1024
+        || window.line == 0
+        || window.line > window.end_line
+        || window.end_line > index.source_lines
+    {
+        return Err("Document source window is invalid".into());
+    }
+    Ok(window)
 }
 
 fn preview_pages(index: &Index, target: usize) -> Result<(usize, Vec<usize>), String> {
@@ -1357,6 +1409,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_windows_are_bound_to_the_revision_and_requested_edge() {
+        let index = decode::<Index>(
+            json!({"name":"a.md","revision":"new","sourceBytes":8,"sourceLines":2,
+            "pages":[],"tables":[],"toc":[]}),
+        )
+        .unwrap();
+        let mut raw = json!({"revision":"new","result":{"start":1,"end":8,"line":1,"endLine":1,"text":"中文\n"}});
+        assert!(source_window(raw.clone(), &index, 1, Some(1), false).is_ok());
+        assert!(source_window(raw.clone(), &index, 1, Some(8), true).is_ok());
+        assert!(source_window(raw.clone(), &index, 1, Some(0), false).is_err());
+        assert!(source_window(raw.clone(), &index, 1, Some(7), true).is_err());
+        assert!(source_window(raw.clone(), &index, 2, None, false).is_err());
+        raw["revision"] = json!("old");
+        assert!(source_window(raw.clone(), &index, 1, None, false).is_err());
+        raw["revision"] = json!("new");
+        raw["result"]["end"] = json!(7);
+        assert!(source_window(raw.clone(), &index, 1, Some(1), false).is_err());
+        raw["result"]["text"] = json!("");
+        raw["result"]["start"] = json!(7);
+        assert!(source_window(raw, &index, 1, Some(7), false).is_err());
+    }
+
+    #[test]
     fn filtering_headings_keeps_ancestors_in_source_order() {
         let raw = json!({"name":"notes.md","revision":"r","sourceBytes":100,"sourceLines":10,
             "pages":[{"start":0,"end":100,"line":1,"rows":0,"rowStart":0,"table":null}],
@@ -1544,6 +1619,11 @@ mod tests {
                         .nth(1)
                         .unwrap()
                         .to_string();
+                    if path.contains("/source?") || path.contains("/search?") {
+                        assert!(head.lines().any(
+                            |h| h.eq_ignore_ascii_case("x-reader-document: selection-document")
+                        ));
+                    }
                     let length = head
                         .lines()
                         .find_map(|line| {
@@ -1584,7 +1664,9 @@ mod tests {
                         "pages":[{"start":0,"end":100,"line":1,"rows":2,"rowStart":0,"table":0}],
                         "tables":[{"firstPage":0,"endPage":1,"rows":2,"columns":["H"]}]}})
                     } else if path.contains("/source?") {
-                        json!({"result":{"start":0,"end":6,"line":1,"endLine":1,"text":"hello\n"}})
+                        json!({"revision":revision,"result":{"start":0,"end":6,"line":1,"endLine":1,"text":"hello\n"}})
+                    } else if path.contains("/search?") {
+                        json!({"matches":[]})
                     } else {
                         panic!("Unexpected private API route {path}")
                     };
@@ -1693,6 +1775,17 @@ mod tests {
             .unwrap();
         assert!(
             matches!(response,Event::Document(Response{result:Ok(Reply::Source(source)),..}) if source.text=="hello\n")
+        );
+        input
+            .send(message(5, Request::Search("hello".into())))
+            .await
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(1), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(response, Event::Document(Response{result: Ok(Reply::Search(hits)),..}) if hits.is_empty())
         );
         drop(receive);
         assert!(tokio::time::timeout(Duration::from_secs(2), closed_rx)

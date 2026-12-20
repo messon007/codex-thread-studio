@@ -218,6 +218,17 @@ def main():
         saved = request(edit_path, save, headers=headers)
         assert edit_file.read_bytes() == '# Native edit\r\n\r\n中文😀 after\r\n'.encode()
         assert saved['documentId'] != edit_document['documentId']
+        refreshed = indexed(edit_reader)
+        assert refreshed['documentId'] == saved['documentId']
+        assert refreshed['index']['revision'] == saved['revision']
+        for operation in ('source?offset=0', 'search?query=after'):
+            url = f'/studio/native/markdown/{edit_reader}/{operation}'
+            request(url, headers=headers, expected=409)
+            current = request(url, headers={'x-reader-document': saved['documentId']})
+            if operation.startswith('source'):
+                assert current['revision'] == saved['revision'] and 'after' in current['result']['text']
+            else:
+                assert current['matches']
         request(edit_path, save, headers=headers, expected=409)
         outside = directory / 'outside.md'
         outside.write_text('Outside project; must stay unchanged.\n')

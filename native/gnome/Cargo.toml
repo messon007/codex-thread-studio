@@ -9,6 +9,10 @@ description = "Native GTK4/libadwaita frontend for Codex Thread Studio"
 # Keep GTK4 out of the Tauri/GTK3 dependency graph and existing platform builds.
 [workspace]
 
+[features]
+# Opt-in host compatibility fixture only. No external GTK SDK in normal builds.
+reader-sdk-check = []
+
 [dependencies]
 ammonia = "=4.2.4"
 html5gum = "=0.8.4"

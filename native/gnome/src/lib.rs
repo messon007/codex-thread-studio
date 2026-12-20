@@ -224,6 +224,8 @@ mod diagram;
 mod diagram_queue;
 mod diagram_style;
 mod document;
+#[cfg(all(target_os = "linux", feature = "reader-sdk-check"))]
+pub use document::sdk_snapshot;
 mod engine_process;
 mod flow_prepare;
 #[cfg(target_os = "linux")]

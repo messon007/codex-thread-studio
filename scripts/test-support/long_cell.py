@@ -282,7 +282,8 @@ def interact(client, controls, *, sdk, capture=None):
 def sdk_case(command):
     from native_accessibility import Client
     from private_wayland import OwnedMutterInput
-    assert Path("review.md").read_bytes() == document()
+    fixture = "project/review.md" if os.environ.get("STUDIO_SDK_GATEWAY") else "review.md"
+    assert Path(fixture).read_bytes() == document()
     controls = OwnedMutterInput()
     controls.enable_clipboard_reader()
     try:

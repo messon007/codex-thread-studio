@@ -31,6 +31,37 @@ fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
     assert!((pane.end_child().unwrap().width() - width).abs() <= 8);
 }
 
+// The source is a disposable fixture. Even that file may only reach the
+// SDK through the gateway's canonical project scope and immutable source API.
+fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_snapshot::Snapshot {
+    use codex_thread_studio_gnome::sdk_snapshot::check_private_gateway;
+    let project = root.join("project");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let file = project.join("review.md");
+        let input = check_private_gateway(
+            &project,
+            &file,
+            &[&root.join("outside.md"), &project.join("external.md")],
+        )
+        .await
+        .unwrap();
+        assert_ne!(input.path(), file);
+        assert!(input.path().metadata().unwrap().permissions().readonly());
+        assert_eq!(input.bytes as u64, file.metadata().unwrap().len());
+        assert!(std::fs::read(input.path()).unwrap() == std::fs::read(&file).unwrap());
+        eprintln!(
+            "Private gateway verified {} bytes in {} windows, outside path and symlink denied",
+            input.bytes, input.windows
+        );
+        input
+    })
+}
+
 fn main() {
     adw::init().unwrap();
     assert!(
@@ -42,7 +73,11 @@ fn main() {
     );
     let worker = PathBuf::from(std::env::args_os().nth(1).unwrap());
     let root = std::env::current_dir().unwrap();
-    let file = root.join("review.md");
+    let grant = std::env::var_os("STUDIO_SDK_GATEWAY").map(|_| gateway_snapshot(&root));
+    let file = grant
+        .as_ref()
+        .map(|g| g.path().to_owned())
+        .unwrap_or_else(|| root.join("review.md"));
     let target = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
     let checks: Vec<usize> = std::env::args()
         .skip(3)
@@ -99,6 +134,11 @@ fn main() {
     assert!(reader.widget().is_mapped() && message.is_mapped());
     assert!(reader.state().preview_window.is_some());
     assert!(!reader.state().capabilities.edit);
+    if let Some(grant) = grant.as_ref() {
+        let descriptor = reader.state().descriptor.unwrap();
+        assert_eq!(descriptor.revision, grant.revision);
+        assert_eq!(descriptor.source_bytes, grant.bytes);
+    }
     let ready_ms = started.elapsed().as_millis();
     reader.load_outline(0).unwrap();
     wait(Lifecycle::Ready, Some(View::Preview));
@@ -260,6 +300,11 @@ fn main() {
     wait(Lifecycle::Closed, None);
     reader.dispose();
     window.close();
+    if let Some(snapshot) = grant {
+        drop(snapshot);
+        assert!(!file.exists());
+        std::fs::write(root.join("snapshot-removed"), "").unwrap();
+    }
     eprintln!(
         "Ready {ready_ms}ms, {headings} headings, line {target} at {source_ms}ms, round trip {}ms",
         started.elapsed().as_millis()

@@ -298,11 +298,50 @@ def run(prefix, root, fcitx):
                 client.wait('acknowledged fake reply',lambda:client.contains_text('Native routed target response 中文😀'))
                 assert len(desktop.history.runtime.starts(root))==1
                 assert stored()==['Follow-up prefix 你好']
+                # Exercise a GtkSearchEntry delegate, not just the composer TextView.
+                document = root / 'project' / 'pinyin.md'
+                document.write_text('# Reader test\n\n你好 01\n\n你好 02\n')
+                subprocess.run([str(native), str(document)], check=True, env=env, timeout=12,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                client.wait('reader ready', lambda: client.contains_text('你好 01'))
+                client.click('Search document')
+
+                def search():
+                    return client.find(lambda n: n.get_name() == 'Search exact source text'
+                                       and client.showing(n) and n.get_editable_text_iface())
+
+                def focused():
+                    entry = search()
+                    if not entry:
+                        return False
+                    entry.clear_cache()
+                    return entry.get_state_set().contains(client.api.StateType.FOCUSED)
+
+                client.wait('reader search focus', focused)
+                if fcitx:
+                    remote('-s', 'pinyin')
+                    wait('reader pinyin', lambda: remote('-n') == 'pinyin', seconds=6)
+                compose()
+                keys([0x20])
+                client.wait('Chinese query committed', lambda: client.contents(search()) == '你好')
+                keys([0xff0d])
+                client.wait('reader results', lambda: client.text('3 · 你好 01') and client.text('5 · 你好 02'))
+                compose()
+                if not fcitx:
+                    shell_client.wait('candidate above results', lambda: shell_client.contains_text('你好'))
+                keys([0xff1b])
+                time.sleep(.3)
+                assert focused() and client.contents(search()) == '你好'
+                assert client.text('3 · 你好 01') and client.text('5 · 你好 02')
+                keys([0xff1b])
+                client.wait('second Escape dismisses search', lambda: not search())
+                assert len(desktop.history.runtime.starts(root)) == 1
+                assert stored() == ['Follow-up prefix 你好']
                 text=(root/'native-wayland.log').read_text()
                 if not fcitx:assert 'zwp_text_input_v3' in text and 'preedit_string' in text and 'commit_string("你好")' in text
                 result=dict(ok=True,realGnomeShell=True,realIBus=not fcitx,shellCandidateVerifiedByAtspi=not fcitx,engine='fcitx5-pinyin' if fcitx else 'libpinyin',normalWaylandInput=not fcitx,
                     forcedGtkIMModule=fcitx,applicationHooks=False,gatewayOverride=False,candidateCommit=True,completionYieldsToComposition=True,
-                    compositionCancel=True,enterDuringCompositionNoSend=True,enterCommittedText=enter_text,
+                    compositionCancel=True,readerSearchEscape=True,enterDuringCompositionNoSend=True,enterCommittedText=enter_text,
                     controlEnterDuringCompositionNoSend=True,compositionRetainedAfterShortcut=not fcitx,controlEnterText=ctrl_text,
                     shellCancelsPreeditBeforeClick=not fcitx,pointerSendBlocked=True,pointerSteerBlocked=True,pointerQueueBlocked=True,stopAvailable=True,queuedExactText=True,
                     committedExplicitSend=True,fakeModelTurnCount=1,noRealInference=True,physicalDesktop=False,artifacts=str(root))

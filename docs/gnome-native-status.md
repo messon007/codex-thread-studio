@@ -31,9 +31,48 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Queue language — 2026-12-21
+
+The [current review bundle](gnome-native-desktop-check.md) pairs GTK
+`cd4d670` with gateway `7832391`. Previously a paused queue used a literal
+label for every error. Studio now distinguishes application messages,
+localized messages with a literal detail and unmodified provider errors.
+An exact match between provider text and an interface label stays literal.
+The native catalog adds 31 entries. The on-disk queue format is unchanged.
+
+The installed desktop and CLI checks described [below](#r43-opencode-session-errors--2026-12-21)
+ran again with the same CLI versions and request counts. On a private
+Ubuntu 26.04.1 Wayland desktop, each error fixture also opened Settings,
+switched to Chinese and returned to English with the same draft and pending
+follow-up. Normal and large type passed ten checks each. With stale-turn
+and ordinary navigation this gives 75 checks. The packaged Favorites
+fixture and installed supervision test also passed. The server error
+case used a controlled event stream and the CLI tests used private
+local models. See `review/queue-language/` for reports and six captures.
+
+The first language test used the English accessible name after switching
+to Chinese. The corrected test checks the same input object across both
+switches and verifies its exact contents.
+
+The native suite passed 500 tests with four opt-in tests skipped.
+Formatting, the translation catalog check and Clippy completed. Clippy
+still reports warnings. The isolated installer test passed. The offline
+gallery loaded all 529 images at 420 and 1320 pixels without horizontal
+overflow. The GTK binary SHA-256 is
+`4acaf8545eafb77cd9d767f3ce3726901e076d7f4212312f1fb1831e6d024574`.
+The SHA-256 of SHA256SUMS is
+`1d6ddcb5af7d05572109da08d1a9f7170daee30ff0c88d0d2c1cbe01980c75f1`.
+
+The independent branch preserves Web main. Physical hardware, live
+provider accounts, fresh hosted CI and consolidated usability acceptance
+remain open. The package uses Studio's native reader. The optional
+[GTK reader SDK](#r43-gtk-reader-in-the-full-desktop--2026-12-21)
+still needs a toolbar fix for narrow panes. The upstream native-desktop branch
+remained at `15db75c` when checked.
+
 ## R4.3 OpenCode session errors — 2026-12-21
 
-The [review package](gnome-native-desktop-check.md) contains native
+The previous [review package](gnome-native-desktop-check.md) contained native
 `374f87c` and the same managed gateway from `7832391`. Web Desktop and both
 main refs are unchanged. The [main sync record](#main-sync-checkpoint-1--2026-12-18)
 lists the ported changes through local `7f8241e`, including upstream `015a585`.

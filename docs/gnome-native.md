@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-opencode-session-errors--2026-12-21).
+[current inventory](gnome-native-status.md#r43-queue-language--2026-12-21).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.
@@ -34,7 +34,9 @@ GDK_BACKEND=wayland ./codex-thread-studio-gnome
 The [startup and installation guide](gnome-native-desktop-check.md) covers
 copying the complete bundle to another Ubuntu 26.04 machine and installing
 dependencies. See `review/build.json` for the current GTK and gateway hashes
-and `review/index.html` for the combined gallery. For OpenCode error recovery and installed
+and `review/index.html` for the combined gallery. See
+`review/queue-language/` for language changes during a paused queue.
+For OpenCode error recovery and installed
 CLI results, see `review/session-errors/`. Earlier launch measurements
 and Markdown table captures are in `review/startup-storage/` and
 `review/table-actions/`. For the previous reader frame and cold

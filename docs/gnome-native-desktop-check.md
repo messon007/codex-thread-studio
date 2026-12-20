@@ -4,12 +4,17 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-opencode-session-errors--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-queue-language--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#session-errors`. Compare Active, Stop, Send,
+Start with `review/index.html#queue-language`. With a paused queue and unsent
+text, switch Settings from English to 简体中文 and back. Check the queue
+count, reason, Resume button and footer. The pending text, draft and provider
+messages should remain verbatim.
+
+Continue with `review/index.html#session-errors`. Compare Active, Stop, Send,
 the paused queue and the unsent draft in the two error captures. In a
 disposable session, check that a failed OpenCode request leaves you able
 to type and send again. Confirm that a subsequent idle event does not
@@ -27,6 +32,7 @@ For isolated automation on an Ubuntu 26.04 GNOME host, set `bundle` to the
 extracted directory and run these commands from the repository.
 
 ```sh
+python3 scripts/smoke-gnome-release-favorites.py "$bundle"
 python3 scripts/smoke-gnome-navigation.py "$bundle" --opencode-error
 python3 scripts/smoke-gnome-navigation.py "$bundle" --opencode-error --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --stale-turn

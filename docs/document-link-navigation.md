@@ -28,11 +28,19 @@ The reader uses a visible caret or samples a line near the top of the view.
 Continuous Preview uses the same mapping for the footer when the user
 scrolls. The footer samples once per painted frame and only changes when
 the mapped line changes. Programmatic positioning keeps its requested
-anchor during layout. For mode switches the Source and Edit buffers retain cursor priority to
-preserve editing context and undo history. Preview positions resolve to
-source blocks. A wrapped paragraph, tall table or diagram can have many
-screen positions for one source location. Exact pixel restoration is not
-guaranteed.
+anchor during layout.
+
+Source uses the same visible reading position for its footer, the jump to
+the preceding heading in Preview and the first entry into Edit. Scrolling
+does not move the insertion mark. When returning directly from Source to
+an existing editor, the insertion mark takes priority to preserve the
+page and its undo history. Edit follows its caret. The editor footer adds
+the unsaved page's line count change to the saved document total. The size
+still describes the saved file.
+
+Preview positions resolve to source blocks. A wrapped paragraph, tall
+table or diagram can have many screen positions for one source location.
+Exact pixel restoration is not guaranteed.
 
 When leaving a modified document, Cancel keeps the edit buffer and return
 target. Discard abandons the in-memory edit. Save completes the write
@@ -55,5 +63,11 @@ the visible source paragraphs and check the file size before following a
 link, in the linked document and on return. Verify that the same paragraphs
 are visible after a wheel scroll and reload, the second identical heading
 is on screen, the Back control identifies its destination, and the revised
-file reopens at the beginning. The separate debug fixture
+file reopens at the beginning.
+
+For `chapters.md`, compare `sourceWheel.footer` with `sourceWheel.rows`
+after scrolling the caret off screen. Check `sourceWheel.header` in
+Preview. Verify the clicked line, editor caret, inserted newline and
+restored line count using `sourceClick`, `editCaret`, `dirtyLine` and
+`undoAfterSource`. The separate debug fixture
 `reader_workspace_selection_acceptance.rs` covers cyclic history eviction.

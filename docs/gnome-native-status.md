@@ -38,13 +38,72 @@ implementation tasks, so physical-desktop feedback is not the sole blocker.
 Astra owns their design and complex implementation; Sol receives only precisely
 specified small tasks. Earlier passing checks remain valid only within scope.
 
+## R4.3 Markdown source position — 2026-12-20
+
+The [local review package](gnome-native-desktop-check.md) uses GTK source
+`0bb7a9b` and the gateway and engines from the independent build below.
+The Web reference remains local main `7f8241e`. The new GTK executable
+has SHA-256 `e9f2a0e513e456e8c8aa041ebe2d4afef44a940ef836afad5e1e44af30faebc0`.
+The 2,026-entry manifest has SHA-256
+`ea0fe4b08fc32e568f0d068bc1ad271479ea0853b149d3226dbfea0227bdfa97`.
+See `review/source-scroll/` for the baseline, two runs, six screenshots,
+test results and build identification. Older gallery groups retain their
+original build scope.
+
+On Ubuntu 26.04.1, the previous build still reported line 1 and opened
+Section 00 after a wheel scroll to lines 103–145. With the same pointer
+events on private Wayland, English light and Chinese dark both reported
+line 107 and opened Section 03 at line 91. A click at line 99 opened Edit
+there. Inserting a line changed the count from 181 to 182. Undo after a
+round trip through Source restored 181 without writing the file or
+changing the chat draft. The [navigation checks](document-link-navigation.md#regression-checks)
+exercise this with simulated providers.
+
+The installed large-document run used a copy of a 15,393,870-byte report.
+The original digest stayed unchanged. Startup through observed Preview took
+2,584 ms. Return on the selected heading through footer update took 191 ms
+and reached line 1,837. The cell selection at line 1,812, column 2 was
+visible. Generated 32 MiB LF and CRLF files reached line 19,818 and passed
+paged editing and explicit saves. Table paging, column filtering and search
+to Source passed. The largest initial Source window was 130,775 bytes.
+Peak sampled RSS was 375,740 KiB for GTK and 68,100 KiB for the gateway.
+No WebContent process was observed during this test. Timings are individual
+observations on a virtual display, including accessibility polling.
+
+An earlier parallel test saw an expired snapshot. The 400-row activity
+fixture could evict unrelated output from the shared 256-entry cache.
+`31db7b7` keeps the rows distinct and tests eviction and open-viewer
+retention in a separate store. Three 16-thread runs each passed 487 tests.
+The four environment-dependent diagram, worker and HTTPS checks passed
+separately. The release compiler still reported 154 warnings.
+
+Installed Git Review, viewer returns, language switching, PDF, EPUB,
+source reload, Mermaid, PlantUML, D2 and math checks passed. The combined
+viewer run exercised WebKit for content that uses it. English and Chinese
+comment checks covered inline editing, cancellation, explicit save and draft
+retention. The installer passed private install, upgrade, integrity and
+desktop entry checks. The offline gallery loaded all 380 images without
+horizontal overflow at 420 and 1,320 pixels. Its 428 links resolved.
+
+```sh
+python3 scripts/smoke-gnome-release.py "$BUNDLE" --viewers --git --all-diagrams --language
+python3 scripts/smoke-gnome-release-comments.py "$BUNDLE"
+python3 scripts/smoke-gnome-release-large.py "$BUNDLE" --reference "$REPORT" --reference-cell 1812 2
+```
+
+The cell coordinates apply to this specific report revision. Omit the
+optional cell argument for unrelated reports.
+
+Physical input devices, display scaling and GPU behavior, real accounts
+and the other platforms' CI remain outside this run.
+
 ## R4.3 Independent build — 2026-12-20
 
 Application sources are in `7c4831e` and packaging in `4c271ec` on the
-independent GNOME branch. The [current local package](gnome-native-desktop-check.md)
-retains the optimized [workspace focus](#r43-workspace-focus--2026-12-20)
-GTK executable, gateway, diagram engines, PDFium and gallery. The new
-installer, runtime dependency list and README travel with this package.
+independent GNOME branch. That package retained the optimized
+[workspace focus](#r43-workspace-focus--2026-12-20) GTK executable,
+gateway, diagram engines, PDFium and gallery. It included the updated
+installer, runtime dependency list and README.
 `review/distribution.json` records the source revisions and hashes.
 All 2,014 manifest entries passed verification. The SHA-256 of the manifest is
 `18eea9946df71c05ef132e28c2e9430de5f3bd058a8d7d61af95ea91655635d3`.
@@ -4044,6 +4103,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[Markdown source position](#r43-markdown-source-position--2026-12-20),
 [Independent build](#r43-independent-build--2026-12-20),
 [Workspace focus](#r43-workspace-focus--2026-12-20),
 [Draft caret](#r43-draft-caret--2026-12-20),

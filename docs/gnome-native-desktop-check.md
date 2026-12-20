@@ -4,12 +4,21 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-independent-build--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-markdown-source-position--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#workspace-focus`. Place the cursor
+Start with `review/index.html#source-scroll`. Open a Markdown file with
+several headings in Source. Click near the beginning, then scroll until
+the caret is off screen. Try both a wheel and a touchpad. Check that the
+footer follows a visible line and Preview shows its enclosing heading.
+Return to Source, click a different line and open Edit. Insert a line
+and check the current line, total and unsaved indicator. Switch to Source,
+confirm it still shows the saved file, then return to Edit and undo.
+Check the original line count and the chat draft.
+
+For `review/index.html#workspace-focus`, place the cursor
 inside a draft, open Files and select a Markdown file. Close the preview
 and press Enter to reopen the selected file. Close it and Files. Type
 without clicking the message field and check the insertion point.

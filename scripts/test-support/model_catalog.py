@@ -104,6 +104,57 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
               usage.y + usage.height <= box.y + box.height)
         check('model text unselected on open', not client.api.Text.get_n_selections(labels[model].get_text_iface()))
 
+    def emit(*events):
+        path = root/'stream-events.json'
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(events))
+        temp.replace(path)
+        client.wait('notification consumed', lambda: not path.exists())
+
+    def observe(thread, settings):
+        emit(dict(method='thread/settings/updated', params=dict(threadId=thread, threadSettings=settings)))
+
+    def live_status(dialog):
+        def fields(*values):
+            labels = {client.contents(n) for n in client.tree()
+                      if n.get_role_name() == 'label' and client.showing(n) and client.within(n, dialog)}
+            return set(values).issubset(labels)
+
+        def usage(thread, count):
+            return dict(method='thread/tokenUsage/updated', params=dict(
+                threadId=thread, tokenUsage=dict(modelContextWindow=256000, total=dict(totalTokens=count))))
+
+        observe('other', dict(model='target-model', effort='low', serviceTier='default'))
+        client.wait('same dialog reflects new model', lambda: fields('other', 'target-model', 'low', 'Standard'), 8)
+        observe('other', dict(model='priority-only', effort='medium', serviceTier='priority'))
+        emit(usage('other', 4242), usage('target', 9090))
+        tokens = json.dumps(dict(modelContextWindow=256000, total=dict(totalTokens=4242)), indent=2)
+        client.wait('same dialog reflects Fast and session usage', lambda:
+                    fields('other', 'priority-only', 'medium', 'Fast', tokens))
+        layout(dialog, 'priority-only', 'Fast')
+        def usage_fits():
+            value = client.find(lambda n: n.get_role_name() == 'label' and client.showing(n)
+                                and client.within(n, dialog) and client.contents(n) == tokens)
+            if not value:
+                return False
+            box = dialog.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+            rect = value.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+            return (0 < rect.height and rect.y + rect.height <= box.y + box.height
+                    and 0 < rect.width and rect.x + rect.width <= box.x + box.width)
+        client.wait('updated usage fully visible', usage_fits, 8)
+        check('updated usage fits below the gateway row', True)
+        shot('live-status')
+        client.click('Copy session status', dialog)
+        client.wait('updated clipboard', lambda: 'Service tier: Fast' in owned.clipboard_text())
+        copied = owned.clipboard_text()
+        check('status updates and copies only selected session', 'Session: other' in copied and
+              'Model: priority-only' in copied and 'Effort: medium' in copied and
+              tokens in copied and '9090' not in copied)
+        observe('other', dict(serviceTier='default'))
+        client.wait('tier-only update keeps model and usage', lambda:
+                    fields('other', 'priority-only', 'medium', 'Standard', tokens))
+        check('status handles partial settings without reopening', True)
+
     def status(model, tier, effort, session='target', project='project'):
         client.edit(composer(), '/status')
         client.click('Send')
@@ -115,6 +166,8 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
                     'Effort: '+effort, 'Project: '+str(root/project))
         client.wait('copy complete status', lambda: set(expected).issubset(owned.clipboard_text().splitlines()))
         check('copied '+tier+' status', True)
+        if session == 'other':
+            live_status(dialog)
         keys([0xff1b])
         client.wait('status dismissed', lambda: not visible('Session status', 'dialog'))
 
@@ -167,14 +220,6 @@ def exercise(root, client, visible, composer, shot, check, keys, owned, select, 
     status('priority-only', 'Standard', 'medium', 'other', 'protocol')
     send('Inherited turn', {}, 'other')
     client.edit(composer(), 'Unsent text in the second session')
-    def observe(thread, settings):
-        event = dict(method='thread/settings/updated', params=dict(threadId=thread, threadSettings=settings))
-        path = root/'stream-events.json'
-        temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps([event]))
-        temp.replace(path)
-        client.wait('notification consumed', lambda: not path.exists())
-
     observe('other', dict(model='target-model', effort='low', serviceTier='default'))
     client.wait('external model switch', lambda: picker('target-model') and picker('low'))
     observe('other', dict(model='priority-only', effort=None, serviceTier='priority'))

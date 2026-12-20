@@ -68,7 +68,7 @@ impl Target {
         }
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Part {
     source: Option<&'static str>,
     text: String,

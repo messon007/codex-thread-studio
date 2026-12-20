@@ -4,6 +4,12 @@ use crate::{
     command_tools::{self, Access},
     composer_tools_ui::Context,
 };
+pub(super) struct SessionStatus {
+    dialog: adw::Dialog,
+    key: String,
+    values: Vec<(gtk::Label, RefCell<Part>)>,
+}
+
 impl Ui {
     pub(super) fn command_context(&self) -> Option<Context> {
         let state = self.state.borrow();
@@ -229,22 +235,13 @@ impl Ui {
         }
         Ok(())
     }
-    fn show_session_status(self: &Rc<Self>) {
-        if let Some(dialog) = self.status_dialog.borrow().as_ref() {
-            dialog.present(Some(&self.window));
-            return;
-        }
-        let mut state = self.state.borrow_mut();
-        let key = state
-            .selected
-            .as_ref()
-            .map(|thread| format!("{}:{}", state.backend, thread.id))
-            .unwrap_or_default();
-        let usage = state.command_data.get(&key).usage;
+    fn status_fields(&self, key: &str) -> [(&'static str, Part); 10] {
+        let state = self.state.borrow();
+        let usage = state.command_data.usage(key);
         let optional = |value: Option<&str>, fallback: &'static str| {
             value.map_or_else(|| Part::message(fallback, &[]), Part::literal)
         };
-        let fields = [
+        [
             ("Backend", Part::literal(state.backend.clone())),
             (
                 "Session",
@@ -273,7 +270,7 @@ impl Ui {
             (
                 "Service tier",
                 Part::message(
-                    if state.fast_enabled(&key) {
+                    if state.fast_enabled(key) {
                         "Fast"
                     } else {
                         "Standard"
@@ -290,22 +287,50 @@ impl Ui {
                 Part::message(
                     state
                         .policies
-                        .get(&key)
+                        .get(key)
                         .map(|p| p.access.label())
                         .unwrap_or("Inherit session"),
                     &[],
                 ),
             ),
             ("Gateway", Part::literal(state.gateway_version.clone())),
-            (
-                "Token usage",
-                optional(usage.as_deref(), "No data reported"),
-            ),
-        ];
-        drop(state);
+            ("Token usage", optional(usage, "No data reported")),
+        ]
+    }
 
+    pub(super) fn sync_session_status(&self) {
+        let Some(status) = self.status_dialog.borrow().clone() else {
+            return;
+        };
+        if self.composer_key().as_deref() != Some(status.key.as_str()) {
+            status.dialog.close();
+            return;
+        }
+        // Keep selection, scroll position and the copy button on the same
+        // widgets. Streaming updates usually leave every field unchanged.
+        for ((label, previous), (_, value)) in
+            status.values.iter().zip(self.status_fields(&status.key))
+        {
+            if *previous.borrow() != value {
+                previous.replace(value.clone());
+                i18n_ui::bind_parts(label, "label", vec![value], "");
+            }
+        }
+    }
+
+    fn show_session_status(self: &Rc<Self>) {
+        if let Some(status) = self.status_dialog.borrow().clone() {
+            status.dialog.present(Some(&self.window));
+            return;
+        }
+        let Some(key) = self.composer_key() else {
+            return;
+        };
+        let fields = self.status_fields(&key);
+        // Usage may arrive after presentation. Track the natural height
+        // and let the scroller cap both dimensions on smaller displays.
         let dialog = adw::Dialog::builder()
-            .content_width(620)
+            .follows_content_size(true)
             .build()
             .ui_text("title", "Session status");
         let toolbar = adw::ToolbarView::new();
@@ -321,6 +346,7 @@ impl Ui {
         // Chinese and Latin fallback fonts can have different ascents.
         // Align the first text baselines even when a value wraps.
         let mut rows = Vec::with_capacity(fields.len());
+        let mut values = Vec::with_capacity(fields.len());
         for (index, (key, value)) in fields.into_iter().enumerate() {
             let caption = gtk::Label::builder()
                 .xalign(0.0)
@@ -339,6 +365,7 @@ impl Ui {
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .build();
+            values.push((text.clone(), RefCell::new(value.clone())));
             i18n_ui::bind_parts(&text, "label", vec![value], "");
             text.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
                 caption.upcast_ref()
@@ -360,6 +387,8 @@ impl Ui {
         toolbar.set_content(Some(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_width(true)
+                .max_content_width(620)
                 .propagate_natural_height(true)
                 .max_content_height(680)
                 .child(&grid)
@@ -373,7 +402,11 @@ impl Ui {
                 ui.status_dialog.borrow_mut().take();
             }
         });
-        self.status_dialog.replace(Some(dialog.clone()));
+        self.status_dialog.replace(Some(Rc::new(SessionStatus {
+            dialog: dialog.clone(),
+            key,
+            values,
+        })));
         dialog.present(Some(&self.window));
     }
     fn open_permissions(self: &Rc<Self>, context: Context) {
@@ -855,7 +888,7 @@ pub(super) async fn smoke(
     if ui.composer_text() != "Keep this command-palette draft 中文😀" {
         return Err("Opening a palette command changed the draft".into());
     }
-    let dialog = ui.status_dialog.borrow().clone().unwrap();
+    let dialog = ui.status_dialog.borrow().as_ref().unwrap().dialog.clone();
     crate::window_capture::ready(&dialog.child().ok_or("Status dialog has no content")?).await?;
     capture(&dialog, "command-status.png");
     dialog.close();
@@ -886,7 +919,7 @@ pub(super) async fn smoke(
     if !ui.composer_text().is_empty() {
         return Err("Inline slash command was sent as text".into());
     }
-    let status_dialog = ui.status_dialog.borrow().clone().unwrap();
+    let status_dialog = ui.status_dialog.borrow().as_ref().unwrap().dialog.clone();
     status_dialog.close();
     until(|| ui.status_dialog.borrow().is_none()).await?;
 
@@ -1071,7 +1104,7 @@ pub(super) async fn smoke(
         return Err("Token usage was not routed to its session".into());
     }
     ui.run_command("status", None)?;
-    let status_dialog = ui.status_dialog.borrow().clone().unwrap();
+    let status_dialog = ui.status_dialog.borrow().as_ref().unwrap().dialog.clone();
     crate::window_capture::ready(
         &status_dialog
             .child()

@@ -514,7 +514,7 @@ struct Ui {
     approvals: RefCell<crate::interaction_ui::Approvals>,
     permission_dialog: RefCell<Option<adw::Dialog>>,
     delete_lookup: delete_failure::Lookup,
-    status_dialog: RefCell<Option<adw::Dialog>>,
+    status_dialog: RefCell<Option<Rc<commands::SessionStatus>>>,
     shell_hint: gtk::Label,
     composer_tools: Rc<crate::composer_tools_ui::Tools>,
     image_button: gtk::Button,
@@ -4921,6 +4921,7 @@ impl Ui {
     }
 
     fn update_composer(&self) {
+        self.sync_session_status();
         self.update_session_favorite_count(false);
         self.render_continuation();
         self.render_supervision();
@@ -5849,6 +5850,9 @@ impl Ui {
                         .borrow_mut()
                         .command_data
                         .observe(&backend, update);
+                    if matches!(update.data, crate::command_data::Data::Usage(_)) {
+                        self.sync_session_status();
+                    }
                 }
                 if matches!(
                     model::text(&payload, "method"),

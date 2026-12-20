@@ -111,6 +111,9 @@ impl Default for Book {
     }
 }
 impl Book {
+    pub fn usage(&self, key: &str) -> Option<&str> {
+        self.0.peek(key)?.usage.as_deref()
+    }
     pub fn get(&mut self, key: &str) -> Session {
         self.0
             .update(key, |session| session.clone())

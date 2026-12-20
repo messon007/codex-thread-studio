@@ -31,6 +31,66 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Reader frame — 2026-12-21
+
+The [review bundle](gnome-native-desktop-check.md#start-on-the-build-machine)
+is an optimized native application for Ubuntu 26.04 GNOME Wayland.
+Open `review/index.html#reader-frame` for the latest seven images and
+`review/reader-frame/` for the reports. The [cold launch](#r43-cold-document-open--2026-12-20)
+and older sets remain individually identified.
+
+At `028b643`, the production reader and the external GTK compatibility
+host share Studio's header, position and paging controls. The search bar
+uses the native source viewer's controls. The default release keeps Studio's
+native document engine with the existing MarkNoria Rust integration,
+including editing. The [SDK checks](design/gnome/marknoria-sdk-review.md)
+use a separate, read-only program. Its experimental fix and private library
+are absent from the release. Unmodified M4 still clips five table actions
+at 420 logical pixels and three at 500.
+
+Visual inspection of the Chinese high-contrast profile revealed intersecting
+rounded outlines between the last table row and the next code block.
+At `cb7be63` the high-contrast panel outline is inset, with no change
+to focus-visible offsets, the text size or widget allocations.
+The outline-tree check samples the screenshot between two accessible labels.
+It requires two visible edges with clear background between them.
+
+Six private GNOME Shell runs passed 82 checks, including case and trailing
+spaces in source search, light and dark themes, Chinese high contrast,
+document startup recovery, outline folding, wide table position and
+draft retention. The chat table and code suite passed another 20 checks.
+The interface review covered conversation, reader, SVG, comments and
+favorites. Discovery runs overlapped on separate virtual displays.
+An early pixel test cropped the last cell at its boundary and missed
+the outline. Including both labels in the sample reproduced the old
+failure and showed six clear pixels on the fixed build. One combined initial run
+terminated with signal 15 during wide table search without an application
+error in the log. The cause remains unknown. The final
+package evidence uses sequential runs after compilation.
+
+An isolated installation opened a private copy of the
+15,393,870-byte report and copied 215,284 bytes from line 1812, column 2.
+Both generated 32 MiB tables (LF and CRLF) reached line 19818 and passed
+explicit paged saves. The original report checksum was unchanged.
+Observed opening times were 2,591, 815 and 657 ms respectively in this
+single run. The GTK and gateway peak RSS samples were 380,316 and
+69,640 KiB. These are process totals, not memory attributable to a file. No
+Web content process or model turn was observed in that test.
+
+The default suite passed 497 tests with four opt-in tests skipped.
+Two diagram tests, the Mermaid queue check and three gateway snapshot
+tests passed separately. Formatting, localization, Clippy, package
+verification, install and upgrade checks passed. The compiler still emitted
+154 release warnings. Physical input, monitor and GPU checks, live account
+workflows, fresh cross-platform CI and user acceptance are outstanding.
+Local Web main remains at `7f8241e` with upstream `015a585`.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `5f91b5e317df981a3c9832937036fb692b822ee3b78d7505fbd486e983153277` |
+| Gateway | `4969d56e9ab1c196d5781bfaa8da8b52a3dec719f1bcae915e30e2f46b2a4ab5` |
+| Manifest with 2343 entries | `7fcc044010e1b68028b392976ff9423fe9f3c0f250767686f0483a68bb19f442` |
+
 ## R4.3 Cold document open — 2026-12-20
 
 The previous build could read a Markdown file after the user had already

@@ -293,12 +293,41 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         ready_ms = round((time.monotonic()-start)*1000)
         composer = client.wait('composer', lambda: client.find(lambda n:
             n.get_role_name() == 'text' and n.get_name().startswith('Write a message.')))
+        # Exercise the existing-window Open path while a draft selection
+        # owns the keyboard. Mutter can initially map a window unfocused.
+        if controlled is not None:
+            leave_overview()
+        owned.focus_only_window()
+
+        def focused(node):
+            node.clear_cache()
+            return node.get_state_set().contains(client.api.StateType.FOCUSED)
+
+        client.wait('initial composer focus', lambda: focused(composer))
         client.edit(composer, DRAFT)
+        keys([0xff57])  # End
+        for _ in range(2):
+            keys([0xffe1, 0xff51])  # Shift+Left over space and emoji
+
+        def selected_suffix():
+            text = composer.get_text_iface()
+            api = client.api.Text
+            if not focused(composer) or api.get_n_selections(text) != 1:
+                return False
+            bounds = api.get_selection(text, 0)
+            return (bounds.start_offset, bounds.end_offset) == (len(DRAFT)-2, len(DRAFT))
+
+        client.wait('draft suffix selected', selected_suffix, seconds=5)
         providers = provider_ids()
         assert desktop.launch([Gio.File.new_for_path(str(source))], None)
         client.wait('open forwarded document', lambda: client.contains_text('Desktop activation document 中文😀'))
         assert peer().pid == first.pid, 'File activation created another application'
         assert client.contents(composer) == DRAFT
+        client.wait('desktop Open retained draft selection', selected_suffix, seconds=5)
+        keys([ord('x')])
+        client.wait('replace only selected draft text',
+                    lambda: client.contents(composer) == DRAFT[:-2] + 'x', seconds=5)
+        client.edit(composer, DRAFT)
         speech_offset=orca_debug.stat().st_size if orca_debug is not None else 0
         client.click('Close document')
         client.wait('forwarded document actually closed',lambda:not client.find(lambda n:n.get_name()=='Close document' and client.showing(n)))
@@ -315,7 +344,7 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         if interactions:
             notification_controls(client,composer)
         phases.append(dict(coldActivate=True, serviceMode=True, readyMs=ready_ms, liveOpenSameProcess=True,
-            draftRetained=True, pid=first.pid))
+            draftRetained=True, selectionReplaced=True, pid=first.pid))
         close(client, first, providers)
         assert not has_owner()
         if interactions:
@@ -340,6 +369,15 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
         client = Client(second)
         client.wait('cold opened document', lambda: client.contains_text('Desktop activation document 中文😀'))
         ready_ms = round((time.monotonic()-start)*1000)
+        if controlled is not None:
+            leave_overview()
+        owned.focus_only_window()
+        client.wait('cold Open focused document header', lambda: client.find(lambda n:
+            n.get_role_name() == 'button' and n.get_name() == 'Close document' and focused(n)))
+        keys([0xff09])
+        client.wait('Tab enters opened document', lambda: client.find(lambda n:
+            n.get_role_name() == 'text' and n.get_name() == 'Preview' and focused(n)
+            and 'Original source with spaces and symbols.' in (client.contents(n) or '')))
         client.reading_mode('Source')
         client.wait('exact original Source', lambda: client.find(lambda n:
             client.showing(n) and n.get_role_name() == 'text' and client.contents(n) == SOURCE))
@@ -355,7 +393,7 @@ def run(prefix, root, controlled=None, shell_peer=None, interactions=False, orca
             assistive_reader(client, 'Preview', 'Preview', False)
             assert all(v['announced'] for v in shell_results['readerSpeech'].values()), shell_results['readerSpeech']
         phases.append(dict(coldOpen=True, serviceMode=True, readyMs=ready_ms, exactSource=True,
-            previewSourceSwitch=True, pid=second.pid))
+            previewSourceSwitch=True, previewKeyboardFocus=True, pid=second.pid))
         providers = provider_ids()
         close(client, second, providers)
         if interactions:
@@ -494,9 +532,15 @@ def main():
         if args.displays:
             with (root/'private-desktop.log').open('w') as log:
                 subprocess.run(command,cwd=root,env=private,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=240)
-            print((root/'desktop-activation-result.json').read_text())
         else:
             subprocess.run(command, cwd=root, env=private, check=True, timeout=180)
+        # A clean compositor exit alone cannot prove its child ran both launches.
+        result = json.loads((root/'desktop-activation-result.json').read_text())
+        if not (result['ok'] and result['phases'][0]['selectionReplaced']
+                and result['phases'][-1]['previewKeyboardFocus']):
+            raise RuntimeError(('Incomplete desktop activation run', str(root)))
+        if args.displays:
+            print(json.dumps(result))
 
 
 if __name__=='__main__':

@@ -120,11 +120,22 @@ jobs:
           bash scripts/install-gnome-runtime-deps.sh --simulate
           python3 scripts/test-gnome-install.py target/gnome-native/package
       - name: Archive native bundle with executable permissions
-        run: tar -C target/gnome-native -czf target/gnome-native-bundle.tar.gz package
+        run: |
+          tar -C target/gnome-native -czf target/gnome-native-bundle.tar.gz package
+          # Ship the Python driver separately. Keep the application bundle
+          # and its runtime dependencies independent of desktop test tools.
+          tar -czf target/wayland-tests.tar.gz \
+            scripts/smoke-gnome-desktop-activation.py \
+            scripts/smoke-gnome-turn-navigation*.py \
+            scripts/smoke-gnome-continuation.py scripts/smoke-gnome-translation.py \
+            scripts/smoke-gnome-router.py scripts/smoke-gnome-router-runtime.py \
+            scripts/test-support/*.py
       - uses: actions/upload-artifact@v7
         with:
           name: gnome-native-bundle
-          path: target/gnome-native-bundle.tar.gz
+          path: |
+            target/gnome-native-bundle.tar.gz
+            target/wayland-tests.tar.gz
           if-no-files-found: error
           retention-days: 7
       - name: Verify bundled Mermaid protocol, provenance and rejection boundaries
@@ -393,7 +404,7 @@ jobs:
       # and scripts/smoke-gnome-history-images.py, optionally with --large-source
       # separately in a Wayland desktop session.
 
-  # A new container has runtime packages only: no checkout or Rust toolchain.
+  # Check the runtime alone before adding the Wayland driver. No source checkout.
   ubuntu-26-04-runtime:
     needs: ubuntu-26-04
     runs-on: ubuntu-latest
@@ -413,8 +424,10 @@ jobs:
           bash package/install.sh package /opt/studio
           test -L /opt/studio/bin/codex-thread-studio-gnome
           test ! -e /opt/studio/bin/d2
-          ! command -v cargo
-          ! command -v rustc
+          if command -v cargo || command -v rustc; then
+            echo 'Unexpected Rust toolchain in the runtime container' >&2
+            exit 1
+          fi
       - name: Verify native dependency loading without a display or backend
         env:
           GDK_BACKEND: wayland
@@ -425,7 +438,25 @@ jobs:
             /opt/studio/bin/codex-thread-studio-gnome --native-math-worker > /tmp/native-math.svg
           test -s /tmp/native-math.svg
           grep -q '<path' /tmp/native-math.svg
-          ! grep -q '<text' /tmp/native-math.svg
+          if grep -q '<text' /tmp/native-math.svg; then exit 1; fi
+      - name: Exercise installed desktop activation on private Wayland
+        timeout-minutes: 8
+        run: |
+          apt-get install -y --no-install-recommends mutter libgl1-mesa-dri \
+            dbus-daemon dbus-bin at-spi2-core gir1.2-atspi-2.0 gir1.2-glib-2.0 \
+            python3 python3-gi passwd util-linux
+          dbus-uuidgen --ensure
+          useradd --create-home --user-group studio-test
+          mkdir /opt/wayland-tests
+          tar -xzf wayland-tests.tar.gz -C /opt/wayland-tests
+          # The driver installs a fresh copy under a path with spaces and Unicode.
+          # Avoid runner credentials, host displays and the build environment.
+          mv package /opt/wayland-tests/package
+          cd /opt/wayland-tests
+          runuser -u studio-test -- env -i HOME=/home/studio-test PATH=/usr/bin:/bin \
+            LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo \
+            STUDIO_NATIVE_QA_DIR=/home/studio-test/results \
+            python3 scripts/smoke-gnome-desktop-activation.py package
 
   # Bubblewrap needs real user namespaces, which an unprivileged job container
   # does not reliably expose. Exercise the PDF engine on the runner host.

@@ -159,7 +159,14 @@ def exercise_native_displays(displays,root,client,composer,draft,keys,open_docum
             client.wait('named Settings action at scale',lambda:client.find(lambda n:n.get_name()=='Settings…' and n.get_role_name()=='menu item' and client.showing(n)))
             keys([0xff1b])
             client.wait('scaled menu dismissed',lambda:not client.find(lambda n:n.get_name()=='Settings…' and n.get_role_name()=='menu item' and client.showing(n)))
-            client.click('Close document')
+            # Activating Close via AT-SPI while the chat menu owns focus must
+            # leave that focus alone. Also exercise a real keyboard close from
+            # inside the reader on the other display of every scale pair.
+            if index == 0:
+                client.click('Close document')
+            else:
+                client.focus_by_tab(control('Close document'), keys)
+                keys([0xff0d])
             client.wait('reading pane actually closed',lambda:not client.find(lambda n:n.get_name()=='Close document' and client.showing(n)))
             send=control('Send')
             composer=client.wait('restored composer',lambda:client.find(lambda n:n.get_role_name()=='text' and n.get_name().startswith('Write a message.') and client.showing(n)))
@@ -167,8 +174,19 @@ def exercise_native_displays(displays,root,client,composer,draft,keys,open_docum
             conversation={'Send':bounds(send),'composer':bounds(composer)}
             for name,b in conversation.items():
                 assert b['width']>0 and b['height']>0 and b['x']>=box['x']-1 and b['y']>=box['y']-1 and b['x']+b['width']<=box['x']+box['width']+1 and b['y']+b['height']<=box['y']+box['height']+1,('Clipped conversation after document close',name,b,box)
+            if index == 1:
+                def composer_focused():
+                    composer.clear_cache()
+                    return composer.get_state_set().contains(client.api.StateType.FOCUSED)
+
+                client.wait('keyboard close returns to chat', composer_focused, seconds=4)
+                keys([0xff57])  # End
+                keys([ord('x')])
+                client.wait('type after keyboard close', lambda: client.contents(composer)==draft+'x', seconds=4)
+                keys([0xff08])
+                client.wait('restore draft', lambda: client.contents(composer)==draft, seconds=4)
             conversation_image=screenshot()
-            samples.append(dict(readingScreenshot=reading_image,conversationScreenshot=conversation_image,requestedScales=scales,monitor=connector,observed=actual,frame=box,controls=controls,readingLayout='split' if split else 'document-only',conversationAfterClose=conversation,sourceExact=True,draftRetained=True))
+            samples.append(dict(readingScreenshot=reading_image,conversationScreenshot=conversation_image,requestedScales=scales,monitor=connector,observed=actual,frame=box,controls=controls,readingLayout='split' if split else 'document-only',conversationAfterClose=conversation,keyboardCloseAndTyping=index==1,sourceExact=True,draftRetained=True))
             open_document(source)
             client.wait('scaling document reopened',lambda:client.contains_text('Display scaling 中文😀'))
             (root/'display-samples.json').write_text(json.dumps(samples,ensure_ascii=False,indent=2))

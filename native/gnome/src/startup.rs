@@ -51,6 +51,7 @@ pub async fn run(api: Api, events: async_channel::Sender<Event>, generation: u64
     let result = api
         .json(Method::GET, "/studio/native/preferences", None)
         .await;
+    crate::startup_timing::mark(crate::startup_timing::Stage::Preferences);
     loaded(
         &events,
         generation,
@@ -105,6 +106,7 @@ async fn discover(api: &Api, events: &async_channel::Sender<Event>, generation: 
     for attempt in 0..=RETRIES {
         match registry(api).await {
             Ok(backends) => {
+                crate::startup_timing::mark(crate::startup_timing::Stage::Registry);
                 loaded(events, generation, Event::Backends(backends)).await;
                 return;
             }

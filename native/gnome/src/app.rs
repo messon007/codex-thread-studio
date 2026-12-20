@@ -349,6 +349,9 @@ struct State {
     sending: bool,
     loading: bool,
     drafts: HashMap<String, ComposerDraft>,
+    // Before the first live chat, typed text has no session key yet.
+    initial_draft_claimed: bool,
+    initial_draft_in_archive: Option<ComposerDraft>,
     render_dirty: bool,
 }
 
@@ -358,6 +361,13 @@ enum RejectedTurn {
 }
 
 impl State {
+    fn awaiting_first_chat(&self) -> bool {
+        !self.initial_draft_claimed
+            && !self.archived
+            && self.selected.is_none()
+            && self.reconnecting.is_none()
+    }
+
     fn live_turn<'a>(&'a self, backend: &str, thread: &str, key: &str) -> Option<&'a str> {
         if self.backend == backend && self.selected.as_ref().is_some_and(|t| t.id == thread) {
             return self.active_turn.as_deref();
@@ -568,6 +578,7 @@ fn activate_from_desktop_request(app: &adw::Application) {
 }
 
 pub fn run() -> glib::ExitCode {
+    crate::startup_timing::start();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(2)
@@ -635,6 +646,7 @@ pub fn run() -> glib::ExitCode {
             window.present();
             return;
         }
+        crate::startup_timing::mark(crate::startup_timing::Stage::Activate);
         let (sender, documents, events, session_rows_sender, launch_control, turn_rows, shutdown) =
             protocol::start(&runtime_for_app);
         on_activate.borrow_mut().push(shutdown);
@@ -648,6 +660,8 @@ pub fn run() -> glib::ExitCode {
         );
         *activated_controller.borrow_mut() = Rc::downgrade(&ui);
         connect(&ui);
+        crate::startup_timing::mark(crate::startup_timing::Stage::Widgets);
+        crate::startup_timing::watch(&ui.window);
         let weak = Rc::downgrade(&ui);
         glib::MainContext::default().spawn_local(async move {
             while let Ok(event) = events.recv().await {
@@ -693,7 +707,9 @@ pub fn run() -> glib::ExitCode {
         if !file_activation.get() {
             gtk::prelude::GtkWindowExt::set_focus(&ui.window, Some(&ui.composer));
         }
+        crate::startup_timing::mark(crate::startup_timing::Stage::Present);
         ui.window.present();
+        crate::startup_timing::mark(crate::startup_timing::Stage::PresentReturned);
         #[cfg(debug_assertions)]
         smoke::start(&ui);
     });
@@ -1959,6 +1975,10 @@ fn connect(ui: &Rc<Ui>) {
                 let mut state = ui.state.borrow_mut();
                 if changed {
                     if archived {
+                        if state.awaiting_first_chat() {
+                            state.initial_draft_in_archive =
+                                Some(ComposerDraft::capture(&ui.composer.buffer()));
+                        }
                         ui.local_menu.archive_count(None);
                         state.before_archives = state
                             .selected
@@ -1997,7 +2017,12 @@ fn connect(ui: &Rc<Ui>) {
                     },
                 );
                 crate::i18n_ui::literal(&ui.subtitle, "label", "");
-                ui.composer.buffer().set_text("");
+                let initial = if archived {
+                    None
+                } else {
+                    ui.state.borrow_mut().initial_draft_in_archive.take()
+                };
+                initial.unwrap_or_default().restore(&ui.composer);
                 ui.sessions.remove_all();
                 ui.reset_search_context();
                 ui.scope.switch_search(&ui.search);
@@ -4337,7 +4362,7 @@ impl Ui {
         let preserve_composer = {
             let state = self.state.borrow();
             // Discovery can finish after the user has already started typing.
-            state.backend.is_empty() || (force && state.backend == backend.id)
+            state.awaiting_first_chat() || (force && state.backend == backend.id)
         };
         if !reuse {
             self.annotations_disconnected(Some(&backend.id));
@@ -4395,6 +4420,11 @@ impl Ui {
             } else {
                 None
             };
+            // A saved chat owns subsequent typing even before its catalog
+            // arrives. Never carry that text to a different selection.
+            if state.reconnecting.is_some() && !state.archived {
+                state.initial_draft_claimed = true;
+            }
             state
                 .backend_generations
                 .insert(backend.id.clone(), generation);
@@ -4770,17 +4800,23 @@ impl Ui {
         self.stash_current();
         let (draft, cached) = {
             let mut state = self.state.borrow_mut();
+            let first = state.awaiting_first_chat();
+            if !state.archived {
+                state.initial_draft_claimed = true;
+            }
             state.reconnecting = None;
             let key = format!("{}:{}", state.backend, thread.id);
             if state.reference_selection.as_deref() != Some(key.as_str()) {
                 state.reference_selection = None;
             }
             let cached = state.cache.0.remove(&key);
+            // Leave the live GTK buffer and its selection intact on first
+            // assignment. Existing session drafts always take precedence.
             let draft = state
                 .drafts
-                .get(&format!("{}:{}", state.backend, thread.id))
+                .get(&key)
                 .cloned()
-                .unwrap_or_default();
+                .or_else(|| (!first).then(ComposerDraft::default));
             if !state.archived {
                 state.before_archives = None;
             }
@@ -4809,8 +4845,10 @@ impl Ui {
             }
             (draft, restored)
         };
-        if !preserve_composer || self.composer_text() != draft.text {
-            draft.restore(&self.composer);
+        if let Some(draft) = draft {
+            if !preserve_composer || self.composer_text() != draft.text {
+                draft.restore(&self.composer);
+            }
         }
         if !self.state.borrow().archived {
             self.command(Command::Preferences(
@@ -5740,6 +5778,7 @@ impl Ui {
                 }
             }
             Event::Backends(backends) => {
+                crate::startup_timing::mark(crate::startup_timing::Stage::ApplyRegistry);
                 self.state.borrow_mut().startup_ready = true;
                 let backends = backends
                     .into_iter()
@@ -6069,6 +6108,7 @@ impl Ui {
                     self.update_composer();
                 }
                 Ok(value) if tag == "native-preferences-load" => {
+                    crate::startup_timing::mark(crate::startup_timing::Stage::ApplyPreferences);
                     self.notifications.restore_ids(&value["notificationIds"]);
                     self.state.borrow_mut().saved_backend =
                         value["selectedBackend"].as_str().unwrap_or("").into();
@@ -6444,6 +6484,7 @@ impl Ui {
                     },
                 );
                 let backend = self.state.borrow().backend.clone();
+                crate::startup_timing::mark(crate::startup_timing::Stage::Catalog);
                 self.return_from_archives(&backend);
                 let restore = self.state.borrow_mut().restore_selection.take();
                 if let Some(thread) = restore {
@@ -6644,6 +6685,7 @@ impl Ui {
                     },
                 );
                 self.render_sessions();
+                crate::startup_timing::mark(crate::startup_timing::Stage::History);
                 self.apply_options();
                 if recovered {
                     self.transient_notice("The turn already ended. You can send a new message.");
@@ -6670,8 +6712,14 @@ impl Ui {
                     }
                     self.leave_workspace();
                     self.stash_current();
-                    self.state.borrow_mut().reconnecting = None;
-                    self.state.borrow_mut().selected = Some(thread.clone());
+                    let first = {
+                        let mut state = self.state.borrow_mut();
+                        let first = state.awaiting_first_chat();
+                        state.initial_draft_claimed = true;
+                        state.reconnecting = None;
+                        state.selected = Some(thread.clone());
+                        first
+                    };
                     self.state.borrow_mut().items = prepared.history.unwrap_or_default();
                     self.state.borrow_mut().render_dirty = true;
                     self.state.borrow_mut().active_turn = None;
@@ -6682,7 +6730,9 @@ impl Ui {
                     self.state.borrow_mut().history_changes.settled();
                     crate::i18n_ui::literal(&self.title, "label", &thread.title);
                     crate::i18n_ui::literal(&self.subtitle, "label", &thread.cwd);
-                    self.composer.buffer().set_text("");
+                    if !first {
+                        self.composer.buffer().set_text("");
+                    }
                     self.restore_workspace();
                     self.reset_search_context();
                     self.chat_diagrams.reset();

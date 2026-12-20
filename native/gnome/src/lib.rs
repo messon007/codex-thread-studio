@@ -153,6 +153,7 @@ mod session_scope_ui;
 #[cfg(target_os = "linux")]
 mod session_store;
 mod startup;
+mod startup_timing;
 #[cfg(target_os = "linux")]
 mod studio_icons;
 #[cfg(test)]

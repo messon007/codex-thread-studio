@@ -98,6 +98,27 @@ threading.Thread(target=push_unread,daemon=True).start()
         ast.parse(code);p=root/name;p.write_text(code);p.chmod(0o700)
     for directory in ('protocol','release','reader'):(root/directory).mkdir()
 
+def native_startup(path):
+    """Collect only the first occurrence of each fixed, process-local stage."""
+    chains = (
+        ('Start', 'Activate', 'Widgets', 'Present', 'Realized', 'Mapped', 'PresentReturned', 'Painted'),
+        ('Activate', 'GatewaySpawn', 'GatewayReady', 'Preferences', 'Registry'),
+        ('Preferences', 'ApplyPreferences', 'ApplyRegistry', 'Catalog', 'History'),
+        ('Registry', 'ApplyRegistry'),
+    )
+    stages = {}
+    with path.open(errors='replace') as stream:
+        for line in stream:
+            if line.startswith('studio-startup '):
+                match = re.fullmatch(r'studio-startup ([A-Za-z]+) ([0-9]+)us', line.strip())
+                assert match and match[1] not in stages, 'Invalid or repeated startup timing'
+                stages[match[1]] = int(match[2])
+    assert set(stages) == {key for chain in chains for key in chain}, sorted(stages)
+    for chain in chains:
+        assert all(stages[a] <= stages[b] for a, b in zip(chain, chain[1:])), (chain, stages)
+    return {key: value / 1000 for key, value in stages.items()}
+
+
 def startup_timing(path):
     """Bound timings to the GTK toplevel. Do not export protocol text."""
     events = {}
@@ -358,6 +379,9 @@ def inspect(root,bundle):
                 env=dict(os.environ)
                 if (root/'startup-input').exists():
                     env['WAYLAND_DEBUG']='client'
+                    env['STUDIO_GNOME_STARTUP_TIMING']='1'
+                    if (root/'delay-gateway').exists():
+                        env['CODEX_THREAD_STUDIO_GATEWAY_BIN']=str(root/'delay-gateway')
                 child=subprocess.Popen([str(bundle/'codex-thread-studio-gnome')],cwd=root,env=env,stdout=log,stderr=log)
                 client=Client(child)
                 def visible(name,role=None):return client.find(lambda n:client.showing(n) and n.get_name()==name and (role is None or n.get_role_name()==role))
@@ -444,7 +468,11 @@ def inspect(root,bundle):
                         # Wait for Shell to activate the window, never Alt+Tab
                         # or click the composer to manufacture initial focus.
                         stage['initialFocus'] = client.wait('window focus', focused)
-                        client.wait('provider blocked on resume', lambda: (root/'resume-waiting').exists())
+                        early = (root/'delay-gateway').exists()
+                        if early:
+                            client.wait('gateway held before launch', lambda: (root/'gateway-waiting').exists())
+                        else:
+                            client.wait('provider blocked on resume', lambda: (root/'resume-waiting').exists())
                         stage['keyMs'] = elapsed()
                         save(root/'navigation.json',report)
                         keys([ord('a')])
@@ -460,6 +488,43 @@ def inspect(root,bundle):
                         send = client.wait('send action', lambda: visible('Send','button'))
                         check('draft while history pending', not (root/'resume-complete').exists()
                               and not client.sensitive(send))
+                        if early:
+                            stage['beforeGateway'] = client.contents(field)
+                            (root/'allow-gateway').touch()
+                            if not restarted and (root/'startup-empty').exists():
+                                client.wait('catalog without selection', lambda: session_row(TITLES['target']))
+                                check('unassigned draft before first selection', client.contents(field)=='a')
+                                if (root/'startup-create').exists():
+                                    client.click('New session')
+                                    path = client.wait('project entry', lambda: visible('Project directory','entry') or visible('Project directory','text'))
+                                    client.edit(path, str(root/'project'))
+                                    client.click('Create')
+                                    client.wait('new chat', lambda: visible('new-chat','label') and not visible('Project directory'))
+                                    stage['afterCreate'] = client.contents(field)
+                                    save(root/'navigation.json', report)
+                                    check('draft survives first Create',stage['afterCreate']=='a')
+                                    keys([ord('b')])
+                                    client.wait('continue composing in new chat', lambda: client.contents(field)=='ab')
+                                    stage['finalText']=client.contents(field)
+                                    check('no model turn started',not outputs.runtime.starts(root))
+                                    check('no existing history loaded',not loaded_requests())
+                                    shot('startup-create')
+                                    return
+                                # The archive hides the composer and has no live draft owner.
+                                field_name = field.get_name()
+                                client.click('Session views')
+                                client.click('Archived sessions')
+                                client.wait('archive hides composer', lambda: visible('Back to sessions') and not visible(field_name,'text'))
+                                client.click('Back to sessions')
+                                client.wait('catalog after archives', lambda: session_row(TITLES['target']) and visible(field_name,'text'))
+                                field = composer()
+                                check('unassigned draft survives archives', client.contents(field)=='a')
+                                click_row(TITLES['target'])
+                                keys([0xff0d])  # Explicitly return from list browsing to editing.
+                            client.wait('provider blocked on resume', lambda: (root/'resume-waiting').exists())
+                            stage['afterGateway'] = client.contents(field)
+                            save(root/'navigation.json', report)
+                            check('draft survives backend selection', stage['afterGateway']=='a')
                         search = None
                         if (root/'startup-search').exists():
                             search = client.wait('session search', lambda: visible('Search sessions or paths','entry'))
@@ -491,6 +556,7 @@ def inspect(root,bundle):
                         stage['wayland'] = startup_timing(log_path)
                         shot(('repeat-' if restarted else '') +
                              ('startup-search' if search else 'startup-input'))
+                        stage['nativeMs'] = native_startup(log_path)
                         check('startup draft retained',stage['finalText']==('a' if search else 'ab'))
                         check('only restored history loaded',loaded_requests()=={'target'})
                         check('no model turn started',not outputs.runtime.starts(root))
@@ -770,7 +836,12 @@ def inspect(root,bundle):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     report['restartLockReleased' if restarted else 'initialLockReleased'] = True
         run()
-        if (root/'startup-input').exists():
+        if (root/'startup-create').exists():
+            check('created one session',sum(r.get('method')=='thread/start' for r in outputs.runtime.requests(root))==1)
+        elif (root/'startup-input').exists():
+            if (root/'delay-gateway').exists():
+                (root/'gateway-waiting').unlink()
+                (root/'allow-gateway').unlink()
             # Keep the profile, but re-arm the simulated history delay.
             for marker in ('resume-waiting','allow-resume','resume-complete'):
                 (root/marker).unlink()
@@ -781,6 +852,9 @@ def inspect(root,bundle):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--startup-create', action='store_true', help='Start the first new session with an unassigned draft')
+    parser.add_argument('--startup-empty', action='store_true', help='Type before explicitly choosing the first chat with no saved session')
+    parser.add_argument('--startup-gateway', action='store_true', help='Type a draft before the private gateway is ready')
     parser.add_argument('--startup-search', action='store_true', help='Select the sidebar search while initial history is pending')
     parser.add_argument('--stream-input', action='store_true', help='Measure released GTK typing during an incoming long formatted reply')
     parser.add_argument('--draft-visit', action='store_true', help='Exercise keyboard activation and per-session draft cursor and selection')
@@ -813,7 +887,32 @@ def main():
     bundle=args.bundle.resolve();base=args.output.resolve();base.mkdir(parents=True,exist_ok=True)
     if args.inner:return inspect(args.inner.resolve(),bundle)
     root=Path(tempfile.mkdtemp(prefix='navigation-workset-',dir=base));prepare(root)
-    if args.startup_input or args.startup_search:
+    if args.startup_create:
+        if args.startup_search:
+            parser.error('--startup-create does not load history for --startup-search')
+        (root/'startup-create').touch()
+        args.startup_empty = True
+    if args.startup_empty:
+        (root/'startup-empty').touch()
+        prefs=root/'config/codex-thread-studio/gnome.json'
+        save(prefs,dict(json.loads(prefs.read_text()),selectedSession='',maximized=True))
+    if args.startup_gateway or args.startup_empty:
+        # Hold the real gateway before exec, preserving its arguments and pipes.
+        gate = root/'delay-gateway'
+        gate.write_text(f'''#!/usr/bin/env python3
+import os, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+gateway = {str(bundle/'codex-thread-studio-gateway')!r}
+(root/'gateway-waiting').touch()
+for _ in range(480):
+    if (root/'allow-gateway').exists():
+        os.execv(gateway, [gateway, *sys.argv[1:]])
+    time.sleep(.025)
+sys.exit(1)
+''')
+        gate.chmod(0o700)
+    if args.startup_input or args.startup_search or args.startup_gateway or args.startup_empty:
         (root/'startup-input').touch()
         if args.startup_search:
             (root/'startup-search').touch()
@@ -823,6 +922,10 @@ def main():
         script=provider.read_text()
         hook="    elif method in ('thread/read','thread/resume'):"
         assert script.count(hook)==1
+        if args.startup_create:
+            script=script.replace(hook, """    elif method=='thread/start':
+        answer(identity,{'thread':{**summary('new-chat'),'turns':[]},'model':'target-model'})
+"""+hook)
         provider.write_text(script.replace(hook,hook+'''
         (root/'resume-waiting').touch()
         for _ in range(800):

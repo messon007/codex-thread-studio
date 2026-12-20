@@ -29,6 +29,7 @@ pub async fn run(
         if !publish(events, generation, Update::Launching).await {
             return None;
         }
+        crate::startup_timing::mark(crate::startup_timing::Stage::GatewaySpawn);
         match GatewayLaunch::spawn() {
             Ok(mut launch) => {
                 let result = tokio::select! {
@@ -40,7 +41,10 @@ pub async fn run(
                         let latest = *control.borrow();
                         match latest {
                             Control::Attempt(current) if current == generation => {
-                                return Some((launch.finish(api), generation))
+                                crate::startup_timing::mark(
+                                    crate::startup_timing::Stage::GatewayReady,
+                                );
+                                return Some((launch.finish(api), generation));
                             }
                             Control::Attempt(_) => {
                                 launch.shutdown().await;

@@ -67,9 +67,13 @@ impl ListPosition {
 
     pub(crate) fn restore(&self, y: f64) {
         if y > 0.0 {
-            self.pending.set(Some(y));
-            self.frame.queue(&self.window);
+            self.restore_after_layout(y);
         }
+    }
+
+    pub(crate) fn restore_after_layout(&self, y: f64) {
+        self.pending.set(Some(y));
+        self.frame.queue(&self.window);
     }
 }
 

@@ -541,6 +541,7 @@ struct Ui {
     fast: gtk::ToggleButton,
     fast_cue: gtk::Label,
     session_list: gtk::ListView,
+    session_position: crate::viewport::ListPosition,
     pin: gio::SimpleAction,
     scope: Rc<crate::session_scope_ui::Scope>,
     session_headers: gtk::SignalListItemFactory,
@@ -899,13 +900,13 @@ fn build(
     controls.append(&scope.archive_status);
     controls.append(&scope.retry);
     sidebar_box.append(&controls);
-    sidebar_box.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&list)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build(),
-    );
+    let session_scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let session_position = crate::viewport::ListPosition::new(&session_scroll);
+    sidebar_box.append(&session_scroll);
     sidebar_box.append(&more);
     let sidebar = adw::ToolbarView::new();
     sidebar.add_css_class("studio-sidebar");
@@ -1558,6 +1559,7 @@ fn build(
         fast,
         fast_cue,
         session_list: list,
+        session_position,
         pin,
         scope,
         session_headers,
@@ -4742,6 +4744,7 @@ impl Ui {
         }
         self.scope.set_counts(&projection.counts);
         let headers = !projection.sections.is_empty();
+        let at_start = self.session_position.value() <= 0.0;
         if self.session_list.header_factory().is_some() != headers {
             if headers {
                 self.session_list
@@ -4769,6 +4772,12 @@ impl Ui {
         }
         if let Some(index) = selected {
             self.selection.set_selected(index as u32);
+        }
+        // GTK can anchor a replaced, scrollable list on its first item,
+        // clipping the project heading above it. Preserve the top edge
+        // across layout without resetting an already scrolled sidebar.
+        if !same && headers && at_start && selected.is_none_or(|index| index == 0) {
+            self.session_position.restore_after_layout(0.0);
         }
         self.more.set_visible(more);
         self.more.set_sensitive(!busy);

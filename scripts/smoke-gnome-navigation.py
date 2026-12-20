@@ -411,6 +411,27 @@ def inspect(root,bundle):
                     tree=client.tree()
                     headings=[n for n in tree if n.get_role_name()=='heading' and client.showing(n)]
                     return {n.get_name() for n in tree if n.get_role_name()=='label' and any(client.within(n,h) for h in headings)}
+
+                def sidebar_bounds(name='project 3'):
+                    heading = client.wait('project title '+name, lambda: client.find(lambda n:
+                        n.get_role_name() == 'heading' and n.get_name() == name))
+                    pane = heading.get_parent()
+                    while pane and pane.get_role_name() != 'scroll pane':
+                        pane = pane.get_parent()
+                    assert pane
+
+                    def bounds(node):
+                        rect = node.get_component_iface().get_extents(client.api.CoordType.WINDOW)
+                        return [rect.y, rect.y + rect.height]
+
+                    return dict(heading=bounds(heading), viewport=bounds(pane))
+
+                def check_first_project(stage):
+                    stage['sidebar'] = bounds = sidebar_bounds()
+                    top, bottom = bounds['viewport']
+                    y, end = bounds['heading']
+                    check('first project heading inside sidebar', top <= y < end <= bottom)
+
                 def composer():
                     return client.wait('composer',lambda:client.find(lambda n:n.get_name().startswith('输入消息。' if chinese else 'Write a message.') and n.get_role_name()=='text' and client.showing(n)))
                 def session_row(title):
@@ -555,6 +576,8 @@ def inspect(root,bundle):
                         stage['wayland'] = startup_timing(log_path)
                         shot(('repeat-' if restarted else '') +
                              ('startup-search' if search else 'startup-input'))
+                        if not search and not (root / 'startup-empty').exists():
+                            check_first_project(stage)
                         stage['nativeMs'] = native_startup(log_path)
                         check('startup draft retained',stage['finalText']==('a' if search else 'ab'))
                         check('only restored history loaded',loaded_requests()=={'target'})
@@ -654,6 +677,28 @@ def inspect(root,bundle):
                             run_case(root, bundle, client, TITLES, visible, select, composer,
                                 shot, check, keys, owned, fixture.click_window_rect)
                         elif (root / 'workspace-focus').exists():
+                            check_first_project(report)
+                            if (root / 'sidebar-overflow').exists():
+                                from types import SimpleNamespace
+                                fixture.click_window_rect(client, owned,
+                                    SimpleNamespace(x=100, y=370, width=2, height=2), 272, hover_only=True)
+                                # The first heading is virtualized away as we scroll.
+                                origin = sidebar_bounds('protocol 2')
+                                owned.call('NotifyPointerAxisDiscrete', GLib.Variant('(ui)', (0, 1)))
+                                time.sleep(.5)
+                                before = sidebar_bounds('protocol 2')
+                                check('wheel scrolls the sidebar', before['heading'][0] < origin['heading'][0])
+                                (root/'emit-unread').touch()
+                                client.wait('unread update', lambda: visible('Unread activity'))
+                                shot('scrolled')
+                                after = sidebar_bounds('protocol 2')
+                                report['scroll'] = dict(origin=origin, before=before, after=after)
+                                check('background activity keeps sidebar scrolled',
+                                      after['heading'] == before['heading'])
+                                for _ in range(4):
+                                    owned.call('NotifyPointerAxisDiscrete', GLib.Variant('(ui)', (0, -1)))
+                                time.sleep(.5)
+                                check_first_project(report)
                             session_workspace.workspace_focus(root, bundle, client, visible, composer, shot, check, keys,
                                 lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
                         elif (root / 'tree-visit').exists():
@@ -1091,6 +1136,8 @@ sys.exit(1)
     if args.workspace_focus:
         args.session_workspace=True
         (root / 'workspace-focus').touch()
+        if args.large_type:
+            (root / 'sidebar-overflow').touch()
     if args.tree_visit:
         args.session_workspace=True
         (root / 'tree-visit').touch()

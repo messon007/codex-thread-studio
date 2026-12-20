@@ -4,12 +4,21 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-browser-find--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-browser-address--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#browser-find`. Type a draft and open the
+Start with `review/index.html#browser-address`. In the right browser
+pane, type a different address without submitting it. Select the last
+few characters, open Downloads and return. Type to replace only those
+characters. Try different text in a second tab, switch with Ctrl+Tab
+and Ctrl+Shift+Tab and close the second tab with Ctrl+W. The first
+tab should still have its edited address. With Find open and the
+address field focused, Escape cancels a pending edit. Another Escape
+closes Find. Check that the chat draft stays intact throughout.
+
+Continue with `review/index.html#browser-find`. Type a draft and open the
 browser beside it. With focus on the browser page, press Ctrl+F. Use a
 word with several occurrences, then try Enter and Shift+Enter. Check the
 selection on the page, the Aa toggle, an exact trailing space and a term
@@ -23,6 +32,8 @@ The browser workspace phase also uses PipeWire, WirePlumber and GStreamer.
 Set BUNDLE to the release directory.
 
 ```sh
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-address
+python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-address-zh
 python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-find
 python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser-find-zh
 python3 scripts/smoke-gnome-interface.py "$BUNDLE" --phase browser

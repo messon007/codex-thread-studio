@@ -31,6 +31,47 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Browser address — 2026-12-21
+
+The [review bundle](gnome-native-desktop-check.md) pairs GTK `d070281`
+with the unchanged gateway from `7832391`. The Web reference remains
+local main `7f8241e` including `015a585`.
+
+On `e77608a`, changing the page title replaced an unsent address with
+the loaded URI. Returning from Downloads lost focus. Switching tabs
+lost both edits. The outer GtkEntry did not report the focus or the
+direction of selection in its editable child reliably on GTK 4.22.4.
+
+The active field now owns the edit. Switching tabs saves text, anchor
+and caret in memory for the previous tab. Restoration reads the two
+offsets from the GTK delegate and clears the shared undo history.
+Closing a tab or exiting the private browser discards its edits. Only
+submitted addresses go to the existing tab restore service. The
+actual page URI remains visible in the footer after loading.
+
+The optimized app ran under isolated GNOME Wayland on Ubuntu 26.04.1.
+English light and Chinese high contrast dark with large type both passed
+the loopback title update, Downloads return, tab switching, close,
+selection extension in both directions, typed replacement and undo
+isolation. A denied file URL stayed editable. Escape canceled it before
+closing Find. A submitted redirect reached the final address. The saved
+tab list excluded the edits. The draft stayed intact and no turn started.
+See `review/index.html#browser-address` and `review/browser-address/`.
+
+The optimized Find and workspace regressions passed. Debug browser
+isolation, settings and saved comment tests passed. The Rust library
+suites passed 503 and 508 tests with four ignored in each.
+Formatting and the native translation snapshot passed. The release
+build emitted 154 warnings. The gallery passed 656 link checks and
+loaded 570 images at 1320 and 420 px without horizontal overflow.
+The package manifest SHA-256 is
+`0996df8d12fb22a29cce2767462b9f4d7e052f5856a2544f8981bdce9c71b4c8`. Logs and the earlier package are under
+`/media/rui/studio-native-quality-build/tmp/r43-browser-address-dec21/`.
+
+These checks used private virtual displays and simulated providers.
+Physical display, GPU, input device and live account checks, fresh
+hosted CI and consolidated user acceptance remain open.
+
 ## R4.3 Browser find — 2026-12-21
 
 The [review bundle](gnome-native-desktop-check.md) pairs GTK `e77608a`

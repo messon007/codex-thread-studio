@@ -4,12 +4,19 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-chat-code-layout--2026-12-20)
+See the [current validation record](gnome-native-status.md#r43-first-draft--2026-12-20)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#chat-lines`. Check a one-line Rust reply
+Start with `review/index.html#first-draft`. In a disposable profile with no
+saved session, type before the list finishes loading. Open Archived sessions,
+return and select a chat. Press Enter in the list to continue editing. Check
+the draft and caret. Repeat with New session. Switch to another chat and
+confirm it has its own draft. Return to the first chat and check the text
+again. Avoid sending anything during this check.
+
+Continue with `review/index.html#chat-lines`. Check a one-line Rust reply
 and a second block with blank lines, indentation and a long comment.
 Open and close the right workspace. Verify that the comment wraps,
 the block height follows it, and no extra numbered row appears after
@@ -428,6 +435,39 @@ STUDIO_TEST_LANGUAGE=zh-CN python3 scripts/smoke-gnome-clean-runtime.py "$QA_DIR
 
 Each run prints a new output directory containing screenshots and a local
 document copy. No user profile, provider login or real project is needed.
+
+## Reproduce first session input
+
+Run these from the native worktree on Ubuntu 26.04 with GNOME Shell and
+the desktop test dependencies. The test controls its own virtual Wayland
+display. Each run uses fresh private providers and settings. Keep raw
+Wayland logs private. The delay fixture starts the packaged gateway only
+after the composer accepts the first character.
+
+```sh
+BUNDLE=/media/rui/studio-native-quality-build/r43-workspace
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-empty
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-create
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-gateway --startup-search
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --startup-input --large-type
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE" --draft-visit
+python3 scripts/smoke-gnome-navigation.py "$BUNDLE"
+```
+
+For a separate timing check on a physical Wayland desktop, close the
+running instance and use the following launch command.
+
+```sh
+GDK_BACKEND=wayland STUDIO_GNOME_STARTUP_TIMING=1 "$BUNDLE/codex-thread-studio-gnome"
+```
+
+Only lines starting with `studio-startup ` are timing records. They contain
+a fixed stage name and elapsed microseconds since native entry. Share only
+these lines for timing review. Each stage appears at most once per process.
+Some stages can be absent, for example History without a restored session.
+GatewayReady indicates the child handshake. Painted indicates the end of
+a GTK paint phase. Compare both with the first usable keystroke. The switch
+is off by default.
 
 ## Reproduce table viewport checks
 

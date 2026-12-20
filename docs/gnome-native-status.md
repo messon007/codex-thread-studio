@@ -31,6 +31,59 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 First draft — 2026-12-20
+
+With no saved chat, the first selection replaced early typing with an
+empty per-session draft. Creating the first chat also cleared the buffer.
+Both failures reproduced with keyboard input on Ubuntu 26.04.1 under
+private GNOME Shell on Wayland. The release at `45bd512` keeps the live
+buffer until the first ordinary session claims it. While viewing archives,
+an unassigned draft stays in memory. A saved session being restored owns
+its draft even while the catalog is loading. Drafts remain process-local.
+
+Eight runs of the [navigation checks](gnome-native-desktop-check.md#reproduce-first-session-input)
+passed 99 assertions using isolated providers. These include first selection
+directly and after visiting archives, creation, slow gateway and history,
+search focus, large type, Unicode selection, and Codex and OpenCode chats
+sharing an ID. No model turn was submitted. See `review/index.html#first-draft`
+for five screenshots and `review/first-draft/` for the reports and binary hashes.
+With diagnostics off, a fresh installed profile reached draft entry in
+1,878 ms. Opening a private copy of the 15,393,870-byte report then took
+551 ms to accessible Preview. The original checksum and draft were unchanged.
+
+### Startup timing observations
+
+An earlier release with instrumentation only (`bcc6e099a51b`) ran six
+fresh profiles with timing enabled and one with timing off. In the slow
+sample GTK completed its first paint phase at 1,955 ms. The gateway
+handshake completed at 5,963 ms, history at 6,409 ms and draft entry
+at 6,443 ms. Subsequent document activation took 715 ms. The other five
+timed handshakes completed within 775 ms of entry. These observations
+separate two delays without identifying the cause of the earlier 9,909 ms
+sample. A GTK paint phase does not establish physical display latency.
+
+Twelve separate gateway-only trials on the external volume used a seeded
+turn-options database. Tracing only file sync calls showed nine calls
+totaling 301–362 ms on first launch and zero on restart. Startup to the
+first output line took 324–385 ms and 18–20 ms respectively. These trials
+did not reproduce the multi-second delay. Durability, handshake timeout
+and automatic GTK renderer selection are unchanged.
+
+Formatting and 497 default tests passed. Two isolated diagram checks
+and the Mermaid queue check passed separately. Clippy completed with
+warnings. The public HTTPS test was not repeated. Installation, upgrade,
+integrity checks and gallery widths 420 and 1,320 passed. The normal
+gateway and reader are unchanged. The separate [GTK SDK review](design/gnome/marknoria-sdk-review.md),
+physical input and displays, live accounts, updated hosted CI and user
+acceptance remain open. Web main remains at `7f8241e`, including the
+GitHub main tip `015a585` checked on this date.
+
+| File | SHA-256 |
+| --- | --- |
+| GTK executable | `eb1b613df5574b18c289c87057aa346883c90058ca50f8d01e2f962d7b9d66b9` |
+| Gateway | `4969d56e9ab1c196d5781bfaa8da8b52a3dec719f1bcae915e30e2f46b2a4ab5` |
+| Manifest with 2,297 entries | `bb0fc5fd486140b0dfec24b685e4a28212fe10762830eb7bb2416a42347b0e6f` |
+
 ## R4.3 Chat code layout — 2026-12-20
 
 The previous release showed half of line number 2 below a one-line Rust
@@ -4879,6 +4932,7 @@ in the validation record.
 
 The following inventory was recorded at the integration of `c73fdf4`.
 For the current local changes and their test scope see the
+[First draft](#r43-first-draft--2026-12-20),
 [Chat code layout](#r43-chat-code-layout--2026-12-20),
 [Code inset](#r43-code-inset--2026-12-20),
 [Table viewport](#r43-table-viewport--2026-12-20),

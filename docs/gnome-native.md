@@ -19,7 +19,7 @@ The native application is developed independently on
 `feat/ubuntu-26-04-gnome-native`; main keeps Web Desktop. The previous candidate
 was rejected during user acceptance. The current interface repairs and their
 actual screenshot/interaction checks are recorded in the
-[current inventory](gnome-native-status.md#r43-chat-code-layout--2026-12-20).
+[current inventory](gnome-native-status.md#r43-first-draft--2026-12-20).
 This build is available for consolidated user review.
 
 Close any other Studio/server instance using the same profile and stores.

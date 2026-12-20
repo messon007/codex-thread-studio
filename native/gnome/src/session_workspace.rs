@@ -5,7 +5,7 @@ use crate::chat_visibility::ReadingPoint;
 use crate::workspace_navigation::Pane;
 
 enum View {
-    Document((crate::reader::Visit, Vec<crate::reader::Visit>)),
+    Document(crate::reader::Visit),
     Source(crate::source_reload::Target, crate::source_reload::Context),
     Image(Box<crate::images_ui::Visit>),
     Pdf(Box<crate::pdf_ui::Visit>),

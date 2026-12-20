@@ -630,7 +630,10 @@ def inspect(root,bundle):
                         return
                     if (root / 'session-workspace').exists():
                         import session_workspace
-                        if (root/'replace-opening').exists():
+                        if (root/'link-visit').exists():
+                            session_workspace.link_visit(root, client, TITLES, visible, select, composer, shot, check,
+                                keys, owned, lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        elif (root/'replace-opening').exists():
                             session_workspace.replace_opening(root, client, visible, composer, shot, check)
                         elif (root/'type-profile').exists():
                             report['weights'] = session_workspace.weight_profile(root, bundle, client, visible, composer, shot, check)
@@ -651,7 +654,8 @@ def inspect(root,bundle):
                             session_workspace.pdf_visit(root, bundle, client, TITLES, visible, select, composer,
                                                         shot, check, keys, owned, fixture.click_window_rect)
                         elif (root / 'git-visit').exists():
-                            session_workspace.git_visit(root, client, TITLES, visible, select, composer, shot, check)
+                            session_workspace.git_visit(root, client, TITLES, visible, select, composer, shot, check, keys,
+                                lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
                         elif (root / 'tabular-visit').exists():
                             session_workspace.tabular_visit(root, bundle, client, TITLES, visible, select,
                                                             composer, shot, check, keys, owned,
@@ -932,6 +936,7 @@ def main():
     parser.add_argument('--compact-find', action='store_true',
                         help='Run chat find at 1280x800 with large type and high contrast')
     parser.add_argument('--chat-find', action='store_true', help='Check scoped search keys and result navigation beside a document')
+    parser.add_argument('--link-visit', action='store_true', help='Check linked Markdown history across a session change')
     parser.add_argument('--workspace-focus', action='store_true', help='Check keyboard focus after closing a viewer and its parent workspace')
     parser.add_argument('--tree-visit', action='store_true', help='Check per-session file tree navigation')
     parser.add_argument('--reader-actions',choices=['light','dark'],help='Check Markdown cell copy and wrapping')
@@ -1100,6 +1105,9 @@ sys.exit(1)
     if args.large_type and (args.chat_find or args.pdf_visit or args.outline_visit):
         prefs = root / 'config/codex-thread-studio/gnome.json'
         save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
+    if args.link_visit:
+        args.session_workspace = True
+        (root/'link-visit').touch()
     if args.workspace_focus:
         args.session_workspace=True
         (root / 'workspace-focus').touch()

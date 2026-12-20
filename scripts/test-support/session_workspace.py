@@ -421,6 +421,110 @@ def table_visit(root, bundle, client, titles, visible, select, composer, shot, c
     check('paging back keeps both pager buttons in place', pager == arrows())
 
 
+def tab_to_preview(client, page, keys, check, parent):
+    # Traversing the transcript would scroll it and can cost hundreds of Tabs.
+    for _ in range(12):
+        page.clear_cache()
+        if page.get_state_set().contains(client.api.StateType.FOCUSED):
+            break
+        keys([0xff09])
+    page.clear_cache()
+    check(f'Tab reaches Preview from {parent} without traversing chat',
+          page.get_state_set().contains(client.api.StateType.FOCUSED))
+
+
+def link_visit(root, client, titles, visible, select, composer, shot, check, keys, owned, click):
+    from reader_links import NOTES, SOURCE
+
+    base = root/'project'
+    (base/'notes').mkdir()
+    index = base/'index.md'
+    notes = base/'notes/验证.md'
+    index.write_text(SOURCE)
+    notes.write_text(NOTES)
+    draft = 'Keep the selected document and draft · 保留当前文档'
+    client.edit(composer(), draft)
+    launch = desktop_launcher(client)
+
+    def preview(text):
+        return client.wait(text, lambda: client.find(lambda n: client.showing(n)
+            and n.get_role_name() == 'text' and n.get_name() == 'Preview'
+            and text in (client.contents(n) or '')))
+
+    def follow(from_files=False):
+        page = preview('Related document')
+        if from_files:
+            tab_to_preview(client, page, keys, check, 'Files')
+            check('Files keeps the current chat turn', visible('8 / 8', 'label'))
+        else:
+            owned.focus_only_window()
+            client.focus_by_tab(page, keys)
+        pos = client.contents(page).index('Related document') + 1
+        assert client.api.Text.set_caret_offset(page.get_text_iface(), pos)
+        keys([0xffe3, 0xff0d])
+        preview('Release checks')
+        client.wait('return to index', lambda: visible('Back to index.md'))
+
+    launch(index)
+    follow()
+    updated = NOTES + '\nReload confirmed.\n'
+    notes.write_text(updated)
+    client.workspace_action('Reload saved document', 'Back to index.md')
+    preview('Reload confirmed.')
+    check('reload retains the linked return action', visible('Back to index.md'))
+    client.click('Back to index.md')
+    preview('Related document')
+    check('back within a session returns to the host entry', visible('Close document'))
+    follow()
+
+    def switch_away(view):
+        select(titles['other'])
+        client.wait('other workspace', lambda: visible('Connected', 'label')
+                    and not visible(notes.name) and not client.contents(composer()))
+        check(f'{view} leaves no link in the other session',
+              not visible('Back to index.md') and not visible('Close document'))
+        select(titles['target'])
+
+    def linked_line():
+        return client.find(lambda n: client.showing(n) and n.get_role_name() == 'label'
+                           and n.get_name().endswith(' · Line 7'))
+
+    def at_link():
+        return client.contains_text('## Details') and linked_line()
+
+    client.reading_mode('Source')
+    client.wait('source of linked document', at_link)
+    shot('before-switch')
+    switch_away('Source')
+    client.wait('linked source reopened', lambda: visible(notes.name)
+                and at_link() and client.contents(composer()) == draft)
+    shot('after-switch')
+    check('return keeps the document but drops the link stack',
+          visible('Close document') and not visible('Back to index.md'))
+    client.click('Close document')
+    client.wait('reader closes in one step', lambda: not visible(notes.name)
+                and not visible('Close document') and not visible(index.name))
+
+    # Files is the host parent. It must survive even though the separate
+    # Markdown link stack has expired.
+    client.click('Files')
+    entry = client.wait('file list', lambda: visible(index.name, 'label'))
+    click(entry.get_component_iface().get_extents(client.api.CoordType.WINDOW))
+    follow(from_files=True)
+    switch_away('Preview')
+    preview('Reload confirmed.')
+    check('linked Preview returns without stale back action',
+          visible('Close document') and not visible('Back to index.md') and linked_line())
+    client.click('Close document')
+    client.wait('original Files parent', lambda: visible('Close files') and visible(index.name, 'label'))
+    check('Files parent returns at the original turn', visible('8 / 8', 'label'))
+    shot('files-parent')
+    client.click('Close files')
+    client.wait('workspace dismissed', lambda: not visible('Close files'))
+    check('restoring and closing preserve draft and both originals',
+          client.contents(composer()) == draft and index.read_text() == SOURCE and notes.read_text() == updated)
+
+
 def workspace_focus(root, bundle, client, visible, composer, shot, check, keys, click):
     path = root / 'project' / 'review.md'
     path.write_text('# Validation\n\nReview the timeout and retry policy.\n\n'
@@ -1484,7 +1588,7 @@ def tabular_visit(root, bundle, client, titles, visible, select, composer, shot,
     check('explicitly closed table stays closed', not visible('Close table'))
 
 
-def git_visit(root, client, titles, visible, select, composer, shot, check):
+def git_visit(root, client, titles, visible, select, composer, shot, check, keys, click):
     project = root / 'project'
     message = '核对本次变更，保留草稿'
 
@@ -1564,6 +1668,18 @@ def git_visit(root, client, titles, visible, select, composer, shot, check):
     client.wait('fresh diff', lambda: client.contains_text('+Externally revised'))
     check('working diff is fresh', not client.contains_text('+Working copy') and visible('Stage file'))
     shot('updated')
+    button = client.wait('open changed file', lambda: visible('Open file', 'button'))
+    click(button.get_component_iface().get_extents(client.api.CoordType.WINDOW))
+    preview = client.wait('current file in Preview', lambda: client.find(lambda n:
+        client.showing(n) and n.get_role_name() == 'text' and n.get_name() == 'Preview'
+        and 'Externally revised' in (client.contents(n) or '')))
+    tab_to_preview(client, preview, keys, check, 'Git Review')
+    shot('working-preview')
+    client.click('Close document')
+    client.wait('back to working diff', lambda: visible('Close Git Review')
+                and client.contains_text('+Externally revised'))
+    check('reader returns to working changes', filtered('Filter files', 'README')
+          and visible('Stage file') and before == index())
     switch('target', message)
     client.wait('history again', lambda: client.contains_text('+Preview and source view'))
     path.write_bytes(subprocess.check_output(['git', '-C', str(project), 'show', ':README.md']))

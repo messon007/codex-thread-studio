@@ -1861,6 +1861,11 @@ impl Reader {
         });
         Ok(())
     }
+    pub(crate) fn focus_header(&self) {
+        // The last header control stays available even during indexing.
+        self.back.grab_focus();
+    }
+
     pub fn clear_history(&self) {
         self.visits.borrow_mut().clear();
         self.sync_back();
@@ -1899,12 +1904,9 @@ impl Reader {
         state.dirty || state.saving
     }
 
-    pub(crate) fn session_visit(&self) -> Option<(Visit, Vec<Visit>)> {
-        let current = self.current_visit()?;
-        Some((current, self.visits.borrow().clone()))
-    }
-
-    fn current_visit(&self) -> Option<Visit> {
+    // Only the current reading position belongs to session restoration.
+    // Cross-file Back entries live for the active workspace visit.
+    pub(crate) fn session_visit(&self) -> Option<Visit> {
         #[cfg(feature = "reader-sdk-check")]
         if let Some(visit) = self.sdk_visit() {
             return Some(visit);
@@ -1949,8 +1951,7 @@ impl Reader {
         }
     }
 
-    pub(crate) fn resume_visit(self: &Rc<Self>, (visit, history): (Visit, Vec<Visit>)) {
-        self.visits.replace(history);
+    pub(crate) fn resume_visit(self: &Rc<Self>, visit: Visit) {
         self.open_target(OpenTarget {
             root: visit.root.clone(),
             path: visit.path.clone(),
@@ -2063,7 +2064,10 @@ impl Reader {
                 }
                 None
             }
-            Origin::Session(visit) => Some(visit),
+            Origin::Session(visit) => {
+                self.visits.borrow_mut().clear();
+                Some(visit)
+            }
             Origin::Reload => self.capture_visit(),
             Origin::Back => {
                 let mut visits = self.visits.borrow_mut();

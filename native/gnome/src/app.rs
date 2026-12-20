@@ -3963,10 +3963,21 @@ impl Ui {
         let Some(pane) = crate::workspace_navigation::Pane::from_name(name) else {
             return;
         };
-        self.tool_navigation
-            .borrow_mut()
-            .open(pane, self.current_tool());
+        use crate::workspace_navigation::Pane;
+        let parent = self.current_tool();
+        // When a Files/Git row opens the reader, GTK may focus the splitter
+        // as the row disappears. Tab would then traverse the entire chat.
+        // Keep navigation local, without taking focus from an active draft.
+        let enter_reader = pane == Pane::Document
+            && matches!(parent, Some(Pane::Files | Pane::Git))
+            && self.window.visible_dialog().is_none()
+            && gtk::prelude::GtkWindowExt::focus(&self.window)
+                .is_some_and(|w| w.is_ancestor(&self.tools));
+        self.tool_navigation.borrow_mut().open(pane, parent);
         self.display_tool(name);
+        if enter_reader {
+            self.reader.focus_header();
+        }
     }
     fn close_tool(&self, name: &str) {
         let Some(pane) = crate::workspace_navigation::Pane::from_name(name) else {

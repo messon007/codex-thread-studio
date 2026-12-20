@@ -575,8 +575,17 @@ mod tests {
     #[test]
     fn folded_work_does_not_materialize_hundreds_of_entries() {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        // Exercise 400 independent model rows without inserting 400
+        // snapshots into the process-wide 256-entry cache. Other tests
+        // can be exporting their provider details on parallel threads.
+        let command = command("template", "task");
         let items = (0..400)
-            .map(|i| command(&i.to_string(), "task"))
+            .map(|i| {
+                Arc::new(Item {
+                    id: i.to_string(),
+                    ..(*command).clone()
+                })
+            })
             .collect::<Vec<_>>();
         reconcile(&store, &items);
         assert_eq!(store.n_items(), 1);

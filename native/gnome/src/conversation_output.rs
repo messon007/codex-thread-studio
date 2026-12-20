@@ -606,6 +606,33 @@ mod tests {
         assert_eq!(page.last_line, 3);
     }
     #[test]
+    fn count_eviction_preserves_active_viewer_and_removes_stale_keys() {
+        let mut cache = Store::new(CACHE_BYTES);
+        let token = cache
+            .insert(0, Document::new("task 0".into()).unwrap())
+            .unwrap();
+        let first = Reference {
+            token,
+            bytes: 6,
+            unavailable: None,
+        };
+        cache.active = Some((first.token.clone(), cache.source(&first).unwrap()));
+        for i in 1..400 {
+            cache
+                .insert(i, Document::new(format!("task {i}")).unwrap())
+                .unwrap();
+        }
+        assert_eq!(cache.entries.len(), 256);
+        assert_eq!(cache.index.len(), 256);
+        assert!(cache.existing(0, "task 0").is_none());
+        assert!(cache.existing(143, "task 143").is_none());
+        assert!(cache.existing(144, "task 144").is_some());
+        assert_eq!(cache.source(&first).unwrap().text, "task 0");
+        cache.active = None;
+        assert!(cache.source(&first).err().unwrap().contains("expired"));
+    }
+
+    #[test]
     fn cache_bounds_collisions_eviction_expiry_and_atomic_export() {
         let mut cache = Store::new(10000);
         let a = cache

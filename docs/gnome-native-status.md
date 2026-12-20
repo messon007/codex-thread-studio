@@ -31,6 +31,71 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Wayland activation and icon scaling — 2026-12-21
+
+The [review bundle](gnome-native-desktop-check.md) uses GTK `9d3eebc`
+with the previous gateway and renderer. Web Desktop stays on main.
+See `review/index.html#monitor-scale` for full-window comparisons and
+`review/monitor-scale/` for the activation and display records.
+
+The chat toolbar on GTK `d070281` retained a blurred 1× image after
+moving to a 2× output. The mask cache already distinguished scales.
+GTK could keep the previous drawing node when the logical allocation
+stayed the same. Studio now requests a redraw on scale-factor changes
+for all shared Studio glyphs. The SVG paths and logical sizes are unchanged.
+
+The final installed build passed eight transitions on an isolated Ubuntu
+26.04.1 GNOME Shell with two virtual outputs at 100%, 125%, 150% and
+200%. At 960 logical pixels the conversation and reader stayed side by
+side. Both 2× captures passed the toolbar pixel test. Counting horizontal
+changes above 70% of local contrast in the search, Files and Git glyph
+areas yielded 0, 3 and 0 in the old captures and 14, 20 and 16 in the
+new ones at the same positions. The test requires at least eight per
+area. These counts are specific to this fixture. The original screenshots
+were also reviewed at device resolution.
+
+On four keyboard closes the next typed character arrived in the chat
+composer and Backspace restored the draft. The other four closes used
+the accessibility action after visiting the chat menu. The keyboard
+and accessibility paths exercise different focus owners. The Shell
+launcher, notification activation during and after a session, duplicate
+suppression and private Orca speech logs passed. Orca announced the
+composer, Settings and all three reader modes. The Chinese high contrast
+browser workflow passed with 20 px interface text.
+
+`1f187f4` extends the Ubuntu runtime job beyond dependency and math
+checks to [installed desktop activation](gnome-native-desktop-check.md#installed-wayland-activation).
+The driver requires a successful report from both launches. It verifies
+same-process file forwarding, replacing a selected emoji and space after
+Open, Tab into Preview on cold file launch, exact CRLF source, draft
+retention, no model turns and owned process cleanup. Actionlint with
+ShellCheck passed. The pre-existing standalone negated shell commands
+could skip failure under errexit and now explicitly exit on failure.
+
+The local equivalent used a private Ubuntu 26.04 userland with Mutter
+50.1, no external networking, compiler or source checkout. Both a debug
+pair and the final release passed with the separately archived test
+driver. Release chat readiness took 2,947 ms and the subsequent cold
+file launch took 608 ms in one run. Docker access was unavailable.
+The local check used bubblewrap, a non-root profile and extracted
+Ubuntu packages. It did not execute GitHub artifact transfer or container
+provisioning. Missing audio, colord and locale services and transient
+AT-SPI cache warnings were visible in the isolated environment.
+
+An initial local mount setup lacked two mount points. An intermediate
+debug package lacked the renderer manifest and licenses. Both stopped
+before testing the application. Repeats with the complete inputs passed.
+Formatting and 503 default and 508 SDK-enabled Rust library tests passed
+with four ignored in each suite. The optimized build emitted 154 warnings.
+The gallery loaded 576 images at 1320 and 420 px without horizontal
+overflow and all 663 links resolved. Manifest SHA-256 is
+`97c0d3472c0f7540bfb2695b27707cd13b1cf2034d8cde5184fef72c4554c024`. Local reports and
+the previous package are under
+`/media/rui/studio-native-quality-build/tmp/r43-ci-wayland-dec21/`.
+
+Physical displays, GPU and input devices, live accounts, new hosted
+platform checks and consolidated user acceptance remain open.
+
 ## R4.3 Browser address — 2026-12-21
 
 The [review bundle](gnome-native-desktop-check.md) pairs GTK `d070281`

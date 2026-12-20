@@ -4,12 +4,18 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-browser-address--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-wayland-activation-and-icon-scaling--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#browser-address`. In the right browser
+Start with `review/index.html#monitor-scale`. Inspect the original images at
+100% zoom. On a physical mixed-scale setup, start at 100% and move the same
+window to a 200% display without resizing it manually. Compare the chat
+search, Files and Git icons with the reader controls. Move back and repeat.
+Use Tab and Enter to close the document, then type into the draft.
+
+Continue with `review/index.html#browser-address`. In the right browser
 pane, type a different address without submitting it. Select the last
 few characters, open Downloads and return. Type to replace only those
 characters. Try different text in a second tab, switch with Ctrl+Tab
@@ -542,6 +548,31 @@ uses `~/.local`; the extracted README describes an alternate prefix. Installing
 and running the bundle does not require Rust, Node, Python, Chrome or a separate
 MarkNoria checkout. Configured Codex/OpenCode executables remain provider
 prerequisites.
+
+## Installed Wayland activation
+
+The Native GNOME workflow first installs and checks the runtime without
+the source checkout. It then adds a test-only Mutter compositor, software
+rendering and the Python AT-SPI driver from the separate
+`wayland-tests.tar.gz` archive. The driver installs the same package under
+a fresh unprivileged profile. The CI run covers the first command below.
+The additional Shell runs need GNOME Shell, Orca with speech-dispatcher
+and, for the display screenshots, Python Pillow. The driver uses private
+virtual displays and simulated providers.
+
+```sh
+export STUDIO_NATIVE_QA_DIR="$(mktemp -d)"
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE"
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --shell-interactions --orca
+python3 scripts/smoke-gnome-desktop-activation.py "$BUNDLE" --gnome-shell --displays
+```
+
+Check `desktop-activation-result.json` in each new directory for both
+launches. In the display run, compare the two 2× entries in
+`display-result.json` and inspect their original screenshots. The
+`iconEdges` counts sample high-contrast edges on the chat toolbar.
+They detect the observed blurry redraw on the virtual display. They
+cannot establish physical GPU output or replace visual review.
 
 ## Optional isolated Ubuntu runtime check
 

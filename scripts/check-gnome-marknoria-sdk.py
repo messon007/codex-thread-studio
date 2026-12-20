@@ -86,6 +86,8 @@ def main():
     source.add_argument("--long-table", action="store_true", help="Generate a large UTF-8 table row and check its neighbors")
     source.add_argument("--document", type=Path, help="Test a private copy of a Markdown file with headings")
     parser.add_argument("--gateway", type=Path, help="Exercise the installed Studio gateway before granting a snapshot to GTK")
+    parser.add_argument("--interrupt", action="store_true",
+                        help="Replace and cancel gateway exports after the first source window")
     parser.add_argument("--line", type=int, help="Source target (default 7, or 6 with --long-table)")
     parser.add_argument("--verify-table-line", type=int, action="append", default=[], metavar="LINE",
                         help="Compare a plain pipe row, including <br>, with both SDK projections (repeatable)")
@@ -93,6 +95,8 @@ def main():
     parser.add_argument("--experiment", type=Path, help="Apply the pinned local long-row patch inside scratch only")
     parser.add_argument("--cell-dialog", action="store_true", help="Open and copy the generated full cell on private Wayland")
     args = parser.parse_args()
+    if args.interrupt and not args.gateway:
+        parser.error("--interrupt requires --gateway")
     if args.cell_dialog and (not args.long_table or args.line not in (None, 6)):
         parser.error("--cell-dialog requires --long-table targeting line 6")
     if args.line is None:
@@ -135,6 +139,7 @@ def main():
         env.pop("STUDIO_SDK_CAPTURE", None)
         env.pop("STUDIO_SDK_CELL_DIALOG", None)
         env.pop("STUDIO_SDK_GATEWAY", None)
+        env.pop("STUDIO_SDK_INTERRUPT", None)
         if args.gateway:
             gateway = args.gateway.resolve(strict=True)
             if not gateway.is_file() or not os.access(gateway, os.X_OK):
@@ -145,6 +150,14 @@ def main():
             (project / "external.md").symlink_to(home / "outside.md")
             fixture.rename(project / "review.md")
             fixture = project / "review.md"
+            if args.interrupt:
+                # Distinct multi-window input. It must never reach ReaderWidget.
+                old = project / "pending.md"
+                with old.open("wb") as out:
+                    for i in range(1024):
+                        out.write(f"## Pending {i}\n\n".encode() + b"x" * 4096 + b"\n\n")
+                old.chmod(0o400)
+                env["STUDIO_SDK_INTERRUPT"] = "1"
             snapshots = home / "snapshots"
             snapshots.mkdir(mode=0o700)
             env.update(STUDIO_SDK_GATEWAY="1", CODEX_THREAD_STUDIO_GATEWAY_BIN=str(gateway),
@@ -164,6 +177,10 @@ def main():
             ], cwd=home, env=private, timeout=160 if args.gateway else 60, check=True)
         if args.gateway and not (home / "snapshot-removed").is_file():
             raise RuntimeError("Gateway snapshot cleanup was not verified")
+        if args.gateway and any(snapshots.glob("studio-snapshot-*")):
+            raise RuntimeError("Gateway export left a private snapshot directory")
+        if args.interrupt and not (home / "interrupt-verified").is_file():
+            raise RuntimeError("Gateway interrupt checks were skipped")
         if args.cell_dialog and (home / "dialog-verified").read_text() != str(len(long_cell.value().encode())):
             raise RuntimeError("Incomplete clipboard check")
         if (home / "probe-completed").read_text() != str(args.line):
@@ -178,7 +195,7 @@ def main():
                 shutil.copyfile(home / name, args.snapshots / name)
         print(json.dumps({"ok": True, "revision": REVISION, "readOnly": True,
                           "experiment": EXPERIMENT if args.experiment else None, "verifiedRows": checks, "cellDialog": args.cell_dialog,
-                          "gatewaySnapshot": bool(args.gateway), "sourceLine": args.line, "bytes": fixture.stat().st_size}))
+                          "gatewaySnapshot": bool(args.gateway), "interrupt": args.interrupt, "sourceLine": args.line, "bytes": fixture.stat().st_size}))
 
 
 if __name__ == "__main__":

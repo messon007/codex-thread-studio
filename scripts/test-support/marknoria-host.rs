@@ -34,32 +34,106 @@ fn capture(pane: &gtk::Paned, width: i32, context: &glib::MainContext) {
 // The source is a disposable fixture. Even that file may only reach the
 // SDK through the gateway's canonical project scope and immutable source API.
 fn gateway_snapshot(root: &std::path::Path) -> codex_thread_studio_gnome::sdk_snapshot::Snapshot {
-    use codex_thread_studio_gnome::sdk_snapshot::check_private_gateway;
+    use codex_thread_studio_gnome::sdk_snapshot::private_gateway;
+    use std::time::Instant;
     let project = root.join("project");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(async {
-        let file = project.join("review.md");
-        let input = check_private_gateway(
-            &project,
-            &file,
-            &[&root.join("outside.md"), &project.join("external.md")],
-        )
-        .await
-        .unwrap();
-        assert_ne!(input.path(), file);
-        assert!(input.path().metadata().unwrap().permissions().readonly());
-        assert_eq!(input.bytes as u64, file.metadata().unwrap().len());
-        assert!(std::fs::read(input.path()).unwrap() == std::fs::read(&file).unwrap());
-        eprintln!(
-            "Private gateway verified {} bytes in {} windows, outside path and symlink denied",
-            input.bytes, input.windows
-        );
-        input
-    })
+    let file = project.join("review.md");
+    let pending = project.join("pending.md");
+    let interrupt = std::env::var_os("STUDIO_SDK_INTERRUPT").is_some();
+    let (mut loader, worker) = private_gateway(
+        project.clone(),
+        vec![root.join("outside.md"), project.join("external.md")],
+    );
+    let background = runtime.spawn(worker);
+    let timer = Instant::now();
+    let tick = Rc::new(std::cell::Cell::new((timer, Duration::ZERO, 0u32)));
+    let heartbeat = tick.clone();
+    let source = glib::timeout_add_local(Duration::from_millis(5), move || {
+        let (last, gap, count) = heartbeat.get();
+        heartbeat.set((Instant::now(), gap.max(last.elapsed()), count + 1));
+        glib::ControlFlow::Continue
+    });
+    let input = glib::MainContext::default().block_on(async {
+        if interrupt {
+            // Drop a partial export with no replacement, then replace the
+            // second one. Both cancellations must run their Close operation.
+            for action in ["cancel", "replace"] {
+                loader.open(&project, &pending).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while loader.copied_windows() == 0 {
+                    assert!(Instant::now() < deadline && !background.is_finished());
+                    glib::timeout_future(Duration::from_millis(2)).await;
+                }
+                let windows = loader.copied_windows();
+                assert!(windows < 32, "Export had already completed");
+                eprintln!("{action} after {windows} source windows");
+                if action == "cancel" {
+                    loader.cancel();
+                    assert!(loader.receive().await.is_err());
+                }
+            }
+        }
+        loader.open(&project, &file).unwrap();
+        let input = loader.receive().await;
+        drop(loader);
+        background.await.unwrap().unwrap();
+        let input = input.unwrap();
+        // Keep even the independent fixture comparison off the UI thread.
+        runtime
+            .spawn_blocking(move || {
+                assert_ne!(input.path(), file);
+                assert!(input.path().metadata().unwrap().permissions().readonly());
+                assert_eq!(input.bytes as u64, file.metadata().unwrap().len());
+                use std::io::Read;
+                let mut original = std::fs::File::open(file).unwrap();
+                let mut copy = std::fs::File::open(input.path()).unwrap();
+                let (mut left, mut right) = ([0u8; 16384], [0u8; 16384]);
+                loop {
+                    let n = original.read(&mut left).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    copy.read_exact(&mut right[..n]).unwrap();
+                    assert!(left[..n] == right[..n]);
+                }
+                assert_eq!(copy.read(&mut right).unwrap(), 0);
+                input
+            })
+            .await
+            .unwrap()
+    });
+    source.remove();
+    let (last, gap, ticks) = tick.get();
+    eprintln!(
+        "Gateway {} bytes in {} windows, outside path and symlink denied, {}ms elapsed, {} GTK ticks, {}ms max gap",
+        input.bytes,
+        input.windows,
+        timer.elapsed().as_millis(),
+        ticks,
+        gap.max(last.elapsed()).as_millis()
+    );
+    assert!(ticks > 0);
+    if interrupt {
+        let live = std::fs::read_dir(root.join("snapshots"))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("studio-snapshot-")
+            })
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        assert_eq!(live, [input.path().parent().unwrap()]);
+        std::fs::write(root.join("interrupt-verified"), "").unwrap();
+    }
+    input
 }
 
 fn main() {
@@ -73,11 +147,6 @@ fn main() {
     );
     let worker = PathBuf::from(std::env::args_os().nth(1).unwrap());
     let root = std::env::current_dir().unwrap();
-    let grant = std::env::var_os("STUDIO_SDK_GATEWAY").map(|_| gateway_snapshot(&root));
-    let file = grant
-        .as_ref()
-        .map(|g| g.path().to_owned())
-        .unwrap_or_else(|| root.join("review.md"));
     let target = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
     let checks: Vec<usize> = std::env::args()
         .skip(3)
@@ -86,7 +155,6 @@ fn main() {
     // Opt-in fixtures are simple pipe-delimited rows with optional <br>.
     // Keep the expected value independent of the SDK parser and renderer.
     let mut expected = vec![];
-    let started = std::time::Instant::now();
     let mut options = ReaderOptions::new(worker);
     options.cache_root = Some(root.join("indexes"));
     let reader = ReaderWidget::new(options);
@@ -110,7 +178,28 @@ fn main() {
     pane.set_end_child(Some(reader.widget()));
     pane.set_position(500);
     window.set_content(Some(&pane));
+    let present = std::time::Instant::now();
     window.present();
+    // Report the cold first frame separately from I/O on an already open pane.
+    let clock = window.frame_clock().unwrap();
+    let painted = Rc::new(std::cell::Cell::new(false));
+    let mark = painted.clone();
+    let handler = clock.connect_after_paint(move |_| mark.set(true));
+    clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
+    while !painted.get() {
+        assert!(present.elapsed() < Duration::from_secs(5));
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    clock.disconnect(handler);
+    assert!(message.is_mapped());
+    eprintln!("First paint after {}ms", present.elapsed().as_millis());
+    let grant = std::env::var_os("STUDIO_SDK_GATEWAY").map(|_| gateway_snapshot(&root));
+    let file = grant
+        .as_ref()
+        .map(|g| g.path().to_owned())
+        .unwrap_or_else(|| root.join("review.md"));
+    let started = std::time::Instant::now();
     reader.open(FileGrant::read_only(&file).unwrap()).unwrap();
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(45);

@@ -735,6 +735,25 @@ def outline_tree(root, bundle, client, titles, visible, select, composer, shot, 
     client.click('目录' if zh else 'Table of contents')
     client.wait('full tree', lambda: row('Thermal limits') and row('充电电流与温度保护') and field())
     shot('expanded')
+    if zh:
+        # High contrast paints outside widget allocations by default.
+        # Check the rendered gap between the last table row and code title.
+        from PIL import Image
+
+        def label_bounds(name):
+            return row(name).get_component_iface().get_extents(client.api.CoordType.WINDOW)
+
+        cell, code = label_bounds('待测量'), label_bounds('rust')
+        with Image.open(root / 'expanded.png') as image:
+            # Labels can fill their entire table cell, including its edge.
+            area = image.convert('L').crop((0, cell.y, cell.x + cell.width, code.y + code.height))
+            rows = [area.crop((0, y, area.width, y + 1)) for y in range(area.height)]
+            borders = [y for y, strip in enumerate(rows)
+                       if sum(strip.histogram()[128:]) > area.width // 2]
+            print('Panel border sample', area.size, cell.y, code.y, borders, flush=True)
+            check('high contrast table and code borders have a clear gap',
+                  len(borders) >= 2 and any(strip.getextrema()[1] < 48
+                                            for strip in rows[borders[0]+1:borders[-1]]))
     toggle('Power supply')
     check('collapsing a section keeps siblings and document position',
           not row('Shutdown') and row('Thermal limits') and line(1))

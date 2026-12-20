@@ -133,6 +133,10 @@ impl Runtime {
             } else {
                 ("#ffffff", "#000000")
             };
+            // Adwaita's default outline offset lets adjacent card outlines
+            // cross the gap between transcript rows. Keep the contrast stroke
+            // inside each panel without changing the keyboard focus ring.
+            css.push_str(".card:not(:focus-visible), .boxed-list:not(:focus-visible) { outline-offset:-1px; }\n");
             css.push_str(&format!("window {{ --window-bg-color:{bg}; --window-fg-color:{fg}; --view-bg-color:{bg}; --view-fg-color:{fg}; --card-bg-color:{bg}; --card-fg-color:{fg}; --popover-bg-color:{bg}; --popover-fg-color:{fg}; --dim-opacity:100%; --border-opacity:80%; }}\n.dim-label {{ opacity:1; }}\n.card, .boxed-list {{ outline:1px solid currentColor; }}\npopover > contents {{ box-shadow:inset 0 0 0 1px currentColor; }}\n"));
         }
         self.provider.load_from_string(&css);

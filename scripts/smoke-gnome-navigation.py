@@ -636,6 +636,8 @@ def inspect(root,bundle):
                         if (root/'link-visit').exists():
                             session_workspace.link_visit(root, client, TITLES, visible, select, composer, shot, check,
                                 keys, owned, lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        elif (root/'terminal-exit').exists():
+                            session_workspace.terminal_exit(root, client, TITLES, visible, select, composer, shot, check, keys)
                         elif (root/'source-guard').exists():
                             session_workspace.source_guard(root, client, visible, composer, shot, check, keys, chinese)
                         elif (root/'replace-opening').exists():
@@ -955,6 +957,7 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
+    parser.add_argument('--terminal-exit', choices=['single', 'multiple', 'browser'], help='Quit with unsaved edits and live session terminals')
     parser.add_argument('--source-guard', choices=['en','zh'], help='Check overlapping source and Markdown edits on desktop Open and Quit')
     parser.add_argument('--replace-opening', action='store_true', help='Replace opening Markdown and verify unsaved edits, conflicts, close and quit')
     parser.add_argument('--type-profile', choices=['light','dark','zh'], help='Check live Markdown weights in chat and the reader')
@@ -1152,6 +1155,9 @@ sys.exit(1)
     if args.table_visit:
         args.session_workspace=True
         (root / 'table-visit').touch()
+    if args.terminal_exit:
+        args.session_workspace = True
+        (root / 'terminal-exit').write_text(args.terminal_exit)
     if args.source_guard:
         args.session_workspace = True
         (root/'source-guard').touch()

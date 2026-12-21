@@ -96,6 +96,104 @@ def cold_open(root, client, visible, composer, shot, check):
         os.close(fd)
 
 
+def terminal_exit(root, client, titles, visible, select, composer, shot, check, keys):
+    multiple = (root / 'terminal-exit').read_text() == 'multiple'
+    processes = []
+
+    def start_terminal(project):
+        client.click('Terminal')
+        marker = root / 'home' / (project + '.pid')
+        client.wait('shell in ' + project, lambda: visible('Hide terminal') and marker.exists()
+                    and marker.read_text().isdigit() and client.text('private-shell · Connected'))
+        processes.append(Path('/proc') / marker.read_text())
+        client.click('Hide terminal')
+        client.wait('terminal hidden', lambda: not visible('Hide terminal'))
+
+    start_terminal('project')
+    if multiple:
+        select(titles['other'])
+        client.wait('other project', lambda: client.text(str(root / 'protocol')) and visible('Connected'))
+        start_terminal('protocol')
+    draft = 'Keep the draft and terminal'
+    client.edit(composer(), draft)
+    if (root / 'terminal-exit').read_text() == 'browser':
+        client.click('Local workspace')
+        client.click('Browser')
+        address = client.wait('browser ready', lambda: visible('Browser address', 'text'))
+        time.sleep(.6)
+        typed = 'https://example.invalid/unsent'
+        client.edit(address, typed)
+        client.wait('address draft', lambda: client.contents(address) == typed)
+        keys([0xffe9, 0xffc1])
+        heading = 'Quit Studio and stop the terminal?'
+        client.wait('terminal question', lambda: visible(heading, 'alert'))
+        time.sleep(.4)
+        client.click('Cancel')
+        client.wait('dismissed', lambda: not visible(heading))
+        time.sleep(.6)
+        shot('cancelled-browser')
+        retained = client.contents(address) == typed and visible('Browser menu') is not None
+        check('cancel keeps chat and terminal', client.contents(composer()) == draft
+              and all(p.exists() for p in processes))
+        keys([0xffe9, 0xffc1])
+        client.wait('terminal question again', lambda: visible(heading, 'alert'))
+        time.sleep(.4)
+        client.click('Quit Studio')
+        client.process.wait(timeout=12)
+        check('cancel preserves browser address', retained)
+        check('confirmed quit stops terminal', not any(p.exists() for p in processes))
+        return
+
+    path = root / ('protocol/notes.md' if multiple else 'project/config.py')
+    initial = '# Review terminal shutdown\n'
+    edited = initial + 'Local change\n'
+    path.write_text(initial)
+    desktop_launcher(client)(path)
+    client.wait('document open', lambda: visible(path.name) and client.contains_text('Review terminal shutdown'))
+    client.reading_mode('Edit', 'Reading mode')
+    field = client.wait('editable document', lambda: client.find(lambda n:
+        n.get_role_name() == 'text' and client.showing(n)
+        and n.get_state_set().contains(client.api.StateType.EDITABLE)
+        and client.contents(n) == initial))
+    client.edit(field, edited)
+    client.wait('local change', lambda: client.contents(field) == edited)
+    heading = ('Quit Studio and stop all terminals?' if multiple else 'Quit Studio and stop the terminal?')
+
+    def request_exit():
+        keys([0xffe9, 0xffc1])
+        client.wait('editor question', lambda: visible('Discard') and client.text(f'“{path.name}”'))
+        client.click('Discard')
+        client.wait('terminal question', lambda: visible(heading, 'alert'))
+        time.sleep(.4)
+
+    request_exit()
+    shot('before-cancel')
+    client.click('Cancel')
+    client.wait('dismissed', lambda: not visible(heading))
+    time.sleep(.4)
+    check('cancelling terminal quit keeps all shells and edits',
+          len(set(processes)) == (2 if multiple else 1) and all(p.exists() for p in processes)
+          and client.contents(field) == edited and client.contents(composer()) == draft
+          and path.read_text() == initial)
+    shot('cancelled')
+    request_exit()
+    client.click('Quit Studio')
+    # Poll the process first to avoid AT-SPI queries against an exiting peer.
+    try:
+        client.process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        if visible('Discard'):
+            shot('repeated-editor-question')
+            client.click('Discard')
+            client.process.wait(timeout=12)
+            check('no repeated editor question after terminal confirmation', False)
+        else:
+            client.process.wait(timeout=7)
+    check('no repeated editor question after terminal confirmation', client.process.returncode == 0)
+    check('all shells stopped without writing edits',
+          not any(p.exists() for p in processes) and path.read_text() == initial)
+
+
 def source_guard(root, client, visible, composer, shot, check, keys, zh):
     def tr(en, cn):
         return cn if zh else en

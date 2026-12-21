@@ -1,9 +1,10 @@
 //! Discard on Quit is consent for this attempt only. A different editor
 //! or a later shutdown check can still cancel the window close.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Attempt {
     pub source: Option<u64>,
     pub markdown: Option<u64>,
+    pub terminals: Vec<u64>,
 }
 
 pub(crate) enum Decision {

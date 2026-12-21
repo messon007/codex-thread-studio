@@ -2414,17 +2414,19 @@ fn connect(ui: &Rc<Ui>) {
                 ui.write_feedback.waiting("output","Wait for the output export to finish before closing");
                 return glib::Propagation::Stop;
             }
-            if !ui.allow_editor_exit(attempt) { return glib::Propagation::Stop; }
+            if !ui.allow_editor_exit(&attempt) { return glib::Propagation::Stop; }
             if !ui.image_viewer.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.git.allow_window_close() {
                 return glib::Propagation::Stop;
             }
             if ui.state.borrow().session_mutation{ui.error("Wait for the session change before closing");return glib::Propagation::Stop;}
-            if !ui.translation.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.message_flow.allow_window_close(){return glib::Propagation::Stop;}
+            // Ask before tearing down the browser, EPUB or active speech.
+            // Shutdown owns shell cleanup once all close guards agree.
+            if !ui.allow_terminal_exit(attempt) { return glib::Propagation::Stop; }
+            if !ui.translation.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.epub.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.browser.allow_window_close(){return glib::Propagation::Stop;}
-            if !ui.terminal.allow_window_close(){return glib::Propagation::Stop;}
             #[cfg(feature = "reader-sdk-check")]
             ui.reader.retire_sdk();
             ui.recovery.borrow_mut().stop();
@@ -3154,7 +3156,34 @@ impl Ui {
         settings.active_dialog().present(Some(&self.window));
         self.settings.replace(Some(settings));
     }
-    fn allow_editor_exit(self: &Rc<Self>, attempt: crate::editor_exit::Attempt) -> bool {
+
+    fn resume_exit(weak: std::rc::Weak<Self>, next: crate::editor_exit::Attempt) {
+        // Scope consent to this retry. Cancel never arms a future Alt+F4.
+        glib::idle_add_local_once(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.editor_exit.set(next);
+                ui.window.close();
+                ui.editor_exit.take();
+            }
+        });
+    }
+
+    fn allow_terminal_exit(self: &Rc<Self>, attempt: crate::editor_exit::Attempt) -> bool {
+        let weak = Rc::downgrade(self);
+        self.terminal
+            .confirm_quit(&attempt.terminals, move |terminals| {
+                Self::resume_exit(
+                    weak.clone(),
+                    crate::editor_exit::Attempt {
+                        source: attempt.source,
+                        markdown: attempt.markdown,
+                        terminals,
+                    },
+                );
+            })
+    }
+
+    fn allow_editor_exit(self: &Rc<Self>, attempt: &crate::editor_exit::Attempt) -> bool {
         use crate::workspace_navigation::Pane;
         let order = if self.current_tool() == Some(Pane::Document) {
             [Pane::Document, Pane::Source]
@@ -3169,8 +3198,8 @@ impl Ui {
                 (self.source.edit_revision(), attempt.source)
             };
             let weak = Rc::downgrade(self);
+            let mut next = attempt.clone();
             let resume: crate::editor_exit::Continue = Box::new(move |decision| {
-                let mut next = attempt;
                 if matches!(decision, crate::editor_exit::Decision::Discard) {
                     if markdown {
                         next.markdown = Some(revision);
@@ -3178,14 +3207,7 @@ impl Ui {
                         next.source = Some(revision);
                     }
                 }
-                // Let the old modal finish before presenting the next one.
-                glib::idle_add_local_once(move || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.editor_exit.set(next);
-                        ui.window.close();
-                        ui.editor_exit.take();
-                    }
-                });
+                Self::resume_exit(weak, next);
             });
             let consent = accepted == Some(revision);
             let ready = if markdown {

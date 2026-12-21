@@ -126,7 +126,6 @@ mod widget {
     enum Intent {
         Restart,
         Stop,
-        Quit,
     }
 
     use adw::prelude::*;
@@ -260,20 +259,13 @@ mod widget {
         pub(crate) fn smoke_ready(&self) -> bool {
             self.panels.borrow().values().any(|p| p.smoke_ready())
         }
-        pub fn allow_window_close(self: &Rc<Self>) -> bool {
-            let live: Vec<_> = self
-                .panels
-                .borrow()
-                .values()
-                .filter(|p| p.live.get())
-                .cloned()
-                .collect();
-            if live.is_empty() {
-                return true;
-            }
-            if live.len() == 1 {
-                return live[0].allow_window_close();
-            }
+        /// Confirm the live shell generations, without stopping a process
+        /// before other close guards (including browser saves) can veto.
+        pub fn confirm_quit(
+            self: &Rc<Self>,
+            accepted: &[u64],
+            resume: impl Fn(Vec<u64>) + 'static,
+        ) -> bool {
             let Some(window) = self.window.upgrade() else {
                 return false;
             };
@@ -281,14 +273,39 @@ mod widget {
                 dialog.present(Some(&window));
                 return false;
             }
+            let live: Vec<_> = self
+                .panels
+                .borrow()
+                .values()
+                .filter(|p| p.live.get())
+                .cloned()
+                .collect();
+            if live.iter().all(|p| accepted.contains(&p.generation.get())) {
+                return true;
+            }
+            for panel in &live {
+                if let Some(dialog) = panel.guard.borrow().as_ref() {
+                    dialog.present(Some(&window));
+                    return false;
+                }
+            }
             let dialog = adw::AlertDialog::new(None, None);
-            i18n_ui::bind(&dialog, "heading", "Quit Studio and stop all terminals?");
-            i18n_ui::bind_format(
-                &dialog,
-                "body",
-                "This will end {count} shells across sessions and may interrupt running commands.",
-                &[("count", &live.len().to_string())],
-            );
+            if live.len() == 1 {
+                i18n_ui::bind(&dialog, "heading", "Quit Studio and stop the terminal?");
+                i18n_ui::bind(
+                    &dialog,
+                    "body",
+                    "This will end the current shell and may interrupt running commands.",
+                );
+            } else {
+                i18n_ui::bind(&dialog, "heading", "Quit Studio and stop all terminals?");
+                i18n_ui::bind_format(
+                    &dialog,
+                    "body",
+                    "This will end {count} shells across sessions and may interrupt running commands.",
+                    &[("count", &live.len().to_string())],
+                );
+            }
             dialog.add_responses(&[("cancel", "Cancel"), ("accept", "Quit Studio")]);
             i18n_ui::response(&dialog, "cancel", "Cancel");
             i18n_ui::response(&dialog, "accept", "Quit Studio");
@@ -296,22 +313,20 @@ mod widget {
             dialog.set_close_response("cancel");
             dialog.set_response_appearance("accept", adw::ResponseAppearance::Destructive);
             let weak = Rc::downgrade(self);
-            let expected: Vec<_> = live.into_iter().map(|p| (p.generation.get(), p)).collect();
+            let expected: Vec<_> = live.iter().map(|p| p.generation.get()).collect();
             dialog.connect_response(None, move |_, response| {
                 let Some(bank) = weak.upgrade() else {
                     return;
                 };
-                bank.quit.borrow_mut().take();
-                if response != "accept" {
+                if bank.quit.borrow_mut().take().is_none() {
                     return;
                 }
-                for (generation, panel) in &expected {
-                    if *generation == panel.generation.get() && panel.live.get() && !panel.stop() {
-                        return;
+                if response == "accept" {
+                    resume(expected.clone());
+                } else if let [panel] = live.as_slice() {
+                    if panel.widget.is_mapped() {
+                        panel.focus();
                     }
-                }
-                if let Some(window) = bank.window.upgrade() {
-                    glib::idle_add_local_once(move || window.close());
                 }
             });
             self.quit.replace(Some(dialog.clone()));
@@ -606,14 +621,6 @@ mod widget {
             self.view.grab_focus();
         }
 
-        pub fn allow_window_close(self: &Rc<Self>) -> bool {
-            if !self.live.get() {
-                return true;
-            }
-            self.request(Intent::Quit);
-            false
-        }
-
         fn request(self: &Rc<Self>, intent: Intent) {
             let Some(window) = self.window.upgrade() else {
                 return;
@@ -629,7 +636,6 @@ mod widget {
             let (title, action) = match intent {
                 Intent::Restart => ("Restart terminal?", "Restart terminal"),
                 Intent::Stop => ("Stop terminal?", "Stop terminal"),
-                Intent::Quit => ("Quit Studio and stop the terminal?", "Quit Studio"),
             };
             let dialog = adw::AlertDialog::new(None, None);
             i18n_ui::bind(&dialog, "heading", title);
@@ -670,15 +676,6 @@ mod widget {
                     }
                 }
                 Intent::Stop => self.close(),
-                Intent::Quit => {
-                    // Re-enter the window's existing write and shutdown guards.
-                    if !self.stop() {
-                        return;
-                    }
-                    if let Some(window) = self.window.upgrade() {
-                        glib::idle_add_local_once(move || window.close());
-                    }
-                }
             }
         }
 

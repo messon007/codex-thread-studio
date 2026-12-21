@@ -1146,7 +1146,9 @@ function bindUI() {
   $('#done-thread-info').addEventListener('click', saveThreadInfo)
   $('#copy-opening-message').addEventListener('click', () => copyOpeningMessage().catch(showError))
 
+  document.addEventListener('contextmenu', showHtmlLinkMenu)
   document.addEventListener('mousedown', (event) => {
+    if (event.target.closest('#html-link-menu')) return
     if (state.composerMenu.trigger?.confirmedPicker && !event.target.closest('#router-choose-target, #composer-menu')) hideComposerMenu()
     if (!event.target.closest('#selection-popover, .content-menu-anchor')) reviewNotes.hideSelection()
     if (!event.target.closest('.menu-anchor, .composer-tools, .composer-attachment-control, #composer-supervision-status')) closeActionMenus()
@@ -1254,6 +1256,78 @@ async function openBrowserUrl(url) {
   const width = currentRightRailPixelWidth()
   activateRightWorkspace('browser')
   dispatchEmbeddedBrowserAction(`studio-action://open-browser?url=${encodeURIComponent(String(url || ''))}&width=${width}`)
+}
+
+function closeHtmlLinkMenu() {
+  const menu = $('#html-link-menu')
+  if (!menu.onclick) return
+  menu.classList.add('hidden')
+  menu.onclick = null
+  menu.onkeydown = null
+  document.removeEventListener('scroll', closeHtmlLinkMenu, true)
+  window.removeEventListener('resize', closeHtmlLinkMenu)
+  window.removeEventListener('blur', closeHtmlLinkMenu)
+}
+
+function showHtmlLinkMenu(event) {
+  const link = event.target.closest('.markdown-body a[data-resource-target]')
+  if (!link?.closest('#transcript, #composer-tools-content, #artifact-content')) return
+  const target = link.dataset.resourceTarget
+  const artifact = link.closest('#artifact-content') ? state.artifact : null
+  const file = resolveMarkdownFileLink(target, artifact?.path || '')
+  if (!file || !/\.html?$/iu.test(file.path) || target.startsWith('//')) return
+  // Native Open Link would navigate the Studio shell relative to the gateway.
+  event.preventDefault()
+  closeActionMenus()
+  const menu = $('#html-link-menu')
+  const key = selectedStateKey()
+  const rect = link.getBoundingClientRect()
+  menu.classList.remove('hidden')
+  menu.style.left = `${Math.max(4, Math.min(event.clientX || rect.left, innerWidth - menu.offsetWidth - 4))}px`
+  menu.style.top = `${Math.max(4, Math.min(event.clientY || rect.bottom, innerHeight - menu.offsetHeight - 4))}px`
+  menu.onkeydown = (event) => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault()
+      closeHtmlLinkMenu()
+      link.focus({ preventScroll: true })
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      $(event.target.id === 'html-link-open' ? '#html-link-copy' : '#html-link-open').focus()
+    }
+  }
+  menu.onclick = (click) => {
+    const button = click.target.closest('button')
+    if (!button) return
+    closeHtmlLinkMenu()
+    if (button.id === 'html-link-copy') {
+      navigator.clipboard.writeText(target).then(() => toast(t('Copied'))).catch(showError)
+    } else if (key === selectedStateKey() && link.isConnected) {
+      if (!usesEmbeddedBrowser()) link.click()
+      else openHtmlLink(link, artifact, file.path, key).catch(showError)
+    }
+  }
+  document.addEventListener('scroll', closeHtmlLinkMenu, true)
+  window.addEventListener('resize', closeHtmlLinkMenu)
+  window.addEventListener('blur', closeHtmlLinkMenu)
+  $('#html-link-open').focus({ preventScroll: true })
+}
+
+function linkedFileTarget(link, artifact, path) {
+  const source = threadRouter.sourceContext(link)
+  if (source && !source.thread?.cwd) throw new Error(t('The target session no longer exists.'))
+  return {
+    root: artifact?.root || source?.thread?.cwd || selectedThread()?.cwd,
+    path,
+    sourceSessionKey: artifact?.sourceSessionKey || source?.key || '',
+  }
+}
+
+async function openHtmlLink(link, artifact, path, key) {
+  const { root } = linkedFileTarget(link, artifact, path)
+  if (!root) throw new Error(t('The target session no longer exists.'))
+  const suffix = link.dataset.resourceTarget.match(/[?#].*$/u)?.[0] || ''
+  const preview = await browserRequest('/studio/browser/html', { method: 'POST', body: { root, path } })
+  if (key === selectedStateKey()) await openBrowserUrl(preview.url + suffix)
 }
 
 async function openSessionResource(resource) {
@@ -1730,6 +1804,7 @@ function toggleActionMenu(menuId, buttonId) {
 }
 
 function closeActionMenus() {
+  closeHtmlLinkMenu()
   $$('.action-menu').forEach((menu) => menu.classList.add('hidden'))
   $$('.menu-anchor [aria-expanded]').forEach((button) => button.setAttribute('aria-expanded', 'false'))
   $('#composer-tools').open = false
@@ -5270,10 +5345,8 @@ async function handleTranscriptClick(event) {
     const document = resourceLink.closest('#artifact-content') ? state.artifact : null
     const file = resolveMarkdownFileLink(target, document?.path || '')
     if (!file) return
-    const source = threadRouter.sourceContext(resourceLink)
-    if (source && !source.thread?.cwd) throw new Error(t('The target session no longer exists.'))
     const openLinkedArtifact = () => openArtifact(
-      { root: document?.root || source?.thread?.cwd || selectedThread()?.cwd, path: file.path, sourceSessionKey: document?.sourceSessionKey || source?.key || '' },
+      linkedFileTarget(resourceLink, document, file.path),
       { returnTool: document?.returnTool || (state.activeRightWorkspace === 'resources' ? 'resources' : '') },
     )
     if (event.currentTarget === $('#transcript')) {

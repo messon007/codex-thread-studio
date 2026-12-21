@@ -36,6 +36,7 @@ mod epub_reader;
 mod favorites;
 mod gateway_security;
 mod git_review;
+mod html_preview;
 mod item_location;
 mod large_markdown;
 mod ollama;
@@ -889,6 +890,11 @@ fn gateway_router(state: GatewayState) -> Router {
         .route("/studio/opencode", get(opencode_info))
         .route("/studio/browser", get(browser_info))
         .route(
+            "/studio/browser/html",
+            axum::routing::post(html_preview::open)
+                .layer(axum::Extension(html_preview::Previews::default())),
+        )
+        .route(
             "/studio/preferences",
             get(get_preferences).put(put_preferences),
         )
@@ -1280,57 +1286,65 @@ async fn remote_bootstrap_js() -> impl IntoResponse {
     )
 }
 
+#[cfg(windows)]
+async fn read_wsl_review_file(
+    state: &GatewayState,
+    request: &ReviewFileRequest,
+) -> Result<ReviewFileResponse, (StatusCode, String)> {
+    let shared_directories = configured_shared_document_directories(state)?;
+    match state
+        .codex
+        .read_wsl_file(
+            &request.root,
+            &request.path,
+            MAX_REVIEW_FILE_BYTES,
+            &shared_directories,
+        )
+        .await
+    {
+        Ok(file) => match decode_review_text(file.content) {
+            Ok(content) => {
+                let response = ReviewFileResponse {
+                    document_root: file.document_root,
+                    root: file.root,
+                    path: file.path.clone(),
+                    relative_path: file.relative_path,
+                    hash: stable_content_hash(content.as_bytes()),
+                    size: file.size,
+                    line_count: if content.is_empty() {
+                        0
+                    } else {
+                        content.lines().count()
+                    },
+                    language: review_language(std::path::Path::new(&file.path)).to_string(),
+                    content,
+                    read_only: file.read_only,
+                };
+                Ok(response)
+            }
+            Err(message) => Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, message.to_string())),
+        },
+        Err(error) => {
+            let status = match error.kind() {
+                std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+                std::io::ErrorKind::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            Err((status, format!("unable to read WSL file: {error}")))
+        }
+    }
+}
+
 async fn read_review_file(
     State(state): State<GatewayState>,
     Json(request): Json<ReviewFileRequest>,
 ) -> Response<Body> {
     #[cfg(windows)]
     if state.codex.execution_environment() == "wsl" {
-        let shared_directories = match configured_shared_document_directories(&state) {
-            Ok(value) => value,
-            Err((status, message)) => return json_error(status, &message),
-        };
-        return match state
-            .codex
-            .read_wsl_file(
-                &request.root,
-                &request.path,
-                MAX_REVIEW_FILE_BYTES,
-                &shared_directories,
-            )
-            .await
-        {
-            Ok(file) => match decode_review_text(file.content) {
-                Ok(content) => {
-                    let response = ReviewFileResponse {
-                        document_root: file.document_root,
-                        root: file.root,
-                        path: file.path.clone(),
-                        relative_path: file.relative_path,
-                        hash: stable_content_hash(content.as_bytes()),
-                        size: file.size,
-                        line_count: if content.is_empty() {
-                            0
-                        } else {
-                            content.lines().count()
-                        },
-                        language: review_language(std::path::Path::new(&file.path)).to_string(),
-                        content,
-                        read_only: file.read_only,
-                    };
-                    json_response(StatusCode::OK, &response)
-                }
-                Err(message) => json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, message),
-            },
-            Err(error) => {
-                let status = match error.kind() {
-                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                    std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
-                    std::io::ErrorKind::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-                    _ => StatusCode::BAD_REQUEST,
-                };
-                json_error(status, &format!("unable to read WSL file: {error}"))
-            }
+        return match read_wsl_review_file(&state, &request).await {
+            Ok(file) => json_response(StatusCode::OK, &file),
+            Err((status, message)) => json_error(status, &message),
         };
     }
     let shared_directories = match shared_document_directories(&state) {
@@ -4863,6 +4877,72 @@ mod tests {
                 assert_eq!(websocket.status(), StatusCode::FORBIDDEN, "{path}");
             }
         });
+    }
+
+    #[tokio::test]
+    async fn html_preview_only_serves_an_isolated_authorized_snapshot_on_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        let html = "<script>document.title='Interactive'</script>";
+        fs::write(root.join("demo.HTM"), html).unwrap();
+        fs::write(root.join("notes.md"), "private").unwrap();
+        fs::write(dir.path().join("outside.html"), html).unwrap();
+        let request = |path: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/studio/browser/html")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"root":root,"path":path}).to_string()))
+                .unwrap()
+        };
+        let mut state = secured_test_gateway(GatewaySecurity::disabled_for_tests());
+        let remote = gateway_router(state.clone())
+            .oneshot(request("demo.HTM"))
+            .await
+            .unwrap();
+        assert_eq!(remote.status(), StatusCode::NOT_IMPLEMENTED);
+        state.embedded_browser = true;
+        let app = gateway_router(state);
+        for path in ["notes.md", "../outside.html", "missing.html"] {
+            assert!(app
+                .clone()
+                .oneshot(request(path))
+                .await
+                .unwrap()
+                .status()
+                .is_client_error());
+        }
+        let response = app.clone().oneshot(request("demo.HTM")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let url = reqwest::Url::parse(value["url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        fs::write(root.join("demo.HTM"), "modified").unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let page = client.get(url.clone()).send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("sandbox allow-scripts"));
+        assert!(!csp.contains("allow-same-origin"));
+        assert!(csp.contains("default-src 'none'"));
+        assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(page.text().await.unwrap(), html);
+        for request in [
+            client.get(url.join("notes.md").unwrap()),
+            client.get(url.join("/studio/browser").unwrap()),
+            client.get(url).header(header::HOST, "example.org"),
+        ] {
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 
     #[test]

@@ -4903,6 +4903,11 @@ mod tests {
             .unwrap();
         assert_eq!(remote.status(), StatusCode::NOT_IMPLEMENTED);
         state.embedded_browser = true;
+        let settings = dir.path().join("settings.json");
+        state.preferences_path = Arc::new(settings.clone());
+        let mut preferences = StudioPreferences::default();
+        preferences.browser.enabled = false;
+        save_preferences(&settings, &preferences).unwrap();
         let app = gateway_router(state);
         for path in ["notes.md", "../outside.html", "missing.html"] {
             assert!(app
@@ -4933,6 +4938,27 @@ mod tests {
         assert!(csp.contains("default-src 'none'"));
         assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
         assert_eq!(page.text().await.unwrap(), html);
+        // Old profiles must still enforce the actual preview and URL policies.
+        preferences.browser.preview_javascript = false;
+        save_preferences(&settings, &preferences).unwrap();
+        let preview = app.clone().oneshot(request("demo.HTM")).await.unwrap();
+        let bytes = axum::body::to_bytes(preview.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let page = client
+            .get(value["url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert!(!page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("allow-scripts"));
+        preferences.browser.allow_localhost = false;
+        save_preferences(&settings, &preferences).unwrap();
+        let blocked = app.clone().oneshot(request("demo.HTM")).await.unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
         for request in [
             client.get(url.join("notes.md").unwrap()),
             client.get(url.join("/studio/browser").unwrap()),

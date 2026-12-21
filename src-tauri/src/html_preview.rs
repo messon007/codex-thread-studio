@@ -37,6 +37,8 @@ async fn prepare(
     previews: &Previews,
     request: ReviewFileRequest,
 ) -> Result<String, Error> {
+    // Match /studio/browser. The legacy enabled flag controlled the retired
+    // external browser, and is still false in some existing profiles.
     if !state.embedded_browser {
         return Err((
             StatusCode::NOT_IMPLEMENTED,
@@ -46,9 +48,6 @@ async fn prepare(
     let prefs = super::load_preferences(&state.preferences_path)
         .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?
         .browser;
-    if !prefs.enabled {
-        return Err((StatusCode::FORBIDDEN, "Embedded browser disabled".into()));
-    }
     let invalid_type = || {
         (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,

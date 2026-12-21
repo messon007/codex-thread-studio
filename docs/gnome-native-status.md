@@ -31,6 +31,67 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## R4.3 Editor exit — 2026-12-21
+
+The [review package](gnome-native-desktop-check.md) uses the optimized
+GTK build from `a371865`. Its SHA-256 is
+`d41220cbcb1ec2d280b92fc4f4151570dfd179b44f8d00e7fbd6eae716e8fea3`.
+The gateway, renderer and runtime assets are unchanged. GitHub main was
+`015a585` at this check, included in the Web reference `7f8241e`.
+The branch remains independent. See `review/index.html#source-guard`
+for the current chat, session switch, editor and cancellation screenshots.
+
+Two failures reproduced on the previous GTK build `842a7b9`. Consecutive
+source opens kept the first destination. Quitting with two unsaved editors
+asked about a hidden buffer first and cleared it on Discard even if the
+second question was cancelled. The names and failed checks are recorded
+in `review/source-guard/before.json` and `before2.json`.
+
+The two editors now share a libadwaita alert with filename context.
+Pressing Enter initially cancels. A later Open for the same viewer may
+replace a pending Open destination. Open cannot retarget a conflict,
+Close or Quit. An activation for a different viewer during a prompt is
+ignored. Repeat it after answering. Quit checks the visible editor first.
+Discard only authorizes the current revision during this close attempt.
+A later cancellation preserves both buffers. An explicit Save still writes
+its file. If another subsystem defers shutdown and restarts the close
+sequence, the editor may ask again.
+
+On Ubuntu 26.04.1 a private GNOME Shell Wayland session ran the optimized
+binary with temporary files and simulated providers. The 130 assertions
+across seven runs passed. The table lists assertions, not distinct features.
+
+| Desktop run | Passed |
+| --- | ---: |
+| Startup and repeat input during history loading | 10 |
+| Loaded sessions, provider switching, keyboard navigation and restart | 33 |
+| Transcript position, delayed refresh and draft isolation | 17 |
+| Session documents, file trees, terminal lifetime and isolation | 15 |
+| Consecutive Markdown opens, conflict and retry | 17 |
+| Source replacement and two unsaved editors, English | 19 |
+| Same paths, Chinese dark high contrast, large type at 1280 × 800 | 19 |
+
+English and Chinese link visits also passed. Debug checks covered source
+editing, comment relocation, gateway recovery and external changes during
+recovery. The language fixture now reads shared settings, and the editor
+check compares exact source text independently of Preview heading markup.
+The [reproduction steps](gnome-native-desktop-check.md#reproduce-consecutive-document-opens)
+run on disposable profiles. Local logs and the prior bundle are under
+`/media/rui/studio-native-quality-build/tmp/r43-source-guard-dec21/`.
+
+Formatting and translation checks passed. The Rust library suites passed
+503 default and 508 optional SDK tests with four opt-in tests skipped in
+each. Release compilation reported 140 warnings, including deprecated
+dialog APIs elsewhere. The default package keeps the Studio native reader.
+The optional [MarkNoria GTK widget](design/gnome/marknoria-sdk-review.md)
+still has a toolbar overflow in the unmodified delivery.
+
+Installer verification checked 2,547 entries. Manifest SHA-256 is
+`ba46bd59b34b23629b7fba773dc19a749c28a4bafff7f57e3b22a73f0e6a678e`. All 681 gallery
+links resolved. All 592 images loaded at both 1320 and 420 px without
+horizontal overflow. This run did not cover physical input or displays,
+external accounts, hosted platform CI or consolidated user acceptance.
+
 ## R4.3 Unsaved Markdown — 2026-12-21
 
 The [review package](gnome-native-desktop-check.md) uses the optimized

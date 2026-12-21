@@ -4,12 +4,20 @@ The independent `feat/ubuntu-26-04-gnome-native` branch keeps the native
 application separate from Web Desktop on main. The R4.3 review package
 contains optimized GTK and gateway executables. User acceptance is pending.
 
-See the [current validation record](gnome-native-status.md#r43-unsaved-markdown--2026-12-21)
+See the [current validation record](gnome-native-status.md#r43-editor-exit--2026-12-21)
 and [acceptance review](gnome-native-acceptance.md). The package records
 current executable hashes in `review/build.json` and covers the package with
 `SHA256SUMS`. Open `review/index.html` locally to compare selected screenshots.
 Each group identifies its build. The page has no scripts or network dependencies.
-Start with `review/index.html#reader-guard`. Use three disposable Markdown
+Start with `review/index.html#source-guard`. Use disposable files and
+a test chat. Leave a draft, edit a source file, then open and edit a
+Markdown file. Press Alt+F4. Verify that the prompt names the Markdown
+file first. Choose Discard, then Cancel for the source file. Both edits
+and the chat draft should still be present. Repeat in reverse order.
+When you choose Save followed by Cancel, only the first file changes
+on disk. Pressing Enter in a newly opened question should cancel it.
+
+Continue with `review/index.html#reader-guard`. Use three disposable Markdown
 copies. Type in chat, edit the first file, then open the second and third
 from Files without answering the first prompt. Check for one prompt naming
 the third file. Cancel preserves both drafts. Save writes the first page
@@ -736,13 +744,16 @@ uncached 32 MiB Markdown table followed by a short document. It also
 issues two Open calls while the short document has unsaved edits and
 counts visible Discard buttons through AT-SPI. It tests Alt+F4, Escape,
 external file changes, retrying Save from the toolbar or its overflow,
-and a subsequent explicit Save or Discard before opening. The other
-fixtures cover session changes, pending edits, reading position and undo.
+and a subsequent explicit Save or Discard before opening. Both `--source-guard`
+runs exercise consecutive source opens and both orders of closing
+two unsaved editors. The other fixtures cover session changes, pending edits, reading position and undo.
 
 ```sh
 bundle=/media/rui/studio-native-quality-build/r43-workspace
 qa=$(mktemp -d)
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open" --replace-opening
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/exit-en" --source-guard en
+python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/exit-zh" --source-guard zh --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/open-large" --replace-opening --large-type
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/workspace" --session-workspace
 python3 scripts/smoke-gnome-navigation.py "$bundle" --output "$qa/links" --link-visit

@@ -106,7 +106,7 @@ impl Source {
         });
         let started = Instant::now();
         self.editor.save.emit_clicked();
-        if self.allow_window_close() {
+        if self.allow_window_close(false, Box::new(|_| unreachable!())) {
             timer.remove();
             return Err("An in-flight save allowed window close".into());
         }
@@ -231,7 +231,7 @@ impl Source {
         if !self.editor.dirty.get() {
             return Err("Cancelled close lost in-memory edits".into());
         }
-        if self.allow_window_close() {
+        if self.allow_window_close(false, Box::new(|_| unreachable!())) {
             return Err("Window close bypassed unsaved source edits".into());
         }
         self.edit_response("cancel").await?;
@@ -308,29 +308,7 @@ impl Source {
         loop {
             let guard = self.editor.guard.borrow().clone();
             if let Some(guard) = guard.filter(|g| g.is_mapped()) {
-                if !guard.has_response(id) {
-                    return Err("Missing native editor response".into());
-                }
-                let label = guard.response_label(id);
-                fn find(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-                    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                        if button.label().as_deref() == Some(label) {
-                            return Some(button.clone());
-                        }
-                    }
-                    let mut child = widget.first_child();
-                    while let Some(current) = child {
-                        child = current.next_sibling();
-                        if let Some(button) = find(&current, label) {
-                            return Some(button);
-                        }
-                    }
-                    None
-                }
-                if let Some(button) = find(guard.upcast_ref(), &label) {
-                    button.emit_clicked();
-                    return Ok(());
-                }
+                return crate::editor_exit::click(&guard, id).await;
             }
             if start.elapsed() > Duration::from_secs(15) {
                 return Err(format!(

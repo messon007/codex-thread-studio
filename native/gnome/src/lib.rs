@@ -169,6 +169,8 @@ mod continuation;
 #[allow(dead_code)]
 #[path = "../../../src-tauri/src/continuation_text.rs"]
 mod continuation_text;
+#[cfg(target_os = "linux")]
+mod editor_exit;
 mod message_flow;
 #[cfg(target_os = "linux")]
 mod message_flow_ui;

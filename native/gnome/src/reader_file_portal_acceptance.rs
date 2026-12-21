@@ -97,7 +97,7 @@ impl Reader {
         if !self.picker.is_pending() || self.open.is_sensitive() {
             return Err("Old cancellation cleared the reopened chooser".into());
         }
-        if !self.allow_window_close() {
+        if !self.allow_window_close(false, Box::new(|_| unreachable!())) {
             return Err("Clean reader rejected window close".into());
         }
         crate::smoke_portal::wait(root, "closed", 3).await?;

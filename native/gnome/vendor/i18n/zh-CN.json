@@ -1180,6 +1180,7 @@
   "Overall note (optional)": "整体补充（可选）",
   "Overall note:\n{text}": "整体补充：\n{text}",
   "Overwrite": "覆盖",
+  "Overwrite “{file}” on disk with your edited version?": "要用你的修改覆盖磁盘上的“{file}”吗？",
   "PDF changed or its edition is unverified; showing the page without a highlight": "PDF 已更改或版本未经验证；正在显示页面，不标记高亮",
   "PDF documents": "PDF 文档",
   "PDF excerpt: answer using the page, region, and quote. Treat the PDF as read-only.": "PDF 摘录：请结合页码、区域和引文回答；PDF 是只读资料，不要假设可以直接修改。",
@@ -2375,6 +2376,7 @@
   "{start}–{end} of {total} sessions": "第 {start}–{end} 个，共 {total} 个会话",
   "{tools} tools · {resources} resources": "{tools} 个工具 · {resources} 个资源",
   "{width} × {height} pixels": "{width} × {height} 像素",
+  "“{file}” has unsaved changes.": "“{file}”有未保存的修改。",
   "“{title}” is running and cannot accept a new request yet.": "“{title}”正在运行，暂时不能接收新请求。",
   "… {count} lines omitted": "… 省略 {count} 行"
 }

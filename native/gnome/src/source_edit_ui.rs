@@ -33,7 +33,7 @@ pub(super) enum Action {
     Prepared(workspace::Text),
     Clear,
     Close,
-    Quit,
+    Quit(crate::editor_exit::Continue),
     Page(bool),
     Find {
         logical: usize,
@@ -70,6 +70,7 @@ pub(super) struct Editor {
     loading: Cell<bool>,
     pub(super) failed: Cell<bool>,
     baseline_lines: Cell<i32>,
+    revision: Cell<u64>,
     pending: RefCell<Option<Action>>,
     guard: RefCell<Option<adw::AlertDialog>>,
 }
@@ -180,6 +181,7 @@ impl Editor {
             loading: Cell::new(false),
             failed: Cell::new(false),
             baseline_lines: Cell::new(1),
+            revision: Cell::new(0),
             pending: RefCell::new(None),
             guard: RefCell::new(None),
         }
@@ -267,6 +269,10 @@ impl Editor {
         let weak = Rc::downgrade(source);
         buffer.connect_changed(move |_| {
             if let Some(source) = weak.upgrade() {
+                source
+                    .editor
+                    .revision
+                    .set(source.editor.revision.get().wrapping_add(1));
                 source.update_editor();
                 if !source.editor.loading.get() {
                     source.schedule_search();
@@ -403,6 +409,12 @@ impl Source {
             return;
         }
         self.source_action(Action::Reload(self.reading_context()));
+    }
+    pub(crate) fn edit_revision(&self) -> u64 {
+        self.editor.revision.get()
+    }
+    pub(crate) fn confirming_edit(&self) -> bool {
+        self.editor.guard.borrow().is_some()
     }
     pub(crate) fn has_unsaved_work(&self) -> bool {
         self.editor.busy.get() || self.editor.dirty.get() || self.editor.guard.borrow().is_some()
@@ -843,7 +855,15 @@ impl Source {
             self.error("Wait for the current document operation before closing");
             return;
         }
-        if self.editor.guard.borrow().is_some() {
+        if let Some(dialog) = self.editor.guard.borrow().clone() {
+            // Never repurpose a disk overwrite question or a pending Close.
+            if dialog.has_response("discard")
+                && matches!(action, Action::Open { .. })
+                && matches!(*self.editor.pending.borrow(), Some(Action::Open { .. }))
+            {
+                self.editor.pending.replace(Some(action));
+                self.bind_edit_prompt(&dialog, false);
+            }
             return;
         }
         if self.editor.dirty.get() {
@@ -910,11 +930,7 @@ impl Source {
                     close();
                 }
             }
-            Action::Quit => {
-                if let Some(window) = self.widget.root().and_downcast::<gtk::Window>() {
-                    window.close();
-                }
-            }
+            Action::Quit(resume) => resume(crate::editor_exit::Decision::Saved),
             Action::Page(forward) => {
                 self.clear_edit_find_anchor();
                 if self.preview_active() {
@@ -946,47 +962,27 @@ impl Source {
             }
         }
     }
-    fn source_guard(&self, conflict: bool) {
-        let dialog = adw::AlertDialog::new(None, None);
-        for (property, label) in [
-            (
-                "heading",
-                if conflict {
-                    "File changed on disk"
-                } else {
-                    "Save source changes?"
-                },
-            ),
-            (
-                "body",
-                if conflict {
-                    "The file changed on disk. Overwrite it with the current editor content?"
-                } else {
-                    "The current edit page has unsaved changes."
-                },
-            ),
-        ] {
-            crate::i18n_ui::bind(&dialog, property, label);
-        }
-        let responses = if conflict {
-            vec![("cancel", "Cancel"), ("overwrite", "Overwrite")]
-        } else {
-            vec![
-                ("cancel", "Cancel"),
-                ("discard", "Discard"),
-                ("save", "Save"),
-            ]
+    fn bind_edit_prompt(&self, dialog: &adw::AlertDialog, conflict: bool) {
+        let pending = self.editor.pending.borrow();
+        let next = match pending.as_ref() {
+            Some(Action::Open { path, .. }) => Some(std::path::Path::new(path)),
+            _ => None,
         };
-        for (id, label) in responses {
-            dialog.add_response(id, label);
-            crate::i18n_ui::response(&dialog, id, label);
+        if let Some(text) = self.text.borrow().as_ref() {
+            crate::editor_exit::bind_body(dialog, &text.path, next, conflict);
         }
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        dialog.set_response_appearance(
-            if conflict { "overwrite" } else { "discard" },
-            adw::ResponseAppearance::Destructive,
-        );
+    }
+
+    fn source_guard(&self, conflict: bool) {
+        let heading = if conflict {
+            "File changed on disk"
+        } else if matches!(*self.editor.pending.borrow(), Some(Action::Quit(_))) {
+            "Save changes before closing?"
+        } else {
+            "Save source changes?"
+        };
+        let dialog = crate::editor_exit::dialog(heading, conflict);
+        self.bind_edit_prompt(&dialog, conflict);
         let weak = self.editor.owner.borrow().clone();
         let generation = self.generation.get();
         dialog.connect_response(None, move |_, response| {
@@ -999,6 +995,10 @@ impl Source {
                 "overwrite" | "save" => source.save_source(response == "overwrite"),
                 "discard" => {
                     let action = source.editor.pending.borrow_mut().take();
+                    if let Some(Action::Quit(resume)) = action {
+                        resume(crate::editor_exit::Decision::Discard);
+                        return;
+                    }
                     source.reset_editor();
                     if let Some(action) = action {
                         match action {
@@ -1021,15 +1021,18 @@ impl Source {
         self.editor.guard.replace(Some(dialog.clone()));
         dialog.present(Some(&self.widget));
     }
-    pub fn allow_window_close(&self) -> bool {
+    pub fn allow_window_close(&self, discard: bool, resume: crate::editor_exit::Continue) -> bool {
         if self.editor.busy.get() {
             self.error("Wait for the current document operation before closing");
             return false;
         }
-        if !self.editor.dirty.get() {
+        if self.confirming_edit() {
+            return false;
+        }
+        if !self.editor.dirty.get() || discard {
             return true;
         }
-        self.source_action(Action::Quit);
+        self.source_action(Action::Quit(resume));
         false
     }
     pub(super) fn edit_find_input(&self) -> Option<(Page, String)> {

@@ -96,6 +96,162 @@ def cold_open(root, client, visible, composer, shot, check):
         os.close(fd)
 
 
+def source_guard(root, client, visible, composer, shot, check, keys, zh):
+    def tr(en, cn):
+        return cn if zh else en
+
+    cancel, discard, save = tr('Cancel','取消'), tr('Discard','放弃'), tr('Save','保存')
+    close_doc, close_code = tr('Close document','关闭文档'), tr('Close source','关闭源码')
+    quit_heading = tr('Save changes before closing?', '关闭前保存修改？')
+
+    def asked(path):
+        return client.text(tr(f'“{path.name}” has unsaved changes.', f'“{path.name}”有未保存的修改。'))
+
+    def destination(path):
+        return client.text(tr(f'Continue to “{path.name}”.', f'接下来将打开“{path.name}”。'))
+
+    def prompt(path, quitting=False):
+        client.wait('confirmation for '+path.name, lambda: visible(discard) and asked(path)
+                    and (not quitting or client.text(quit_heading)))
+
+    def answer(response):
+        client.click(response)
+        client.wait('dismissed', lambda: not visible(discard))
+        time.sleep(.35)
+
+
+    launch = desktop_launcher(client)
+    project = root/'project'
+    source, first, last, doc = [project/name for name in
+        ('config & 参数.py', 'first.txt', 'last & 最后.txt', 'notes.md')]
+    originals = {source: '# Initial code\n', first: 'Earlier choice\n',
+                 last: 'Final choice\n', doc: '# Initial document\n'}
+    for path, value in originals.items():
+        path.write_text(value)
+    draft = 'Keep my chat draft.'
+    client.edit(composer(), draft)
+
+    def edit(path):
+        launch(path)
+        client.wait('opened '+path.name, lambda: visible(path.name, 'label') and
+                    client.contains_text(originals[path].splitlines()[0].lstrip('# ')))
+        client.reading_mode(tr('Edit','编辑'), tr('Reading mode','阅读模式'))
+        field = client.wait('editable '+path.name, lambda: client.find(lambda n:
+            n.get_role_name() == 'text' and client.showing(n)
+            and n.get_state_set().contains(client.api.StateType.EDITABLE)
+            and originals[path] == client.contents(n)))
+        client.edit(field, originals[path]+'# Keep this edit\n')
+        client.wait('edit applied', lambda: client.contents(field) == originals[path]+'# Keep this edit\n')
+        return field
+
+    def repeated_open():
+        launch(first)
+        prompt(source)
+        client.wait('first choice', lambda: destination(first))
+        launch(last)
+        client.wait('latest choice', lambda: destination(last))
+        count = sum(1 for n in client.tree() if client.showing(n)
+                    and n.get_role_name() == 'button' and n.get_name() == discard)
+        check('one prompt with current file and latest choice',
+              count == 1 and asked(source) and not destination(first))
+
+    code = edit(source)
+    repeated_open()
+    shot('source-replace')
+    keys([0xff0d])
+    client.wait('Return cancels source prompt', lambda: not visible(discard))
+    time.sleep(.35)
+    check('cancel preserves unsaved code', 'Keep this edit' in client.contents(code)
+          and source.read_text() == originals[source])
+    repeated_open()
+    answer(discard)
+    client.wait('new source visible', lambda: visible(last.name) and client.contains_text('Final choice'))
+    check('latest source Open wins after Discard', not visible(first.name)
+          and all(p.read_text() == v for p,v in originals.items()))
+    shot('replacement')
+
+    code = edit(source)
+    repeated_open()
+    external = '# Updated by another application\n'
+    source.write_text(external)
+    answer(save)
+    overwrite = tr('Overwrite', '覆盖')
+    client.wait('conflict named', lambda: visible(overwrite) and client.text(f'“{source.name}”'))
+    launch(first)
+    check('conflict keeps destination', destination(last) and not destination(first))
+    shot('source-conflict')
+    client.click(cancel)
+    client.wait('conflict cancelled', lambda: not visible(overwrite))
+    check('conflict keeps both versions', source.read_text() == external and 'Keep this edit' in client.contents(code))
+    source.write_text(originals[source])
+    repeated_open()
+    answer(save)
+    client.wait('saved and opened', lambda: visible(last.name) and client.contains_text('Final choice'))
+    check('saved the source only', source.read_text() == originals[source]+'# Keep this edit\n'
+          and all(p.read_text() == originals[p] for p in (first,last,doc)))
+    source.write_text(originals[source])
+
+    edit(source)
+    md = edit(doc)
+    keys([0xffe9, 0xffc1])
+    prompt(doc, quitting=True)
+    keys([0xff0d])
+    client.wait('Return cancels Markdown prompt', lambda: not visible(discard))
+    time.sleep(.35)
+    check('Return never writes either file', doc.read_text() == originals[doc]
+          and source.read_text() == originals[source])
+    keys([0xffe9, 0xffc1])
+    prompt(doc, quitting=True)
+    launch(first)
+    check('other file cannot replace quit', asked(doc) and not visible(first.name))
+    shot('dirty-quit')
+    client.click(discard)
+    prompt(source, quitting=True)
+    shot('second-quit')
+    answer(cancel)
+    check('cancel quit retains Markdown edit', 'Keep this edit' in client.contents(md)
+          and client.text(tr('Unsaved','未保存')))
+    shot('after-cancel')
+    keys([0xffe9, 0xffc1])
+    prompt(doc, quitting=True)
+    client.click(save)
+    prompt(source, quitting=True)
+    answer(cancel)
+    check('explicit save persists when next question cancelled',
+          doc.read_text() == originals[doc]+'# Keep this edit\n' and source.read_text() == originals[source])
+    client.click(close_doc)
+    client.wait('source editor returns', lambda: visible(close_code) and client.contains_text('Keep this edit'))
+    check('other edit and chat draft retained', client.contents(composer()) == draft)
+    shot('returned')
+    client.click(close_code)
+    prompt(source)
+    launch(last)
+    check('Open never repurposes a close confirmation', not destination(last))
+    answer(discard)
+    check('original source unchanged', source.read_text() == originals[source])
+    client.wait('source closed', lambda: not visible(close_code))
+    # Reverse the order and exercise a complete shutdown, including
+    # the case where both editors keep their buffers until the last answer.
+    originals[doc] = doc.read_text()
+    edit(doc)
+    edit(source)
+    keys([0xffe9, 0xffc1])
+    prompt(source, quitting=True)
+    client.click(discard)
+    prompt(doc, quitting=True)
+    answer(cancel)
+    check('reverse order cancel retains source', visible(close_code) and client.contains_text('Keep this edit'))
+    shot('reverse-cancel')
+    keys([0xffe9, 0xffc1])
+    prompt(source, quitting=True)
+    client.click(discard)
+    prompt(doc, quitting=True)
+    client.click(discard)
+    client.process.wait(timeout=15)
+    check('explicit double discard exits without writing',
+          client.process.returncode == 0 and all(p.read_text() == v for p, v in originals.items()))
+
+
 def replace_opening(root, client, visible, composer, shot, check, keys):
     launch = desktop_launcher(client)
     project = root/'project'

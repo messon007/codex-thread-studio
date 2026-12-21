@@ -21,7 +21,7 @@ def check(root, bundle, client, owned, keys, focus, shot, composer, click, chine
         'Unsaved': '未保存', 'Cancel': '取消', 'Discard': '放弃', 'Save': '保存',
         'Document fragment target is unavailable': '找不到文档中的链接目标',
         'Save changes before opening another document?': '打开另一篇文档前保存修改？',
-        'The current edit page has unsaved changes.': '当前编辑页有未保存的修改。',
+        '“验证.md” has unsaved changes.': '“验证.md”有未保存的修改。',
     }
     def tr(name):
         return labels[name] if chinese else name
@@ -174,7 +174,7 @@ def check(root, bundle, client, owned, keys, focus, shot, composer, click, chine
     observed('sameFilePreservesUnsavedEdit', True)
     client.click(tr('Back to index.md'))
     client.wait('dirty switch', lambda: visible('Discard'))
-    for label in ('Save changes before opening another document?', 'The current edit page has unsaved changes.',
+    for label in ('Save changes before opening another document?', '“验证.md” has unsaved changes.',
                   'Save', 'Cancel'):
         client.wait(label, lambda: client.text(tr(label)))
     time.sleep(.3)

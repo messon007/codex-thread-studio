@@ -162,7 +162,7 @@ struct OpenTarget {
 enum LeavePage {
     Open(Box<OpenTarget>),
     Close,
-    Quit,
+    Quit(crate::editor_exit::Continue),
 }
 
 impl LeavePage {
@@ -170,15 +170,15 @@ impl LeavePage {
         match self {
             Self::Open(_) => "Save changes before opening another document?",
             Self::Close => "Save changes?",
-            Self::Quit => "Save changes before closing?",
+            Self::Quit(_) => "Save changes before closing?",
         }
     }
 
-    fn destination(&self) -> Option<String> {
-        let Self::Open(target) = self else {
-            return None;
-        };
-        Some(target.path.file_name()?.to_string_lossy().into_owned())
+    fn destination(&self) -> Option<&Path> {
+        match self {
+            Self::Open(target) => Some(&target.path),
+            _ => None,
+        }
     }
 }
 
@@ -222,7 +222,7 @@ struct State {
     loading_editor: bool,
     edit_bytes: usize,
     pending_navigation: Option<Navigation>,
-    confirmation: Option<(adw::MessageDialog, LeavePage)>,
+    confirmation: Option<(adw::AlertDialog, LeavePage)>,
     after_save: Option<LeavePage>,
     tables: HashMap<usize, Rc<TableUi>>,
     paragraphs: lru::LruCache<usize, Rc<crate::content_widgets::ParagraphState>>,
@@ -368,6 +368,7 @@ pub struct Reader {
     sql_query: RefCell<Option<Rc<crate::reader_sql_ui::Sql>>>,
     gateway: Cell<Gateway>,
     session_valid: Cell<bool>,
+    edit_revision: Cell<u64>,
     pub image_renderer: RefCell<Option<Rc<crate::images_ui::Renderer>>>,
     diagram_preferences: RefCell<Option<Rc<dyn Fn()>>>,
     flow_diagrams: Rc<crate::chat_diagrams::Renderer>,
@@ -1018,17 +1019,7 @@ impl Reader {
         buffer.insert(&mut buffer.end_iter(), "Unsaved local edit\n");
         let replacement = directory.join("project/diagrams.md");
         self.open_path(&replacement);
-        let find_guard = || {
-            gtk::Window::list_toplevels()
-                .into_iter()
-                .filter_map(|window| window.downcast::<adw::MessageDialog>().ok())
-                .find(|dialog| {
-                    dialog.heading().as_deref()
-                        == Some("Save changes before opening another document?")
-                })
-        };
-        let guard = find_guard().ok_or("Document replacement did not offer a dirty-edit guard")?;
-        guard.response("cancel");
+        self.answer_open_prompt("cancel").await?;
         if !self.state.borrow().dirty || self.state.borrow().path.as_ref() != Some(&file) {
             return Err("Cancelling replacement lost the current edit page".into());
         }
@@ -1043,8 +1034,7 @@ impl Reader {
         crate::window_capture::next_frame(&self.widget).await?;
         capture(&directory.join("editor.png"));
         self.open_path(&replacement);
-        let guard = find_guard().ok_or("Replacement discard guard was not shown")?;
-        guard.response("discard");
+        self.answer_open_prompt("discard").await?;
         until(|| self.is_ready() && self.state.borrow().path.as_ref() == Some(&replacement))
             .await?;
         if std::fs::read(&file).map_err(|error| error.to_string())? != b"# External change\n" {
@@ -1260,6 +1250,7 @@ impl Reader {
             widget,
             key,
             window: window.clone(),
+            edit_revision: Cell::new(0),
             sender,
             toast: toast.clone(),
             title,
@@ -1921,6 +1912,12 @@ impl Reader {
         });
     }
 
+    pub(crate) fn edit_revision(&self) -> u64 {
+        self.edit_revision.get()
+    }
+    pub(crate) fn confirming_edit(&self) -> bool {
+        self.state.borrow().confirmation.is_some()
+    }
     pub(crate) fn has_unsaved_work(&self) -> bool {
         let state = self.state.borrow();
         state.dirty || state.saving
@@ -2951,26 +2948,21 @@ impl Reader {
         self.update();
     }
 
-    fn unsaved_dialog(&self, heading: &str) -> adw::MessageDialog {
-        let dialog = adw::MessageDialog::builder()
-            .transient_for(&self.window)
-            .modal(true)
-            .destroy_with_parent(true)
-            .build();
-        crate::i18n_ui::bind(&dialog, "heading", heading);
-        for (id, label) in [
-            ("cancel", "Cancel"),
-            ("discard", "Discard"),
-            ("save", "Save"),
-        ] {
-            dialog.add_response(id, label);
-            crate::i18n_ui::response(&dialog, id, label);
-        }
-        dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("save"));
-        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog
+    #[cfg(debug_assertions)]
+    async fn answer_open_prompt(&self, response: &str) -> Result<(), String> {
+        let dialog = self
+            .state
+            .borrow()
+            .confirmation
+            .as_ref()
+            .and_then(|(dialog, action)| {
+                (matches!(action, LeavePage::Open(_))
+                    && dialog.heading().as_deref()
+                        == Some("Save changes before opening another document?"))
+                .then(|| dialog.clone())
+            })
+            .ok_or("Missing Markdown replacement confirmation")?;
+        crate::editor_exit::click(&dialog, response).await
     }
 
     fn confirm_unsaved(self: &Rc<Self>, action: LeavePage) {
@@ -2979,11 +2971,11 @@ impl Reader {
             if matches!(pending, LeavePage::Open(_)) && matches!(action, LeavePage::Open(_)) {
                 *pending = action;
             }
-            (dialog.clone(), pending.destination())
+            (dialog.clone(), pending.destination().map(Path::to_owned))
         } else {
             drop(state);
-            let dialog = self.unsaved_dialog(action.heading());
-            let destination = action.destination();
+            let dialog = crate::editor_exit::dialog(action.heading(), false);
+            let destination = action.destination().map(Path::to_owned);
             let weak = Rc::downgrade(self);
             dialog.connect_response(None, move |dialog, response| {
                 let Some(reader) = weak.upgrade() else { return };
@@ -3007,8 +2999,12 @@ impl Reader {
                 drop(state);
                 match response {
                     "discard" if dialog.is_response_enabled("discard") => {
-                        reader.state.borrow_mut().dirty = false;
-                        reader.leave_page(action);
+                        if let LeavePage::Quit(resume) = action {
+                            resume(crate::editor_exit::Decision::Discard);
+                        } else {
+                            reader.state.borrow_mut().dirty = false;
+                            reader.leave_page(action);
+                        }
                     }
                     "save" if dialog.is_response_enabled("save") => reader.save_then(Some(action)),
                     _ => {}
@@ -3018,27 +3014,23 @@ impl Reader {
             state.confirmation = Some((dialog.clone(), action));
             (dialog, destination)
         };
+        let path = state.path.clone().unwrap_or_default();
         drop(state);
         self.update_save_actions(&self.state.borrow());
-        let mut body = vec![crate::i18n_ui::Part::message(
-            "The current edit page has unsaved changes.",
-            &[],
-        )];
-        if let Some(name) = destination {
-            body.push(crate::i18n_ui::Part::message(
-                "Continue to “{file}”.",
-                &[("file", &name)],
-            ));
-        }
-        crate::i18n_ui::bind_parts(&dialog, "body", body, "\n");
-        dialog.present();
+        crate::editor_exit::bind_body(
+            &dialog,
+            &path.to_string_lossy(),
+            destination.as_deref(),
+            false,
+        );
+        dialog.present(Some(&self.window));
     }
 
     fn leave_page(self: &Rc<Self>, action: LeavePage) {
         match action {
             LeavePage::Open(target) => self.open_target(*target),
             LeavePage::Close => self.finish_close(),
-            LeavePage::Quit => self.window.close(),
+            LeavePage::Quit(resume) => resume(crate::editor_exit::Decision::Saved),
         }
     }
 
@@ -3426,7 +3418,11 @@ impl Reader {
         self.confirm_unsaved(LeavePage::Close);
     }
 
-    pub fn allow_window_close(self: &Rc<Self>) -> bool {
+    pub fn allow_window_close(
+        self: &Rc<Self>,
+        discard: bool,
+        resume: crate::editor_exit::Continue,
+    ) -> bool {
         self.cancel_picker();
         if self.state.borrow().saving {
             self.error(&crate::language::tr(
@@ -3434,10 +3430,13 @@ impl Reader {
             ));
             return false;
         }
-        if !self.state.borrow().dirty {
+        if self.confirming_edit() {
+            return false;
+        }
+        if !self.state.borrow().dirty || discard {
             return true;
         }
-        self.confirm_unsaved(LeavePage::Quit);
+        self.confirm_unsaved(LeavePage::Quit(resume));
         false
     }
 
@@ -5407,6 +5406,9 @@ fn connect_edits(reader: &Rc<Reader>) {
     let weak = Rc::downgrade(reader);
     reader.edit_view.buffer().connect_changed(move |_| {
         if let Some(reader) = weak.upgrade() {
+            reader
+                .edit_revision
+                .set(reader.edit_revision.get().wrapping_add(1));
             if !reader.state.borrow().loading_editor {
                 reader.update();
             }

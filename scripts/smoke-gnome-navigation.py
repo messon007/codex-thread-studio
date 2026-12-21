@@ -318,7 +318,7 @@ def inspect(root,bundle):
     def check(name,value):
         report['assertions'].append(dict(name=name,passed=bool(value)));save(root/'navigation.json',report)
         if not value:raise AssertionError(name)
-    chinese = (root/'outline-tree-zh').exists() or (root/'type-zh').exists()
+    chinese = (root/'outline-tree-zh').exists() or (root/'type-zh').exists() or (root/'source-guard-zh').exists()
     monitor = (1280, 800) if chinese or (root/'compact-find').exists() else (1600, 1000)
     with fixture.owned_gnome_shell(root, monitors=('%dx%d' % monitor,)) as (_,owned):
         if any((root / kind).exists() for kind in ('chat-find', 'pdf-visit', 'outline-visit', 'sdk-zh-dark')):
@@ -636,6 +636,8 @@ def inspect(root,bundle):
                         if (root/'link-visit').exists():
                             session_workspace.link_visit(root, client, TITLES, visible, select, composer, shot, check,
                                 keys, owned, lambda rect: fixture.click_window_rect(client, owned, rect, 0x110))
+                        elif (root/'source-guard').exists():
+                            session_workspace.source_guard(root, client, visible, composer, shot, check, keys, chinese)
                         elif (root/'replace-opening').exists():
                             session_workspace.replace_opening(root, client, visible, composer, shot, check, keys)
                         elif (root/'type-profile').exists():
@@ -953,6 +955,7 @@ def main():
     parser.add_argument('--git-visit', action='store_true', help='Check session-local Git selections and fresh diffs')
     parser.add_argument('--tabular-visit', action='store_true', help='Check session-local table queries and draft recovery')
     parser.add_argument('--favorites-visit', action='store_true', help='Check session and global favorites independently')
+    parser.add_argument('--source-guard', choices=['en','zh'], help='Check overlapping source and Markdown edits on desktop Open and Quit')
     parser.add_argument('--replace-opening', action='store_true', help='Replace opening Markdown and verify unsaved edits, conflicts, close and quit')
     parser.add_argument('--type-profile', choices=['light','dark','zh'], help='Check live Markdown weights in chat and the reader')
     parser.add_argument('--outline-tree-zh', action='store_true', help='Check the Chinese outline at 1280x800 with high contrast')
@@ -1149,6 +1152,15 @@ sys.exit(1)
     if args.table_visit:
         args.session_workspace=True
         (root / 'table-visit').touch()
+    if args.source_guard:
+        args.session_workspace = True
+        (root/'source-guard').touch()
+        if args.source_guard == 'zh':
+            (root/'source-guard-zh').touch()
+            prefs = root / 'config/codex-thread-studio/gnome.json'
+            save(prefs, dict(json.loads(prefs.read_text()), theme='dark'))
+            settings = root / 'config/codex-thread-studio/settings.json'
+            save(settings, dict(json.loads(settings.read_text()), language='zh-CN'))
     if args.replace_opening:
         args.session_workspace = True
         (root/'replace-opening').touch()
@@ -1172,7 +1184,7 @@ sys.exit(1)
         raw['typography']=dict(uiFontFamily='DejaVu Sans',uiFontSize=20,uiFontWeight=400,
             contentFontFamily='DejaVu Sans',contentFontSize=24,contentFontWeight=400,
             workspaceFontFamily='DejaVu Sans',workspaceFontSize=20,
-            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=args.compact_find or args.outline_tree_zh)
+            codeFontFamily='monospace',codeFontSize=20,codeFontWeight=400,highContrast=args.compact_find or args.outline_tree_zh or args.source_guard == 'zh')
         save(settings,raw)
     env=dict(os.environ,HOME=str(root/'home'),CODEX_HOME=str(root/'codex'),CODEX_THREAD_STUDIO_CODEX_BIN=str(root/'fake-codex.py'),CODEX_THREAD_STUDIO_OPENCODE_BIN=str(root/'fake-opencode.py'),CODEX_THREAD_STUDIO_BACKENDS_CONFIG=str(root/'config/codex-thread-studio/backends.json'),XDG_CONFIG_HOME=str(root/'config'),XDG_DATA_HOME=str(root/'data'),XDG_CACHE_HOME=str(root/'cache'),READER_CACHE_DIR=str(root/'reader-cache'),GDK_BACKEND='wayland',GTK_A11Y='atspi',GTK_USE_PORTAL='1',GIO_USE_VFS='local',GIO_USE_VOLUME_MONITOR='unix')
     if args.session_workspace:

@@ -586,6 +586,7 @@ struct Ui {
     conversation: adw::ToolbarView,
     tools: gtk::Stack,
     tool_navigation: RefCell<crate::workspace_navigation::Navigation>,
+    editor_exit: Cell<crate::editor_exit::Attempt>,
     session_workspaces: RefCell<session_workspace::Memory>,
     terminal: Rc<crate::terminal::Terminals>,
     files: Rc<crate::workspace_ui::Files>,
@@ -1629,6 +1630,7 @@ fn build(
         conversation,
         tools,
         tool_navigation: RefCell::default(),
+        editor_exit: Cell::default(),
         session_workspaces: RefCell::default(),
         terminal,
         files,
@@ -2385,6 +2387,7 @@ fn connect(ui: &Rc<Ui>) {
     });
     ui.window.connect_close_request(move |_| {
         if let Some(ui) = weak.upgrade() {
+            let attempt = ui.editor_exit.take();
             ui.file_picker.cancel();
             ui.image_viewer.cancel_pending_choices();
             if !ui.language.allow_window_close(){return glib::Propagation::Stop;}
@@ -2411,10 +2414,7 @@ fn connect(ui: &Rc<Ui>) {
                 ui.write_feedback.waiting("output","Wait for the output export to finish before closing");
                 return glib::Propagation::Stop;
             }
-            if !ui.source.allow_window_close() { return glib::Propagation::Stop; }
-            if !ui.reader.allow_window_close() {
-                return glib::Propagation::Stop;
-            }
+            if !ui.allow_editor_exit(attempt) { return glib::Propagation::Stop; }
             if !ui.image_viewer.allow_window_close(){return glib::Propagation::Stop;}
             if !ui.git.allow_window_close() {
                 return glib::Propagation::Stop;
@@ -3154,8 +3154,64 @@ impl Ui {
         settings.active_dialog().present(Some(&self.window));
         self.settings.replace(Some(settings));
     }
+    fn allow_editor_exit(self: &Rc<Self>, attempt: crate::editor_exit::Attempt) -> bool {
+        use crate::workspace_navigation::Pane;
+        let order = if self.current_tool() == Some(Pane::Document) {
+            [Pane::Document, Pane::Source]
+        } else {
+            [Pane::Source, Pane::Document]
+        };
+        for pane in order {
+            let markdown = pane == Pane::Document;
+            let (revision, accepted) = if markdown {
+                (self.reader.edit_revision(), attempt.markdown)
+            } else {
+                (self.source.edit_revision(), attempt.source)
+            };
+            let weak = Rc::downgrade(self);
+            let resume: crate::editor_exit::Continue = Box::new(move |decision| {
+                let mut next = attempt;
+                if matches!(decision, crate::editor_exit::Decision::Discard) {
+                    if markdown {
+                        next.markdown = Some(revision);
+                    } else {
+                        next.source = Some(revision);
+                    }
+                }
+                // Let the old modal finish before presenting the next one.
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.editor_exit.set(next);
+                        ui.window.close();
+                        ui.editor_exit.take();
+                    }
+                });
+            });
+            let consent = accepted == Some(revision);
+            let ready = if markdown {
+                self.reader.allow_window_close(consent, resume)
+            } else {
+                self.source.allow_window_close(consent, resume)
+            };
+            if !ready {
+                return false;
+            }
+        }
+        true
+    }
+
     fn open_local_file(self: &Rc<Self>, path: &std::path::Path) {
         self.file_picker.cancel();
+        // A second desktop activation may update the same Open question,
+        // but must never replace the viewer underneath a different prompt.
+        let view = crate::workspace_navigation::FileView::for_path(path);
+        if (self.reader.confirming_edit()
+            && view != crate::workspace_navigation::FileView::Markdown)
+            || (self.source.confirming_edit()
+                && view != crate::workspace_navigation::FileView::Source)
+        {
+            return;
+        }
         if let Some(parent) = path.parent() {
             self.open_workspace_path(&parent.to_string_lossy(), &path.to_string_lossy());
         }

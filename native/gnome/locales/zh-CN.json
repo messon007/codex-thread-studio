@@ -346,6 +346,8 @@
   "The file changed on disk. Your edits are still here. Copy them before reloading.": "磁盘上的文件已更改。你的修改仍在编辑器中，请先复制，再重新加载。",
   "File changed on disk": "磁盘上的文件已更改",
   "Overwrite": "覆盖",
+  "“{file}” has unsaved changes.": "“{file}”有未保存的修改。",
+  "Overwrite “{file}” on disk with your edited version?": "要用你的修改覆盖磁盘上的“{file}”吗？",
   "Continue to “{file}”.": "接下来将打开“{file}”。",
   "The current edit page has unsaved changes.": "当前编辑页有未保存的修改。",
   "{lines} lines · Lines {start}–{end}": "{lines} 行 · 第 {start}–{end} 行",

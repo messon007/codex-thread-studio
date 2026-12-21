@@ -118,7 +118,7 @@ impl Reader {
             if dialog.is_response_enabled("save") == conflict {
                 return Err("Prompt did not follow snapshot revalidation".into());
             }
-            dialog.response("cancel");
+            crate::editor_exit::click(&dialog, "cancel").await?;
             if self.state.borrow().confirmation.is_some() {
                 return Err("Reconnecting stranded the editor confirmation".into());
             }

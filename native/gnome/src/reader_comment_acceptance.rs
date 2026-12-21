@@ -466,31 +466,6 @@ impl Reader {
             }
             Ok(())
         }
-        fn click(widget: &gtk::Widget, label: &str) -> bool {
-            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                if button.label().as_deref() == Some(label) {
-                    button.emit_clicked();
-                    return true;
-                }
-            }
-            let mut child = widget.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                if click(&widget, label) {
-                    return true;
-                }
-            }
-            false
-        }
-        let dialog = || {
-            gtk::Window::list_toplevels()
-                .into_iter()
-                .filter_map(|window| window.downcast::<adw::MessageDialog>().ok())
-                .find(|d| {
-                    d.heading().as_deref() == Some("Save changes before opening another document?")
-                        && d.is_visible()
-                })
-        };
         let path = root.join("guard.md");
         self.open_project_path(root, &path, None, None);
         until(|| self.is_ready()).await?;
@@ -516,10 +491,7 @@ impl Reader {
             "Target **中文😀** and &amp; code.  ",
             None,
         )?;
-        until(|| dialog().is_some()).await?;
-        if !click(dialog().unwrap().upcast_ref(), "Cancel") {
-            return Err("Comment guard Cancel button missing".into());
-        }
+        self.answer_open_prompt("cancel").await?;
         if !self.state.borrow().dirty
             || self.state.borrow().path.as_ref() != Some(&path)
             || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != text
@@ -533,10 +505,7 @@ impl Reader {
             "Target **中文😀** and &amp; code.  ",
             None,
         )?;
-        until(|| dialog().is_some()).await?;
-        if !click(dialog().unwrap().upcast_ref(), "Save") {
-            return Err("Comment guard Save button missing".into());
-        }
+        self.answer_open_prompt("save").await?;
         until(|| self.is_ready() && self.state.borrow().path.as_ref() == Some(&target)).await?;
         if self.smoke_comment_position() != (8, false, true) {
             return Err("Saving edits lost the pending comment quote".into());

@@ -31,6 +31,89 @@ physical-device and account checks, the [workflow inventory](gnome-native-accept
 for implementation coverage and the [MarkNoria review](design/gnome/marknoria-sdk-review.md)
 for the separate GTK widget's compatibility limits.
 
+## Pause and resume — 2026-12-21
+
+The user requested a pause after the terminal and editor exit checks.
+Resume on `feat/ubuntu-26-04-gnome-native` in
+`/home/rui/.codex/worktrees/767d/codex-thread-studio`.
+Keep Web Desktop on main. Do not publish the branch or switch the review
+package during user acceptance. Check the branch, worktree and package
+hashes again when resuming. The private design examples stay untracked.
+
+### Ready for user review
+
+The frozen [R4.3 package](#r43-editor-exit--2026-12-21) is still GTK
+`a371865` at `/media/rui/studio-native-quality-build/r43-workspace`.
+Its manifest SHA-256 is
+`ba46bd59b34b23629b7fba773dc19a749c28a4bafff7f57e3b22a73f0e6a678e`.
+The package includes the session list, central chat, shared right workspace
+and the double-editor exit repair. The [desktop checklist](gnome-native-desktop-check.md)
+includes the launch command. The first ten screenshots in
+`review/index.html#source-guard` belong to that build. The earlier 130 checks
+and 503/508 Rust test results below apply to that package.
+
+A fresh installation of this package into a private prefix passed the English
+and Chinese clean-runtime workflows on Ubuntu 26.04.1 under isolated Wayland
+without provider binaries or network access. The missing CLI state disabled
+Send. A local document opened, switched views, kept unsaved changes, saved
+explicitly and remained readable after Reconnect. Both processes exited
+cleanly. The first observed reader time was 9,412 ms and the subsequent run
+was 1,584 ms. Different cache and language conditions preclude a speed
+comparison. These timings include the launcher and accessibility polling.
+
+### Completed locally after freezing the package
+
+On the review build, cancelling the terminal question could lose an unsent
+browser address. Choosing Quit Studio could ask a second time about the same
+unchanged source or Markdown file after its shell had stopped. Treat these
+as known defects of the frozen package. Use disposable sessions for exit tests.
+
+Local code `2561663` asks about live shells before browser and EPUB teardown.
+Only the confirmed shell generations and editor revisions are carried through
+the immediate retry. Cancelling leaves running shells, editor changes and the
+browser intact. The existing shutdown path owns final process cleanup.
+The optimized validation binary has SHA-256
+`616150ea1e76d744a57a60c3b3039c1175bfc0085b50497df2f9366aabac5e5a`. It has not replaced the review package.
+The separate test directory only includes the three executables. Use the
+complete frozen bundle for user review. Release compilation emitted 140
+warnings. Formatting and diff checks passed.
+
+The private test directory is
+`/media/rui/studio-native-quality-build/tmp/r43-frozen-release-dec21/`.
+See `runtime/pristine-*/startup.json`, `before`, `manybefore`, `webbefore`,
+`check-*` and `release-*`. The three original failures have screenshots.
+The three scenarios passed in both debug and optimized builds.
+All six runs released the profile lock. Each checks
+for zero model turns and termination of the private shell processes. Compare
+the two `cancelled-browser.png` screenshots for the unsent address.
+
+```sh
+qa=/media/rui/studio-native-quality-build/tmp/r43-frozen-release-dec21
+out=$(mktemp -d "$qa/recheck.XXXXXX")
+for mode in single multiple browser
+do
+  python3 scripts/smoke-gnome-navigation.py "$qa/release" \
+    --output "$out/$mode" --terminal-exit "$mode" || exit 1
+done
+```
+
+### Next work after the user resumes
+
+1. Collect the user's R4.3 findings with the tested package hash. Reproduce
+   each in a disposable profile. Do not assume that local fixes have shipped.
+2. Test delayed shutdown with simultaneous edits, a running shell and pending
+   EPUB position writes, browser tab saves or download cleanup. These paths
+   can independently reissue a window close. Verify that a cancelled attempt
+   never restarts, that later edits require fresh consent and that no unchanged
+   question repeats. Keep stop and restart actions separate from window exit.
+3. Re-run the full native suites, SDK checks and desktop regression set on the
+   next combined build before preparing a new package. Track the upstream
+   [MarkNoria GTK toolbar issue](design/gnome/marknoria-sdk-review.md).
+   The default reader remains Studio's native reader.
+4. Keep real provider profiles, physical GPU and displays, IME, Orca,
+   hosted cross-platform CI and consolidated user acceptance open. See the
+   [remaining release gates](gnome-native-acceptance.md#remaining-release-gates).
+
 ## R4.3 Editor exit — 2026-12-21
 
 The [review package](gnome-native-desktop-check.md) uses the optimized

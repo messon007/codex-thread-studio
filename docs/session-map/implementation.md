@@ -42,6 +42,8 @@ The raw provider history still contains the fallback block even though Studio hi
 
 Initial generation, manual AI completion, and goal suggestions use one reusable ephemeral structured Thread per Map. Those jobs are serialized through the same worker. A new worker is created only when the Codex App Server generation changes, because the previous ephemeral Thread can no longer exist there. Deleting a Map releases its worker.
 
+Each worker job uses the source session's model override, then its thread model, then the same backend's advertised default. Studio sends the resolved model on both `thread/start` and `turn/start`, including reused worker turns. If none is available, Studio asks the user to select a model with `/model` before sending any conversation content. Changing the selected chat does not redirect a queued job.
+
 OpenCode Maps can currently be created and edited, but automatic synchronization is disabled until a same-provider structured worker/tool adapter is implemented. Studio never silently sends OpenCode content to Codex for reconciliation.
 
 Goal editing is always explicit. “AI suggestion” fills the edit form using an ephemeral Codex worker; the user must confirm Save before the goal changes.

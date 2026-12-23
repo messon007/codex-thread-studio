@@ -12,6 +12,7 @@ export interface ActiveMessage extends CodexNotification {
   }
 }
 export interface ActiveConnectionState extends BackgroundState {
+  socket: { close(): void } | null
   socketGeneration: number
   appServerCapabilities: Record<string, unknown>; appServerInitialization: unknown
   threadLoads: Map<string, Promise<unknown>>
@@ -158,12 +159,18 @@ function handleAppServerMessage(message: ActiveMessage) {
       setBackendState('checking', `Starting ${descriptor.name}`, message.params?.binary || 'App Server')
       renderComposerState()
     } else if (status === 'error' || status === 'stopped') {
+      if (status === 'stopped' && Number(message.params?.generation) < Number(state.appServerGenerations[backend])) return
+      const stoppedSocket = status === 'stopped' && state.ready ? state.socket : null
       state.ready = false
       sessionDispatch.clearPrepared(backend)
       const reason = message.params?.message || message.params?.reason || 'App Server stopped'
       pendingRpcRequests.rejectAll(new Error(reason))
       setBackendState('error', `${descriptor.name} Unavailable`, reason)
       setNativeError(reason)
+      // A daemon upgrade can drop the proxy while the gateway stays connected.
+      // Retire the previously ready socket to reuse the normal reconnect path.
+      // A failed initialization must not create a new stop/retry loop.
+      stoppedSocket?.close()
       renderComposerState()
     }
     return

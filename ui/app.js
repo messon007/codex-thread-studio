@@ -3231,7 +3231,7 @@ async function selectThread(id, { force = false, backend = state.backend } = {})
   if (state.selectedId !== id && !leaveSessionWorkspace()) return
   state.selectedId = id
   state.selectedByBackend[state.backend] = id
-  setNativeError(null)
+  if (state.ready) setNativeError(null)
   sessionMap.resetSelection()
   const key = sessionMapKey(state.backend, id)
   const mapLoad = sessionMap.load(state.backend, id).catch((error) => {
@@ -3262,7 +3262,9 @@ async function selectThread(id, { force = false, backend = state.backend } = {})
     mapLoad,
     environmentLoad,
     isCurrent: () => state.backend === backend && state.selectedId === id,
-    status: value => { $('#native-connection').textContent = t(value === 'cached' ? 'Restored from cache' : 'Checking for updates…') },
+    status: value => {
+      if (state.ready) $('#native-connection').textContent = t(value === 'cached' ? 'Restored from cache' : 'Checking for updates…')
+    },
     resume: options => resumeThread(id, options),
     bootstrap: () => sessionMap.maybeBootstrap(key, state.model),
   })

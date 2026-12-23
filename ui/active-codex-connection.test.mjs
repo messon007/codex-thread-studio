@@ -91,3 +91,41 @@ for (const status of ['stopped', 'error']) {
     assert.equal(pending.settle({id:7,result:{}}), false)
   })
 }
+
+test('a daemon stop retires the ready gateway socket once and the next generation refreshes the selection', async () => {
+  const f = fixture()
+  let closes = 0
+  f.state.socket = { close() { closes++ } }
+  f.state.ready = true
+  f.state.selectedId = 'cached'
+  f.state.appServerGenerations.codex = 2
+  f.services.selectedThread = () => ({ cwd: '/project' })
+  f.services.freshThreadModel = () => true
+  const connection = f.controller()
+  const stop = generation => connection.handleAppServerMessage({
+    method: 'studio/appServer/status', params: { state: 'stopped', generation, reason: 'App Server transport closed' },
+  })
+  stop(1)
+  assert.equal(f.state.ready, true)
+  assert.equal(closes, 0)
+  stop(2)
+  stop(2)
+  assert.equal(f.state.ready, false)
+  assert.equal(closes, 1)
+  f.state.socketGeneration++
+  connection.handleAppServerMessage({ ...ready, params: { state: 'ready', generation: 3 } })
+  await Promise.all(f.loads.values())
+  assert.equal(f.state.ready, true)
+  assert.equal(f.calls.filter(([name]) => name === 'refresh').length, 1)
+})
+
+test('a failed initialization leaves retry available without a socket close loop', () => {
+  const f = fixture(), connection = f.controller()
+  let closes = 0
+  f.state.socket = { close() { closes++ } }
+  for (const state of ['starting', 'stopped']) {
+    connection.handleAppServerMessage({ method: 'studio/appServer/status', params: { state, generation: 1 } })
+  }
+  assert.equal(f.state.ready, false)
+  assert.equal(closes, 0)
+})

@@ -1,5 +1,6 @@
 import { backendDescriptor, isCodexBackend } from './backends.mjs'
 import { questionForTurn } from './favorites.mjs'
+import { resolveModelDisplay } from './model-display.mjs'
 import { t } from './i18n.mjs'
 import {
   assistantOperationSchema,
@@ -20,7 +21,7 @@ import {
   structuredWorkerText,
   visibleMapItems,
 } from './session-map.mjs'
-import { sessionRefKey } from './thread-router.mjs'
+import { parseSessionRefKey, sessionRefKey } from './thread-router.mjs'
 import { SessionMapCoordinator } from './session-map-coordination.mjs'
 
 export function createSessionMapRuntimeState() {
@@ -90,15 +91,16 @@ export function createSessionMapController({
 
   function captureSessionMapWorkerResponse(message) {
     const id = String(message?.id ?? '')
-    const method = state.sessionMapWorkerRequests.get(id)
-    if (!method) return
+    const request = state.sessionMapWorkerRequests.get(id)
+    if (!request) return
+    const { backend, method } = request
     state.sessionMapWorkerRequests.delete(id)
     if (message.error) return
     if (method === 'thread/start' && message.result?.thread?.id) {
-      state.hiddenCodexThreads.add(sessionRefKey(state.backend, message.result.thread.id))
+      state.hiddenCodexThreads.add(sessionRefKey(backend, message.result.thread.id))
     }
     if (method === 'turn/start' && message.result?.turn?.id) {
-      state.hiddenCodexTurns.add(routerRuntimeKey(state.backend, message.result.turn.id))
+      state.hiddenCodexTurns.add(routerRuntimeKey(backend, message.result.turn.id))
     }
   }
 
@@ -582,7 +584,7 @@ export function createSessionMapController({
 
   function runCodexStructuredWorkerTurn(worker, { developerInstructions, input, outputSchema, timeoutMessage }) {
     return new Promise((resolve, reject) => {
-      const backend = worker.key.split(':', 1)[0]
+      const { backend, id: sourceId } = parseSessionRefKey(worker.key)
       const descriptor = backendDescriptor(backend)
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       const socket = gatewayWebSocket(`${protocol}//${location.host}${descriptor.socketPath}`)
@@ -614,7 +616,7 @@ export function createSessionMapController({
       const request = (method, params) => new Promise((requestResolve, requestReject) => {
         const id = --sessionMapRequestId
         pending.set(String(id), { resolve: requestResolve, reject: requestReject })
-        state.sessionMapWorkerRequests.set(String(id), method)
+        state.sessionMapWorkerRequests.set(String(id), { backend, method })
         socket.send(JSON.stringify({ id, method, params }))
       })
 
@@ -635,8 +637,23 @@ export function createSessionMapController({
         if (started || settled) return
         started = true
         try {
+          // A Map can outlive selection changes. Match the source composer on
+          // every job, including turns on a previously created ephemeral thread.
+          const source = state.threadsByBackend[backend]?.find(thread => thread.id === sourceId)
+          let { model } = resolveModelDisplay({
+            overrideModel: state.turnOptions[worker.key]?.model,
+            sessionModel: source?.model,
+            models: state.backendModels[backend],
+            fallback: '',
+          })
+          if (!model) {
+            const catalog = await request('model/list', { limit: 100, includeHidden: false })
+            model = resolveModelDisplay({ models: catalog?.data, fallback: '' }).model
+          }
+          if (!model) throw new Error(t('Choose a model with /model before generating a Map.'))
           if (!hiddenThreadId) {
             const thread = await request('thread/start', {
+              model,
               ephemeral: true,
               approvalPolicy: 'never',
               sandbox: 'read-only',
@@ -651,6 +668,7 @@ export function createSessionMapController({
           hiddenModel.threadId = hiddenThreadId
           const result = await request('turn/start', {
             threadId: hiddenThreadId,
+            model,
             input: [{ type: 'text', text: `Task-specific instructions:\n${developerInstructions}\n\nAuthoritative task input:\n${input}` }],
             outputSchema,
           })

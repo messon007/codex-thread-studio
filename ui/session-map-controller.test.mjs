@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { backendDescriptor } from './backends.mjs'
 
 import {
   createSessionMapController,
@@ -163,4 +164,89 @@ test('Session Map tool updates are validated, persisted, and acknowledged', asyn
   assert.equal(requests.at(-1).path, '/studio/session-map/codex/thread-one/operations')
   assert.equal(sent[0].result.success, true)
   assert.equal(state.sessionMaps.get('codex:thread-one').revision, 2)
+})
+
+function mapWorkerFixture(context, { threadModel, catalog = [], listed = [] } = {}) {
+  const key = 'codex:thread-one'
+  const calls = []
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('http://localhost/') })
+  context.after(() => {
+    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation)
+    else delete globalThis.location
+  })
+  const { controller, state } = controllerFixture({
+    state: {
+      backend: 'opencode',
+      threadsByBackend: { codex: [{ id: 'thread-one', model: threadModel }] },
+      turnOptions: { 'opencode:different-thread': { model: 'unrelated-model' } },
+      backendModels: { codex: catalog },
+    },
+    transport: {
+      gatewayWebSocket(url) {
+        assert.equal(url, 'ws://localhost' + backendDescriptor('codex').socketPath)
+        const send = data => queueMicrotask(() => socket.onmessage({ data: JSON.stringify(data) }))
+        const socket = {
+          close() {},
+          send(raw) {
+            const { id, method, params } = JSON.parse(raw)
+            calls.push({ method, params })
+            if (method === 'model/list') send({ id, result: { data: listed } })
+            else if (method === 'thread/start') send({ id, result: { thread: { id: 'hidden' } } })
+            else if (method === 'turn/start') {
+              const turn = { id: 'hidden-turn', items: [{ type: 'agentMessage', text: JSON.stringify({
+                operations: [{ op: 'addItem', itemId: 'item-one', title: 'Explore', kind: 'topic', state: 'notStarted' }],
+              }) }] }
+              send({ id, result: { turn } })
+              send({ method: 'turn/completed', params: { threadId: 'hidden', turn } })
+            } else throw Error('Unexpected request: ' + method)
+          },
+        }
+        send({ method: 'studio/appServer/status', params: { state: 'ready', generation: 1 } })
+        return socket
+      },
+    },
+  })
+  state.sessionMaps.set(key, mapFixture())
+  return {
+    calls, state, key,
+    async generate() {
+      state.sessionMapBootstrapAttempts.delete(key)
+      controller.maybeBootstrap(key, { turns: [] })
+      await new Promise(resolve => setImmediate(resolve))
+      return state.sessionMapSync.get(key)
+    },
+  }
+}
+
+test('Map jobs follow their own session model even after switching backends and reusing a worker', async context => {
+  const f = mapWorkerFixture(context, { threadModel: 'source-model', catalog: [{ model: 'other-default', isDefault: true }] })
+  assert.equal((await f.generate()).state, 'synced')
+  f.state.turnOptions[f.key] = { model: 'new-override' }
+  assert.equal((await f.generate()).state, 'synced')
+  assert.deepEqual(f.calls.map(({ method, params }) => [method, params.model]), [
+    ['thread/start', 'source-model'], ['turn/start', 'source-model'], ['turn/start', 'new-override'],
+  ])
+  assert.deepEqual([...f.state.hiddenCodexThreads], ['codex:hidden'])
+  assert.deepEqual([...f.state.hiddenCodexTurns], ['codex:hidden-turn'])
+})
+
+test('Map requests explicitly send the backend default when the thread has no reported model', async context => {
+  const f = mapWorkerFixture(context, { listed: [{ model: 'first' }, { id: 'account-default', isDefault: true }] })
+  assert.equal((await f.generate()).state, 'synced')
+  assert.deepEqual(f.calls.map(({ method, params }) => [method, params.model]), [
+    ['model/list', undefined], ['thread/start', 'account-default'], ['turn/start', 'account-default'],
+  ])
+})
+
+test('Map does not submit conversation content with an unspecified model', async context => {
+  context.mock.method(console, 'warn', () => {})
+  const f = mapWorkerFixture(context, { listed: [{ model: 'not-default' }] })
+  const sync = await f.generate()
+  assert.equal(sync.state, 'error')
+  assert.match(sync.message, /\/model/)
+  assert.deepEqual(f.calls.map(call => call.method), ['model/list'])
+  f.state.turnOptions[f.key] = { model: 'explicit' }
+  assert.equal((await f.generate()).state, 'synced')
+  assert.deepEqual(f.calls.slice(1).map(call => call.params.model), ['explicit', 'explicit'])
 })

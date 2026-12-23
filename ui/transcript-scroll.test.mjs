@@ -215,12 +215,13 @@ test('right-rail layout mutations preserve a live anchor independently of sessio
 
 test('opening a file link from the transcript uses the live anchor transaction', () => {
   const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
-  const start = source.indexOf('async function handleTranscriptClick(')
-  const end = source.indexOf('\nfunction openActivityLog(', start)
+  const start = source.indexOf('async function openResourceLink(')
+  const end = source.indexOf('\nasync function openSessionResource(', start)
   const click = source.slice(start, end)
 
   assert.ok(start >= 0 && end > start)
-  assert.ok(click.indexOf("event.currentTarget === $('#transcript')") < click.indexOf('preserveTranscriptLayout('))
+  assert.ok(click.includes("if (link.closest('#transcript'))"))
+  assert.ok(click.indexOf("link.closest('#transcript')") < click.indexOf('preserveTranscriptLayout('))
   assert.ok(click.indexOf('preserveTranscriptLayout(') < click.indexOf('await opening'))
   assert.match(click, /preserveTranscriptLayout\(\(\) => \{ opening = openLinkedArtifact\(\) \}\)/u)
   assert.match(click, /else \{\s*await openLinkedArtifact\(\)\s*\}/u)

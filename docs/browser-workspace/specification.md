@@ -173,7 +173,7 @@ Browser Provider 只负责产生来源数据：URL、标题、选中文本。Com
     "allowHttp": true,
     "allowPrivateNetwork": false,
     "allowLocalhost": true,
-    "previewJavaScript": true,
+    "previewJavascript": true,
     "embeddedWidth": 720,
     "agent": {
       "enabled": false,
@@ -188,7 +188,8 @@ Browser Provider 只负责产生来源数据：URL、标题、选中文本。Com
 
 - `embeddedWidth`：480–2400 逻辑像素；
 - `restoreTabs`：字段为前向兼容保留，当前实现不恢复 Tab；
-- `previewJavaScript`：为未来 Project Preview Server 保留，当前远端 Browser 不读取该值；
+- `browser.enabled` 是旧版外部浏览器的配置。内嵌浏览器是否可用由桌面运行环境决定，与 `/studio/browser` 返回的状态一致。
+- 右键打开聊天中的本地 HTML 链接时，桌面版通过隔离的回环地址预览单文件快照，遵守 `allowHttp`、`allowLocalhost` 和 `previewJavascript`。最后一项决定是否允许内联脚本。预览不提供相邻文件。普通点击、无内嵌浏览器时的右键打开，以及其他本地文件都走文档阅读器。
 - `agent.*`：为 Phase 3 保留，当前不会启动 Playwright；
 - 缺失字段使用安全默认值；无效值拒绝加载，不能静默放宽权限。
 

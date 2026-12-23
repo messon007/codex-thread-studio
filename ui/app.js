@@ -4,7 +4,7 @@ import { createActiveCodexConnection } from './active-codex-connection.mjs'
 import { createOpenCodeProtocol } from './opencode-protocol.mjs'
 import { createSubmissionController } from './submission-controller.mjs'
 import { createBackgroundSessions } from './background-sessions.mjs'
-import { createSessionOperations } from './session-operations.mjs'
+import { createSessionOperations, findDeleteDependencies } from './session-operations.mjs'
 import { preferencesSnapshot as createPreferencesSnapshot } from './preferences-snapshot.mjs'
 import { createEnvironmentApplication } from './environment-application.mjs'
 import { installSelectedHistory, hydrateOpenCodeHistoryMetadata } from './history-installation.mjs'
@@ -25,7 +25,7 @@ import {
 } from './codex-native.mjs'
 import { createOpenCodeLoopGuard, mergeOpenCodeThreadTail, normalizeOpenCodeStatus, replayOpenCodeEventsAfterHistory } from './opencode-native.mjs'
 import { resolveModelDisplay } from './model-display.mjs'
-import { modelSupportsFast, resolveFastMode } from './service-tier.mjs'
+import { isFastTier, modelSupportsFast, resolveFastMode, SessionServiceTiers } from './service-tier.mjs'
 import { createTranscriptDom } from './transcript-dom.mjs'
 import {
   catalogListParams,
@@ -419,6 +419,7 @@ let environmentDialogProfile = null
 const environmentSecretRemovals = new Set()
 const appliedEnvironmentProfiles = new Set()
 const environmentApplyRequests = new Map()
+const sessionServiceTiers = new SessionServiceTiers()
 const environmentApplication = createEnvironmentApplication({
   applied: appliedEnvironmentProfiles,
   requests: environmentApplyRequests,
@@ -429,6 +430,7 @@ const environmentApplication = createEnvironmentApplication({
     })
     const result = await response.json().catch(() => null)
     if (!response.ok) throw new Error(result?.error?.message || `HTTP ${response.status}`)
+    sessionServiceTiers.observeResponse(params.backend, result)
     return result
   },
   compatibilityError: isHistoryPaginationCompatibilityError,
@@ -611,7 +613,7 @@ const sessionOperations = createSessionOperations(state, {
   scheduleStartedThreadCatalogConfirmation, threadForRef, closeNewThreadDialog, closeRenameThreadDialog,
   persistSessionTurnOptions, persistSessionPin, deletePersistedSessionState, discardComposerSessionState,
   invalidateThreadModel, sessionManagement, persistPreferences, loadThreads,
-  renderThreadList, renderWorkspace, renderTranscript, toast, showError,
+  renderThreadList, renderWorkspace, renderTranscript, toast, showError, showDeleteError,
   connectionReady: () => { $('#native-connection').textContent = t('Connected') },
 })
 const submissionController = createSubmissionController(state, {
@@ -2069,11 +2071,25 @@ function claimCodexLifecycleNotification(backend, message) {
 }
 
 function handleCodexLifecycleNotification(backend, message) {
+  if (message.method === 'thread/settings/updated') {
+    // The selected backend has its own ordered stream of responses and updates.
+    if (backend !== state.backend || !state.ready) updateSessionTier(backend, message.params)
+    return
+  }
   return backgroundSessions.handleCodexLifecycleNotification(backend, message)
 }
 
-function handleAppServerMessage(...args) {
-  return activeCodexConnection.handleAppServerMessage(...args)
+function updateSessionTier(backend, params) {
+  const key = sessionServiceTiers.observe(backend, params?.threadId, params?.threadSettings?.serviceTier)
+  if (key && key === composerModelContext().key) renderComposerState()
+}
+
+function handleAppServerMessage(message) {
+  if (message.method === 'thread/settings/updated') {
+    updateSessionTier(state.backend, message.params)
+    return
+  }
+  return activeCodexConnection.handleAppServerMessage(message)
 }
 
 async function resynchronizeSelectedThreadAfterLag(...args) {
@@ -2249,13 +2265,23 @@ function rpc(method, params = {}, timeoutMs = 30_000, supervised = false) {
   if (state.backend === 'opencode') return openCodeRpc(method, params, timeoutMs)
   if (!state.ready || state.socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error(t('{backend} App Server is not ready', { backend: currentBackend().name })))
   const id = ++state.requestId
-  return pendingRpcRequests.request(id, method, () => sendRaw({ id, method, params }), timeoutMs, t('{method} request timed out', { method }))
+  const request = pendingRpcRequests.request(id, method, () => sendRaw({ id, method, params }), timeoutMs, t('{method} request timed out', { method }))
+  return observeThreadResponse(state.backend, method, request)
+}
+
+function observeThreadResponse(backend, method, request) {
+  if (!['thread/start', 'thread/fork', 'thread/resume'].includes(method)) return request
+  return request.then(result => {
+    const key = sessionServiceTiers.observeResponse(backend, result)
+    if (key && key === composerModelContext().key) renderComposerState()
+    return result
+  })
 }
 
 async function dispatchBackendRpc(backend, method, params = {}, timeoutMs = 30_000, supervised = false) {
   if (!supervised && params.threadId) turnSupervision.humanAction({ backend, id: params.threadId }, method, params)
   if (backend === state.backend && state.ready) return rpc(method, params, timeoutMs, true)
-  if (isCodexBackend(backend)) return codexBackgroundRpc(backend, method, params, timeoutMs)
+  if (isCodexBackend(backend)) return observeThreadResponse(backend, method, codexBackgroundRpc(backend, method, params, timeoutMs))
   if (backend === 'opencode') {
     await ensureOpenCodeAvailable()
     return openCodeRpc(method, params, timeoutMs, { allowInactive: true })
@@ -2594,6 +2620,7 @@ function scheduleStartedThreadCatalogConfirmation(backend, threadId, delay = 800
 }
 
 function clearStartedThreadsForBackend(backend, reason) {
+  sessionServiceTiers.clearBackend(backend)
   startedSessionCatalog.clearBackend(backend, reason)
 }
 
@@ -5253,7 +5280,7 @@ async function handleTranscriptClick(event) {
     } catch (error) { showError(error) }
     return
   }
-  if (event.target.closest?.('[data-router-reply], [data-router-tool]')) {
+  if (event.target.closest?.('[data-router-reply], [data-router-tool], [data-router-retry-preview]')) {
     event.preventDefault()
     await threadRouter.handleAction(event.target)
     return
@@ -5942,7 +5969,7 @@ async function openModelCommand() {
       else delete options.effort
     }
     const selectedModel = models.find((model) => String(model.model || model.id || '') === options.model)
-    if (options.serviceTier === 'fast' && !modelSupportsFast(selectedModel)) options.serviceTier = 'default'
+    if (isFastTier(options.serviceTier) && !modelSupportsFast(selectedModel)) options.serviceTier = 'default'
     persistSessionTurnOptions(key).catch(showError)
     $('#command-dialog').close()
     renderComposerState()
@@ -5957,14 +5984,8 @@ async function toggleFastMode() {
   if (!isCodexBackend(context.ref.backend)) {
     throw new Error(t('Fast mode is available only for Codex App Server sessions.'))
   }
-  const models = await loadBackendModels({ refresh: true, backend: context.ref.backend })
-  const mode = resolveFastMode({
-    models,
-    overrideModel: context.options.model,
-    sessionModel: context.thread?.model,
-    overrideServiceTier: context.options.serviceTier,
-    sessionServiceTier: context.thread?.serviceTier,
-  })
+  await loadBackendModels({ refresh: true, backend: context.ref.backend })
+  const mode = sessionFastMode(context)
   if (!mode.supported) {
     throw new Error(t('Fast mode is not available for {model}.', { model: mode.model || context.descriptor.name }))
   }
@@ -6016,16 +6037,20 @@ function openPermissionsCommand() {
   }
 }
 
-function openStatusCommand() {
-  const thread = selectedThread()
-  const options = currentTurnOptions()
-  const fastMode = resolveFastMode({
-    models: state.backendModels[state.backend] || [],
+function sessionFastMode({ ref, key, thread, options }) {
+  return resolveFastMode({
+    models: state.backendModels[ref.backend] || [],
     overrideModel: options.model,
     sessionModel: thread?.model,
     overrideServiceTier: options.serviceTier,
-    sessionServiceTier: thread?.serviceTier,
+    sessionServiceTier: sessionServiceTiers.get(key) ?? thread?.serviceTier,
   })
+}
+
+function openStatusCommand() {
+  const thread = selectedThread()
+  const options = currentTurnOptions()
+  const fastMode = sessionFastMode({ ref: { backend: state.backend }, key: selectedStateKey(), thread, options })
   const rows = [
     ['Thread', thread?.name || thread?.id || '—'],
     ['Status', statusLabel(state.model.status)],
@@ -6234,13 +6259,7 @@ function renderComposerState() {
     models: state.backendModels[context.ref.backend] || [],
     fallback: `${descriptor.name} default`,
   })
-  const fastMode = resolveFastMode({
-    models: state.backendModels[context.ref.backend] || [],
-    overrideModel: options.model,
-    sessionModel: context.thread?.model,
-    overrideServiceTier: options.serviceTier,
-    sessionServiceTier: context.thread?.serviceTier,
-  })
+  const fastMode = sessionFastMode(context)
   $('#composer-model-backend').textContent = descriptor.tag
   $('#composer-model-name').textContent = display.label
   $('#composer-model-fast').classList.toggle('hidden', !fastMode.enabled)
@@ -6708,6 +6727,7 @@ function persistMessageQueue(key) {
 }
 
 function deletePersistedSessionState(key) {
+  sessionServiceTiers.delete(key)
   return sessionPersistence.remove(key)
 }
 
@@ -7336,11 +7356,123 @@ function normalizeAnnotationDrafts(value) {
   })
 }
 
+function copyIconButton(label, copy) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'icon-button error-copy'
+  button.title = label
+  button.setAttribute('aria-label', label)
+  button.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.75" y="2.75" width="8.5" height="10" rx="1.5"/><rect x="6.75" y="5.25" width="8.5" height="10" rx="1.5"/></svg>'
+  button.onclick = copy
+  return button
+}
+
+let deleteLookup
+function showDeleteError(backend, threadId, error) {
+  console.error(error)
+  reportClientError(error)
+  const dialog = $('#delete-error-dialog')
+  const message = error?.message || String(error)
+  const status = $('#delete-dependency-status')
+  const list = $('#delete-dependency-list')
+  deleteLookup?.abort()
+  const controller = deleteLookup = new AbortController()
+  const { signal } = controller
+  dialog.addEventListener('close', () => controller.abort(), { once: true, signal })
+  const copy = async text => {
+    let feedback
+    try {
+      await navigator.clipboard.writeText(text)
+      feedback = t('Copied')
+    } catch { feedback = t('Select the text to copy it manually.') }
+    if (!signal.aborted) $('#delete-copy-status').textContent = feedback
+  }
+  function row(id, label) {
+    const item = document.createElement('div')
+    item.className = 'delete-session-row'
+    const name = document.createElement('strong')
+    const value = document.createElement('span')
+    name.textContent = label
+    value.textContent = id
+    item.setAttribute('data-no-i18n', '')
+    item.append(name, value, copyIconButton(t('Copy session ID'), () => copy(id)))
+    return item
+  }
+  $('#delete-error-message').textContent = message
+  $('#delete-error-target').replaceChildren(row(threadId, t('Session ID')))
+  $('#delete-copy-status').textContent = ''
+  list.replaceChildren()
+  const blocked = isCodexBackend(backend) && /forked history|dependent fork|forked (?:thread|session)|saved side chat|attached thread/i.test(message)
+  $('#delete-dependencies').hidden = !blocked
+  $('#delete-dependencies h3').textContent = t('Dependent sessions')
+  status.textContent = t('Looking for dependent sessions…')
+  $('#copy-delete-error').onclick = () => copy([message, `${t('Session ID')}: ${threadId}`,
+    ...Array.from(list.children, item => `${item.firstChild.textContent}: ${item.children[1].textContent}`)].join('\n'))
+  dialog.showModal()
+  if (!blocked) return
+  const request = (method, params) => dispatchBackendRpc(backend, method, params, 8000)
+  void findDeleteDependencies(threadId, {
+    local: async () => {
+      const response = await gatewayFetch(`/studio/session-dependencies/${encodeURIComponent(backend)}/${encodeURIComponent(threadId)}`,
+        { signal, cache: 'no-store' })
+      return response.ok ? response.json() : null
+    },
+    attached: cursor => request('thread/list', { attachedToThreadId: threadId, modelProviders: [], limit: 100, cursor }),
+  }, signal).then(async ({ rows, partial }) => {
+    if (signal.aborted) return
+    if (!rows.size) {
+      status.textContent = t('Codex reported a dependency but Studio could not identify it.')
+      return
+    }
+    status.textContent = partial
+      ? t('Only some relationships could be checked. Verify these sessions before deleting anything.')
+      : t('If you want to delete these sessions, start at the top.')
+    if (backend === 'codex' && !partial) status.textContent += ' ' + t('For a hidden session, use codex delete <ID> in the same Codex profile.')
+    if (partial) $('#delete-dependencies h3').textContent = t('Related sessions')
+    for (const [id, name] of rows) list.append(row(id, name || (partial ? t('Session ID') : t('Forked session'))))
+    // Enrich only the first rows. IDs remain usable even if the backend cannot read a name.
+    for (const [index, [id, name]] of [...rows].slice(0, 20).entries()) {
+      if (signal.aborted) return
+      if (name) continue
+      const result = await request('thread/read', { threadId: id, includeTurns: false }).catch(() => null)
+      if (!signal.aborted && result?.thread?.id === id && result.thread.name) {
+        list.children[index].firstChild.textContent = result.thread.name
+      }
+    }
+  })
+}
+
 function toast(message, kind = 'info') {
   const element = document.createElement('div')
   element.className = `toast ${kind}`
-  element.textContent = t(message)
+  const text = t(message)
+  element.textContent = text
   $('#toast-region').appendChild(element)
-  setTimeout(() => element.remove(), 3200)
+  if (kind !== 'error') { setTimeout(() => element.remove(), 3200); return }
+  const body = document.createElement('span')
+  body.textContent = text
+  const button = copyIconButton(t('Copy error'), async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      button.textContent = '✓'
+      button.title = t('Copied')
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(body)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+    }
+  })
+  element.replaceChildren(body, button)
+  const dismiss = () => setTimeout(() => element.remove(), 8000)
+  let timer = dismiss()
+  for (const event of ['mouseenter', 'focusin']) element.addEventListener(event, () => clearTimeout(timer))
+  for (const event of ['mouseleave', 'focusout']) element.addEventListener(event, () => {
+    clearTimeout(timer)
+    queueMicrotask(() => {
+      clearTimeout(timer)
+      if (!element.matches(':hover, :focus-within')) timer = dismiss()
+    })
+  })
 }
 function showError(error) { console.error(error); reportClientError(error); toast(error?.message || String(error), 'error') }

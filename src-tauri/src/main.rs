@@ -4884,6 +4884,33 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn html_preview_uses_the_wsl_reader_for_wsl_workspaces() {
+        let mut state = secured_test_gateway(GatewaySecurity::disabled_for_tests());
+        state.embedded_browser = true;
+        // Exercise WSL validation before it needs a provisioned distribution.
+        let request = json!({"root": "/workspace", "path": format!("{}.html", "a".repeat(4096))});
+        let response = gateway_router(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/studio/browser/html")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes)
+            .contains("WSL file request exceeds its path/source budget"));
+    }
+
+    #[cfg(any(not(windows), feature = "windows-native"))]
     #[tokio::test]
     async fn html_preview_only_serves_an_isolated_authorized_snapshot_on_desktop() {
         let dir = tempfile::tempdir().unwrap();
@@ -4902,6 +4929,12 @@ mod tests {
                 .unwrap()
         };
         let mut state = secured_test_gateway(GatewaySecurity::disabled_for_tests());
+        // The fixture lives on the host filesystem, including on Windows.
+        #[cfg(windows)]
+        {
+            state.codex =
+                CodexAppServer::new("codex".to_string(), BackendRuntime::native(OsString::new()));
+        }
         let remote = gateway_router(state.clone())
             .oneshot(request("demo.HTM"))
             .await

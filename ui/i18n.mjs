@@ -983,6 +983,7 @@ const chinese = {
   'Model': '模型',
   'Loading models from App Server…': '正在从 App Server 读取模型…',
   'No models are available.': '没有可用模型。',
+  'Choose a model with /model before generating a Map.': '请先通过 /model 选择模型，再生成 Map。',
   'Default': '默认',
   'Use': '使用',
   'Permissions': '权限',

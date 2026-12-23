@@ -223,7 +223,7 @@ async function backOrCloseArtifact() {
     viewState:previous.viewState, readerPosition:previous.position, backStack:stack.slice(0,-1) })
 }
 
-async function openArtifact(file, { allowDetachedRoot = false, returnTool = '', viewState = null, discardUnsaved = false, backStack = [], readerPosition = null } = {}) {
+async function openArtifact(file, { allowDetachedRoot = false, returnTool = '', viewState = null, discardUnsaved = false, backStack = [], readerPosition = null, line } = {}) {
   if (largeMarkdownHost?.busy) return
   if (largeMarkdownHost?.dirty && state.artifact) state.artifact.dirty = true
   const thread = selectedThread()
@@ -249,6 +249,7 @@ async function openArtifact(file, { allowDetachedRoot = false, returnTool = '', 
   }
   if (!discardUnsaved && state.artifact?.dirty && state.artifact.root === root && state.artifact.path === path) {
     activateRightWorkspace('document')
+    if (line) await jumpArtifactToLine(line)
     return
   }
   if (!discardUnsaved && state.artifact?.dirty && (state.artifact.root !== root || state.artifact.path !== path)) {
@@ -326,6 +327,12 @@ async function openArtifact(file, { allowDetachedRoot = false, returnTool = '', 
     state.artifact = { ...state.artifact, loading: false, error: error?.message || String(error) }
     renderArtifact()
     throw error
+  }
+  // The reader may still be starting when another link replaces this file.
+  // A failed jump on the current file must leave the document readable.
+  if (line && state.artifact?.requestId === requestId) {
+    try { await jumpArtifactToLine(line) }
+    catch (error) { if (state.artifact?.requestId === requestId) throw error }
   }
 }
 
@@ -519,10 +526,7 @@ function renderArtifact() {
       readerUrl.searchParams.set('notes', 'host')
       readerUrl.searchParams.set('selectionMenu', 'host')
       largeMarkdownFrame.src = readerUrl.href
-      largeMarkdownFrame.addEventListener('load', () => {
-        syncLargeMarkdownTheme()
-        if (state.artifact === file && file.readerLine) largeMarkdownHost?.navigateLine(file.readerLine).catch(showError)
-      })
+      largeMarkdownFrame.addEventListener('load', syncLargeMarkdownTheme)
       content.replaceChildren(largeMarkdownFrame)
       const commentSelection = selection => ({ quote: selection.quote, copyText: selection.copyText, itemId: null, turnId: null,
         source: selection.location?.kind === 'epub' ? epubCommentSource({ root: file.root, filePath: file.path,
@@ -795,7 +799,6 @@ function formatFileSize(value) {
   async function jumpArtifactToLine(line) {
     if (!state.artifact || !Number.isSafeInteger(Number(line)) || Number(line) < 1) return
     const file = state.artifact
-    file.readerLine = Number(line)
     const host = largeMarkdownHost
     if (host) {
       await host.ready

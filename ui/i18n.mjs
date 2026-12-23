@@ -185,6 +185,7 @@ const chinese = {
   'Submit': '提交',
   'is waiting for your input': '正在等待你的输入',
   'Open link': '打开链接',
+  'This link cannot be opened in Studio.': 'Studio 无法打开此链接。',
   'Completed': '已完成',
   'Other…': '其他…',
   'Enter a response…': '请输入…',

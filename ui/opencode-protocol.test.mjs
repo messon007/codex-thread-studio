@@ -14,6 +14,20 @@ function fixture(handle) {
 }
 const json = (value, options = {}) => new Response(JSON.stringify(value), options)
 
+test('OpenCode keeps a pasted image between the surrounding text parts', async () => {
+  let parts
+  const f = fixture((path, request) => {
+    if (path.includes('prompt_async')) {
+      parts = JSON.parse(request.body).parts
+      return new Response(null, { status: 204 })
+    }
+    return json(parts ? [{ info: { id: 'msg_server', role: 'user' }, parts }] : [])
+  })
+  const input = [{ type: 'text', text: 'before' }, { type: 'image', url: 'data:image/png;base64,AAAA' }, { type: 'text', text: 'after' }]
+  await f.protocol.openCodeRpc('turn/start', { threadId: 'a', input })
+  assert.deepEqual(parts.map(p => p.text || p.url), ['before', input[1].url, 'after'])
+})
+
 test('OpenCode send reads the server ID without injecting a client message ID', async () => {
   let accepted = false
   const f = fixture((path, request) => {

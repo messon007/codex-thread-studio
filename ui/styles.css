@@ -459,8 +459,8 @@ body.resizing-table-column, body.resizing-table-column * { cursor: col-resize !i
 .composer.shell-mode:focus-within { border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft), 0 8px 28px rgb(20 35 43 / 8%); }
 .composer.image-drop-active { border-color: var(--brand); background: color-mix(in srgb, var(--brand-soft) 42%, var(--panel)); box-shadow: 0 0 0 3px var(--brand-soft), 0 8px 28px rgb(20 35 43 / 8%); }
 .composer textarea { width: 100%; max-height: 180px; resize: vertical; padding: 4px 6px; border: 0; outline: 0; background: transparent; color: var(--text); font-family: var(--content-font-family); font-size: var(--content-font-size); font-weight: var(--content-font-weight); line-height: 1.55; }
-.composer-images { margin: 0 0 7px; padding: 2px; display: flex; gap: 7px; overflow-x: auto; scrollbar-width: thin; }
-.composer-image { width: 72px; height: 58px; position: relative; flex: 0 0 auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
+.composer-images { margin: 0 0 7px; padding: 2px 6px; display: flex; gap: 7px; overflow-x: auto; scrollbar-width: thin; }
+.composer-image { margin: 0; width: 72px; height: 58px; position: relative; flex: 0 0 auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
 .composer-image img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .composer-image button { box-sizing: border-box; width: 22px; height: 22px; padding: 0; position: absolute; top: 3px; right: 3px; display: grid; place-items: center; border: 0; border-radius: 5px; background: rgb(20 27 31 / 76%); color: #fff; cursor: pointer; }
 .composer-image button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; pointer-events: none; }

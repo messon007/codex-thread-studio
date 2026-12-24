@@ -175,6 +175,14 @@ test('Router keeps image attachments with the routing request', async () => {
   for (const timer of state.routerRuntime.monitors.values()) clearTimeout(timer)
 })
 
+test('Router expands draft markers in place before calling the controller backend', async () => {
+  const { calls, controller, state } = controllerFixture()
+  const image = { type: 'image', url: 'data:image/png;base64,AAAA' }
+  await controller.startTurn('a[Image #1]b', [{ ...image, marker: '[Image #1]', offset: 1 }])
+  assert.deepEqual(calls[1].input, [{ type: 'text', text: 'a' }, image, { type: 'text', text: 'b' }])
+  for (const timer of state.routerRuntime.monitors.values()) clearTimeout(timer)
+})
+
 test('Router acknowledgement stays bound to its original model across a session switch', async () => {
   let releaseRefresh
   let markRefreshStarted

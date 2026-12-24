@@ -4,7 +4,7 @@ import type { SessionRef } from './backend-types.mjs'
 import { runHiddenUtilitySession } from './hidden-utility-session.mjs'
 import { randomContinuePrompt } from './composer-tools.mjs'
 import { CONTINUATION_DRAFT_INSTRUCTIONS, CONTINUATION_DRAFT_SCHEMA, continuationDraftInput, continuationDraftTurnState } from './continuation-draft.mjs'
-import { composerImageInputs } from './composer-images.mjs'
+import { composerImageInputs, locateQueuedImages } from './composer-images.mjs'
 import { isMissingActiveTurnError } from './codex-native.mjs'
 
 export interface ComposerActionsState extends SubmissionState, HiddenUtilityState {
@@ -183,7 +183,7 @@ async function queueComposerMessage() {
     return
   }
   const pendingImages = state.pendingImages[key] || []
-  const imageInputs = composerImageInputs(pendingImages)
+  const imageInputs = composerImageInputs(pendingImages, input.value)
   const skillInputs = [...(state.pendingSkills[key] || [])]
   const fileInputs = [...(state.pendingFiles[key] || [])]
   if (!text && !skillInputs.length && !fileInputs.length && !imageInputs.length) return
@@ -226,7 +226,9 @@ function openQueuedMessageEditor(id: string) {
   editingQueuedMessage = { key, id }
   $('#edit-queued-message-text').value = message.text
   const attachmentCount = message.input.filter((entry) => entry.type !== 'text').length
-  $('#edit-queued-message-note').textContent = attachmentCount ? t('{count} attachments will be kept.', { count: attachmentCount }) : ''
+  $('#edit-queued-message-note').textContent = message.input.some(entry => entry.type === 'image' && entry.marker)
+    ? t('Move an image marker to reposition it. Delete the marker to remove the image.')
+    : attachmentCount ? t('{count} attachments will be kept.', { count: attachmentCount }) : ''
   $('#edit-queued-message-note').classList.toggle('hidden', !attachmentCount)
   $('#edit-queued-message-dialog').showModal()
   setTimeout(() => $('#edit-queued-message-text').focus(), 30)
@@ -247,8 +249,10 @@ async function saveEditedQueuedMessage(event: { preventDefault(): void }) {
   if (!text && !message.input.length) return
   const previousText = message.text
   const previousInput = message.input
+  const edited = locateQueuedImages(text, message.input.filter(entry => entry.type !== 'text'))
+  if (!text && !edited.length) return
   message.text = text
-  message.input = message.input.filter((entry) => entry.type !== 'text')
+  message.input = edited
   try {
     await persistMessageQueue(key)
     closeQueuedMessageEditor()

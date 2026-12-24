@@ -48,6 +48,26 @@ test('supervision holds independent Queue items even while the native turn is id
   assert.equal(f.state.messageQueues['codex:thread'].length, 1)
 })
 
+test('Send, Steer and queue dispatch expand image positions without leaking draft metadata', async () => {
+  const image = { type: 'image', url: 'data:image/png;base64,AAAA' }
+  const draft = '甲[Image #1]乙'
+  for (const mode of ['send', 'steer', 'queue']) {
+    const f = fixture()
+    const attached = { ...image, marker: '[Image #1]', offset: 1 }
+    if (mode === 'queue') {
+      f.state.messageQueues['codex:a'] = [{ id: 'q', text: draft, input: [attached], createdAt: 1 }]
+      await f.controller.runNextQueuedMessage({ backend: 'codex', id: 'a' })
+    } else {
+      if (mode === 'steer') f.state.model.activeTurnId = 'active'
+      f.state.pendingImages['codex:a'] = [attached]
+      f.input.value = draft
+      await f.controller.sendComposer(event)
+    }
+    const request = f.calls.find(call => Array.isArray(call) && call.at(-1)?.input)
+    assert.deepEqual(request.at(-1).input, [{ type: 'text', text: '甲' }, image, { type: 'text', text: '乙' }])
+  }
+})
+
 test('normal send prepares once, binds cwd/model and reconciles optimistic input', async () => {
   const f = fixture()
   assert.equal(await f.controller.sendComposer(event), true)
@@ -59,6 +79,19 @@ test('normal send prepares once, binds cwd/model and reconciles optimistic input
   assert.equal(f.state.model.turns.length, 1)
   assert.equal(f.state.model.turns[0].id, 'turn')
   assert.equal(f.input.value, '')
+})
+
+test('rejected image send restores untrimmed marker positions and its matching attachment', async () => {
+  const f = fixture()
+  const draft = '  文[Image #1]图'
+  const image = { marker: '[Image #1]', offset: 3, url: 'data:image/png;base64,AAAA' }
+  f.input.value = draft
+  f.state.pendingImages['codex:a'] = [image]
+  f.services.dispatchBackendRpc = async () => { throw Error('rejected') }
+  const controller = createSubmissionController(f.state, f.services)
+  assert.equal(await controller.sendComposer(event), false)
+  assert.equal(f.input.value, draft)
+  assert.deepEqual(f.state.pendingImages['codex:a'], [image])
 })
 
 test('rejected send restores the draft but does not overwrite newly typed text', async () => {

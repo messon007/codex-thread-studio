@@ -263,12 +263,19 @@ export function createOpenCodeProtocol(state, services) {
                     throw new Error(t('OpenCode completed the command but did not return its user message ID.'));
                 return { turn };
             }
-            const imageParts = (params.input || []).map(openCodeImagePart).filter(Boolean);
-            const parts = [
-                ...(text ? [{ type: 'text', text }] : []),
-                ...(params.input || []).filter((item) => item?.type === 'file').map(openCodeFilePart),
-                ...imageParts,
-            ];
+            const parts = [];
+            let imageIndex = 0;
+            for (const item of params.input || []) {
+                if (item?.type === 'text' && item.text)
+                    parts.push({ type: 'text', text: item.text });
+                if (item?.type === 'file')
+                    parts.push(openCodeFilePart(item));
+                if (item?.type === 'image') {
+                    const part = openCodeImagePart(item, imageIndex++);
+                    if (part)
+                        parts.push(part);
+                }
+            }
             const baselineIds = await openCodeUserMessageBaseline(params.threadId, directory, fetchOptions);
             await openCodeFetch(withDirectory(`/session/${encodeURIComponent(String(params.threadId))}/prompt_async`, directory), {
                 method: 'POST',

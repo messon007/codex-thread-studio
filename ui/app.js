@@ -21,7 +21,6 @@ import {
   resolveCodexApproval,
   resolveCodexInteraction,
   settleMissingActiveTurn,
-  textFromUserContent,
 } from './codex-native.mjs'
 import { createOpenCodeLoopGuard, mergeOpenCodeThreadTail, normalizeOpenCodeStatus, replayOpenCodeEventsAfterHistory } from './opencode-native.mjs'
 import { resolveModelDisplay } from './model-display.mjs'
@@ -53,7 +52,7 @@ import {
   isSupportedBackend,
 } from './backends.mjs'
 import { composerReferenceInput, pluginReferences, composerTrigger, createComposerDraftStore, fuzzyFileLabel, matchingSkills, matchingSlashCommands, replaceComposerTrigger, reviewableFileKind, selectedFileReference, selectedSkillReference, shellCommandFromComposer, transcriptUpdateKind } from './composer-tools.mjs'
-import { MAX_COMPOSER_IMAGES, MAX_COMPOSER_IMAGE_TOTAL_BYTES, formatImageSize, prepareComposerImage, userImagesFromContent } from './composer-images.mjs'
+import { MAX_COMPOSER_IMAGES, MAX_COMPOSER_IMAGE_TOTAL_BYTES, formatImageSize, imageEditRange, insertComposerImages, pastedComposerImages, prepareComposerImage, rebaseImagePositions, userImagesFromContent } from './composer-images.mjs'
 import {
   resolveMarkdownFileLink,
 } from './document-review.mjs'
@@ -399,6 +398,8 @@ const codexBackendsNeedingRestartRecovery = new Set()
 const transcriptScrollFollower = createTranscriptScrollFollower()
 const transcriptContentObserver = createTranscriptContentObserver({ onResize: handleTranscriptContentResize })
 const composerDrafts = createComposerDraftStore()
+const composerImageReads = new Map()
+let composerEditStart
 const transcriptPresentationCache = new TranscriptPresentationCache({ visibleTurns: 30 })
 const markdownRenderCache = new Map()
 const MAX_MARKDOWN_RENDER_CACHE_BYTES = 24 * 1024 * 1024
@@ -1070,13 +1071,14 @@ function bindUI() {
   })
   $('#retry-native').addEventListener('click', connectBackend)
   $('#composer-form').addEventListener('submit', sendComposer)
+  $('#composer-input').addEventListener('beforeinput', handleComposerBeforeInput)
   $('#composer-input').addEventListener('input', handleComposerInput)
   $('#composer-input').addEventListener('keydown', handleComposerKeydown)
   $('#composer-add-image').addEventListener('click', () => $('#composer-image-input').click())
   $('#composer-tools').addEventListener('toggle', renderComposerTools)
   $('#composer-tools-content').addEventListener('click', handleTranscriptClick)
   $('#composer-image-input').addEventListener('change', (event) => {
-    addComposerImages(event.target.files).catch(showError)
+    addComposerImages([...event.target.files]).catch(showError)
     event.target.value = ''
   })
   $('#composer-input').addEventListener('paste', handleComposerImagePaste)
@@ -3789,6 +3791,7 @@ function syncComposerDraft() {
 
 function setComposerDraftValue(key, value) {
   const normalized = String(value || '')
+  updateComposerImagePositions(key, normalized)
   composerDrafts.update(key, normalized)
   if (key !== selectedStateKey()) return
   const input = $('#composer-input')
@@ -3806,6 +3809,7 @@ function discardComposerSessionState(backend, threadId) {
   delete state.pendingSkills[key]
   delete state.pendingFiles[key]
   delete state.pendingImages[key]
+  composerImageReads.delete(key)
 }
 
 function captureOpeningMessage() {
@@ -5020,9 +5024,7 @@ function renderItem(item, turnId, { forkable = false, sourceRef = null } = {}) {
   const type = item?.type || 'unknown'
   const attrs = `data-turn-id="${escapeHtml(turnId || '')}" data-item-id="${escapeHtml(item?.id || '')}"`
   if (type === 'userMessage') {
-    const text = textFromUserContent(item.content)
-    const images = renderUserMessageImages(item.content)
-    return `<div class="message user" ${attrs}><span class="message-track-mark user-track-mark" aria-hidden="true">${conversationTrackIcon('question')}</span><div class="message-content">${images}${text ? `<div>${escapeHtml(text)}</div>` : (!images ? escapeHtml(t('(non-text input)')) : '')}</div></div>`
+    return `<div class="message user" ${attrs}><span class="message-track-mark user-track-mark" aria-hidden="true">${conversationTrackIcon('question')}</span><div class="message-content">${renderUserMessageContent(item.content)}</div></div>`
   }
   if (type === 'agentMessage' || type === 'plan') {
     const favorite = reviewNotes.favoriteForSource(sourceRef?.backend || state.backend, sourceRef?.id || state.selectedId, turnId, item.id)
@@ -5059,6 +5061,22 @@ function renderItem(item, turnId, { forkable = false, sourceRef = null } = {}) {
   }
   if (type === 'contextCompaction') return `<div class="reasoning" ${attrs}>Codex compacted earlier conversation context.</div>`
   return `<article class="item-card" ${attrs}><header><span>${escapeHtml(type)}</span></header><pre>${escapeHtml(valueText(item))}</pre></article>`
+}
+
+function renderUserMessageContent(content) {
+  const blocks = []
+  let images = []
+  for (const part of Array.isArray(content) ? content : []) {
+    if (part?.type === 'image' || part?.type === 'localImage') images.push(part)
+    if (part?.type !== 'text' || !part.text) continue
+    if (images.length) {
+      blocks.push(renderUserMessageImages(images))
+      images = []
+    }
+    blocks.push(`<div>${escapeHtml(part.text)}</div>`)
+  }
+  if (images.length) blocks.push(renderUserMessageImages(images))
+  return blocks.join('') || escapeHtml(t('(non-text input)'))
 }
 
 function renderUserMessageImages(content) {
@@ -5682,8 +5700,34 @@ async function answerApproval(id, decision) {
   renderTranscript()
 }
 
+function selectComposerEditRange(input, action) {
+  const images = state.pendingImages[selectedStateKey()] || []
+  const { start, end } = imageEditRange(images, input.selectionStart, input.selectionEnd, action)
+  if (start !== input.selectionStart || end !== input.selectionEnd) input.setSelectionRange(start, end)
+  return start
+}
+
+function handleComposerBeforeInput(event) {
+  composerEditStart = selectComposerEditRange(event.target, event.inputType)
+}
+
+function updateComposerImagePositions(key, value, editStart) {
+  const before = composerDrafts.value(key)
+  const images = state.pendingImages[key]
+  if (images?.length) state.pendingImages[key] = rebaseImagePositions(images, before, value, editStart)
+  const reads = composerImageReads.get(key)
+  if (!reads?.length || before === value) return
+  let start = 0
+  while (start < (editStart ?? before.length) && start < before.length && before[start] === value[start]) start++
+  for (const read of reads) {
+    if (read.at > start) read.at = Math.max(start, read.at + value.length - before.length)
+  }
+}
+
 function handleComposerInput() {
   const input = $('#composer-input')
+  updateComposerImagePositions(selectedStateKey(), input.value, composerEditStart)
+  composerEditStart = undefined
   composerDrafts.update(selectedStateKey(), input.value)
   renderComposerState()
   if (shellCommandFromComposer(input.value) !== null) {
@@ -5727,6 +5771,14 @@ function handleComposerInput() {
 
 function handleComposerKeydown(event) {
   if (event.isComposing) return
+  // WebKit snapshots the edit range before firing beforeinput. Expand it now
+  // so native deletion and replacement cannot leave a partial image label.
+  if (event.key === 'Backspace' || event.key === 'Delete') {
+    selectComposerEditRange(event.target, event.key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward')
+  } else if ((!event.ctrlKey && !event.metaKey && event.key.length === 1)
+    || (event.key === 'Enter' && event.shiftKey)) {
+    selectComposerEditRange(event.target, 'insertText')
+  }
   if (event.key === 'Enter' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
     event.preventDefault()
     handleContinueAction()
@@ -6356,6 +6408,7 @@ function renderComposerState() {
   $('#interrupt-turn').classList.toggle('hidden', !active)
   $('#interrupt-turn').disabled = !state.ready || awaitingTurnIdentity
   $('#queue-message').classList.toggle('hidden', !queueAvailable)
+  $('#queue-message').disabled = composerImageReads.has(key)
   $('#queue-message').textContent = queue.length >= state.queueDepth ? `${t('Queue')} (${queue.length}/${state.queueDepth})` : t('Queue')
   $('#continue-thread').classList.toggle('hidden', !continueAvailable)
   $('#continue-thread').textContent = draftingContinuation ? t('Drafting…') : t('Continue')
@@ -6369,7 +6422,7 @@ function renderComposerState() {
   $('#delete-thread').disabled = active
   $('#send-message').textContent = shellMode ? t('Run') : isRouterThread() ? t('Route') : active && isCodexBackend(state.backend) ? 'Steer' : 'Send'
   $('#send-message').classList.toggle('hidden', active && state.backend === 'opencode')
-  $('#send-message').disabled = !state.ready || !state.selectedId || awaitingTurnIdentity || (active && (state.backend === 'opencode' || isRouterThread())) || (shellMode && (active || !shellCommand))
+  $('#send-message').disabled = !state.ready || !state.selectedId || composerImageReads.has(key) || awaitingTurnIdentity || (active && (state.backend === 'opencode' || isRouterThread())) || (shellMode && (active || !shellCommand))
   $('#composer-add-image').disabled = !state.ready || !state.selectedId || (active && state.backend === 'opencode')
   renderMessageQueue()
   if (queue.length && !active && !state.pausedMessageQueues.has(selectedStateKey()) && !state.runningMessageQueues.has(selectedStateKey())) {
@@ -6433,6 +6486,7 @@ function renderMessageQueue() {
 }
 
 async function queueComposerMessage(...args) {
+  if (composerImageReads.has(selectedStateKey())) return
   return composerActions.queueComposerMessage(...args)
 }
 
@@ -6474,17 +6528,37 @@ function renderComposerImages() {
   container.innerHTML = images.map((image) => `<figure class="composer-image" title="${escapeHtml(`${image.name} · ${formatImageSize(image.size)}`)}">
     <img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.name)}" />
     <button type="button" data-remove-composer-image="${escapeHtml(image.id)}" title="${t('Remove image')}" aria-label="${t('Remove image')}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10m0-10-10 10" /></svg></button>
-    <small>${escapeHtml(image.name)}</small>
+    <small>${escapeHtml(image.marker || image.name)}</small>
   </figure>`).join('')
 }
 
-async function addComposerImages(fileList) {
-  if (!state.selectedId) return
+async function addComposerImages(source) {
+  const key = selectedStateKey()
+  if (!key) return
+  const reads = composerImageReads.get(key) || []
+  const previous = reads.at(-1)?.done
+  const read = { at: $('#composer-input').selectionEnd }
+  // Start clipboard access during paste, but commit reads in gesture order.
+  read.done = Promise.all([source, previous?.catch(() => {})]).then(([files]) => {
+    if (composerImageReads.get(key) === reads && selectedStateKey() === key) return attachComposerImages(key, files, read)
+  })
+  reads.push(read)
+  composerImageReads.set(key, reads)
+  renderComposerState()
+  try {
+    await read.done
+  } finally {
+    reads.splice(reads.indexOf(read), 1)
+    if (!reads.length && composerImageReads.get(key) === reads) composerImageReads.delete(key)
+    if (selectedStateKey() === key) renderComposerState()
+  }
+}
+
+async function attachComposerImages(key, fileList, read) {
   const files = [...(fileList || [])].filter((file) =>
     file?.type?.startsWith('image/') || !file?.type || /\.(?:png|jpe?g|webp|gif)$/iu.test(String(file?.name || '')),
   )
   if (!files.length) return
-  const key = selectedStateKey()
   const current = state.pendingImages[key] ||= []
   const available = MAX_COMPOSER_IMAGES - current.length
   if (available <= 0) throw new Error(t('You can attach up to {count} images.', { count: MAX_COMPOSER_IMAGES }))
@@ -6503,32 +6577,43 @@ async function addComposerImages(fileList) {
       throw new Error(t(error.message))
     }
   }
-  if (selectedStateKey() !== key) return
-  const destination = state.pendingImages[key] ||= []
-  const remaining = Math.max(0, MAX_COMPOSER_IMAGES - destination.length)
-  if (prepared.length > remaining) toast(t('Only the first {count} images were attached.', { count: remaining }), 'warning')
-  let destinationBytes = destination.reduce((total, image) => total + Number(image.size || 0), 0)
-  const accepted = prepared.slice(0, remaining).filter((image) => {
-    if (destinationBytes + image.size > MAX_COMPOSER_IMAGE_TOTAL_BYTES) return false
-    destinationBytes += image.size
-    return true
-  })
-  if (accepted.length < Math.min(prepared.length, remaining)) throw new Error(t('Image attachments must be 20 MiB or smaller in total.'))
-  destination.push(...accepted)
-  renderComposerState()
+  const reads = composerImageReads.get(key)
+  if (selectedStateKey() !== key || !reads?.includes(read) || !prepared.length) return
+  const input = $('#composer-input')
+  const { at, insertion, images } = insertComposerImages(input.value, read.at, state.pendingImages[key] || [], prepared)
+  input.setRangeText(insertion, at, at, input.selectionEnd === at ? 'end' : 'preserve')
+  for (const next of reads) if (next.at >= at) next.at += insertion.length
+  state.pendingImages[key] = images
+  composerDrafts.update(key, input.value)
+  hideComposerMenu()
+  input.focus({ preventScroll: true })
 }
 
 function removeComposerImage(event) {
   const button = event.target.closest('[data-remove-composer-image]')
   if (!button) return
   const key = selectedStateKey()
-  state.pendingImages[key] = (state.pendingImages[key] || []).filter((image) => image.id !== button.dataset.removeComposerImage)
+  const image = state.pendingImages[key]?.find(image => image.id === button.dataset.removeComposerImage)
+  if (!image) return
+  const input = $('#composer-input')
+  if (image.marker && input.value.startsWith(image.marker, image.offset)) {
+    input.setRangeText('', image.offset, image.offset + image.marker.length, 'preserve')
+    updateComposerImagePositions(key, input.value, image.offset)
+    composerDrafts.update(key, input.value)
+  }
+  state.pendingImages[key] = state.pendingImages[key].filter(entry => entry.id !== image.id)
   renderComposerState()
+  input.focus({ preventScroll: true })
 }
 
 function handleComposerImagePaste(event) {
-  const files = [...(event.clipboardData?.files || [])].filter((file) => file.type?.startsWith('image/'))
-  if (files.length) addComposerImages(files).catch(showError)
+  const key = selectedStateKey()
+  if (!key || event.defaultPrevented) return
+  const files = pastedComposerImages(event, navigator.clipboard).catch(() => {
+    if (selectedStateKey() === key) toast(t('Could not read the clipboard image. Try attaching the image file.'), 'error')
+    return []
+  })
+  if (event.defaultPrevented) addComposerImages(files).catch(showError)
 }
 
 function handleComposerImageDrag(event) {
@@ -6545,7 +6630,7 @@ function handleComposerImageDragLeave(event) {
 function handleComposerImageDrop(event) {
   event.preventDefault()
   event.currentTarget.classList.remove('image-drop-active')
-  addComposerImages(event.dataTransfer?.files).catch(showError)
+  addComposerImages([...(event.dataTransfer?.files || [])]).catch(showError)
 }
 
 async function prepareComposerTurn(ref) {
@@ -6593,6 +6678,10 @@ async function runNextQueuedMessage(ref) {
 }
 
 async function sendComposer(event) {
+  if (composerImageReads.has(selectedStateKey())) {
+    event.preventDefault()
+    return false
+  }
   return submissionController.sendComposer(event)
 }
 

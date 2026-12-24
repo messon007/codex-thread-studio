@@ -1,5 +1,6 @@
 import { backendDescriptor, isCodexBackend } from './backends.mjs'
 import { t } from './i18n.mjs'
+import { locateQueuedImages, orderedComposerInput } from './composer-images.mjs'
 import { isSessionDirectoryHidden } from './thread-catalog.mjs'
 import { RouterTurnCoordinator } from './router-coordination.mjs'
 import { markTranscriptModelChanged } from './model-revision.mjs'
@@ -403,7 +404,7 @@ export function createThreadRouterController({
     const responseContext = recentResponseContext(controller.key)
     const developerInstructions = routerDeveloperInstructions(candidates) + responseContext
     const imageInputs = (Array.isArray(attachments) ? attachments : []).filter((item) => item?.type === 'image' || item?.type === 'localImage')
-    const controllerInput = [...(text ? [{ type: 'text', text }] : []), ...imageInputs]
+    const controllerInput = orderedComposerInput(text, imageInputs)
     await dispatch.prepareTurn(controller)
     const result = await dispatch.startTurn(controller, controllerInput, {
       ...(isCodexBackend(controller.backend)
@@ -461,10 +462,11 @@ export function createThreadRouterController({
         runtime.targetModels.set(targetRef.key, targetModel)
         if (targetModel.activeTurnId) throw new Error(t('“{title}” is running and cannot accept a new request yet.', { title: threadTitle(target) }))
         await saveDispatch(key)
-        const result = await dispatch.startTurn(targetRef, [
-          { type: 'text', text: decision.forwardedPrompt },
-          ...(pending.attachments || []),
-        ], { turnOptions: targetTurnOptions(targetRef) })
+        // A routing decision may rewrite the prompt and omit the original markers.
+        const images = locateQueuedImages(decision.forwardedPrompt, pending.attachments || [], true)
+        const result = await dispatch.startTurn(targetRef,
+          orderedComposerInput(decision.forwardedPrompt, images),
+          { turnOptions: targetTurnOptions(targetRef) })
         if (!result?.turn) throw new Error(t('The target session could not start a new turn.'))
         applyNotification(targetModel, { method: 'turn/started', params: { threadId: targetRef.id, turn: result.turn } })
         cacheThreadModel(targetRef.backend, targetRef.id, targetModel)

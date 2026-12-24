@@ -1,10 +1,39 @@
-import type { ReadableImageFile, ImageInput, ComposerImage } from './composer-image-types.mjs'
+import type { ReadableImageFile, ImageInput, ComposerImage, ImagePosition } from './composer-image-types.mjs'
 
 export const MAX_COMPOSER_IMAGES = 4
 export const MAX_COMPOSER_IMAGE_BYTES = 10 * 1024 * 1024
 export const MAX_COMPOSER_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024
 
 const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+export async function pastedComposerImages(event: ClipboardEvent, clipboard: Pick<Clipboard, 'read'> | undefined): Promise<Blob[]> {
+  const data = event.clipboardData
+  if (!data || event.defaultPrevented) return []
+  const files = Array.from(data.files).filter(file => file.type.startsWith('image/'))
+  if (!files.length) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (files.length) {
+    event.preventDefault()
+    return files
+  }
+
+  // WebKitGTK exposes screenshots as an empty paste event on textareas.
+  // Read during the user gesture only. Leave normal text and file pastes alone.
+  if (!event.isTrusted || data.types.length || data.items.length || data.files.length || !clipboard?.read) return []
+  event.preventDefault()
+  const images: Blob[] = []
+  for (const item of await clipboard.read()) {
+    const type = item.types.find(type => SUPPORTED_IMAGE_MIMES.has(type))
+    if (type) images.push(await item.getType(type))
+    if (images.length === MAX_COMPOSER_IMAGES) break
+  }
+  return images
+}
 
 export function detectComposerImageMime(value: Uint8Array | ArrayBuffer | ArrayLike<number> | null) {
   const bytes = value instanceof Uint8Array ? value : new Uint8Array(value || [])
@@ -32,10 +61,107 @@ export async function prepareComposerImage(file: ReadableImageFile, id = randomI
   }
 }
 
-export function composerImageInputs(images: readonly ImageInput[] | null | undefined) {
-  return (Array.isArray(images) ? images : [])
+// Offsets use textarea UTF-16 positions. Only a marker bound to a real attachment
+// represents an image; typing or copying its label must not attach a second one.
+function positioned(image: ImageInput): image is ImageInput & ImagePosition {
+  return typeof image.marker === 'string' && /^\[Image #[1-9]\d*\]$/u.test(image.marker)
+    && typeof image.offset === 'number' && Number.isSafeInteger(image.offset) && image.offset >= 0
+}
+
+export function imageEditRange(images: readonly ComposerImage[], start: number, end: number, action = '') {
+  for (const image of images) {
+    if (!positioned(image)) continue
+    const left = image.offset
+    const right = left + image.marker.length
+    if (start === end && !action.startsWith('delete')) {
+      if (start > left && start < right) start = end = right
+    } else if ((start < right && end > left)
+      || (start === end && ((action.endsWith('Backward') && start === right)
+        || (action.endsWith('Forward') && end === left)))) {
+      start = Math.min(start, left)
+      end = Math.max(end, right)
+    }
+  }
+  return { start, end }
+}
+
+export function rebaseImagePositions(images: readonly ComposerImage[], before: string, after: string, editStart = before.length) {
+  if (before === after || !images.length) return images.slice()
+  let prefix = 0
+  while (prefix < editStart && prefix < before.length && before[prefix] === after[prefix]) prefix++
+  const delta = after.length - before.length
+  return images.flatMap(image => {
+    if (!positioned(image)) return [image]
+    if (image.offset + image.marker.length <= prefix) return [image]
+    const offset = image.offset + delta
+    return offset >= prefix && after.startsWith(image.marker, offset) ? [{ ...image, offset }] : []
+  })
+}
+
+export function insertComposerImages(value: string, caret: number, current: readonly ComposerImage[], added: readonly ComposerImage[]) {
+  const { end: at } = imageEditRange(current, caret, caret)
+  const reserved = new Set(value.match(/\[Image #[1-9]\d*\]/gu))
+  let number = 1
+  let insertion = ''
+  const inserted = added.map(image => {
+    while (reserved.has(`[Image #${number}]`)) number++
+    const marker = `[Image #${number++}]`
+    const offset = at + insertion.length
+    insertion += marker
+    return { ...image, marker, offset }
+  })
+  const text = value.slice(0, at) + insertion + value.slice(at)
+  const images = rebaseImagePositions(current, value, text, at).concat(inserted)
+  images.sort((a, b) => (a.offset ?? Infinity) - (b.offset ?? Infinity))
+  return { images, at, insertion }
+}
+
+export function composerImageInputs(images: readonly ImageInput[] | null | undefined, draft = '') {
+  const leading = draft.length - draft.trimStart().length
+  return (images || [])
     .filter((image) => safeImageUrl(image?.url))
-    .map((image) => ({ type: 'image', url: image.url }))
+    .map((image) => ({ type: 'image', url: image.url,
+      ...(positioned(image) ? { marker: image.marker, offset: image.offset - leading } : {}) }))
+}
+
+// The queue editor can move a marker and edit both sides in one save.
+export function locateQueuedImages(text: string, attachments: readonly Record<string, unknown>[], keepMissing = false) {
+  const images: (Record<string, unknown> & ImagePosition)[] = []
+  const rest: Record<string, unknown>[] = []
+  for (const entry of attachments) {
+    if (entry.type !== 'image' || !positioned(entry)) {
+      rest.push(entry)
+      continue
+    }
+    const offset = text.startsWith(entry.marker, entry.offset) ? entry.offset : text.indexOf(entry.marker)
+    if (offset !== -1) images.push({ ...entry, offset })
+    else if (keepMissing) rest.push({ type: 'image', url: entry.url })
+  }
+  return [...images.sort((a, b) => a.offset - b.offset), ...rest]
+}
+
+// Queue storage keeps editable text and attachments separate. Expand the
+// positions at dispatch and never send Studio's binding fields to a backend.
+export function orderedComposerInput(text: string, attachments: readonly Record<string, unknown>[]) {
+  const parts: Record<string, unknown>[] = []
+  const rest: Record<string, unknown>[] = []
+  let cursor = 0
+  for (const item of attachments) {
+    if (item.type !== 'image') {
+      rest.push(item)
+      continue
+    }
+    const image = { type: 'image', url: item.url }
+    if (!positioned(item) || item.offset < cursor || !text.startsWith(item.marker, item.offset)) {
+      rest.push(image)
+      continue
+    }
+    if (cursor < item.offset) parts.push({ type: 'text', text: text.slice(cursor, item.offset) })
+    parts.push(image)
+    cursor = item.offset + item.marker.length
+  }
+  if (cursor < text.length) parts.push({ type: 'text', text: text.slice(cursor) })
+  return parts.concat(rest)
 }
 
 export function userImagesFromContent(content: readonly ImageInput[] | null | undefined) {

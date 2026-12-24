@@ -25,6 +25,22 @@ function fixture() {
   }
   return { state, calls, $, services, controller: () => createComposerActions(state, services) }
 }
+test('queued image positions survive trimming, editing both sides and dropping an image', async () => {
+  const f = fixture(), c = f.controller()
+  f.$('#composer-input').value = '  A[Image #1]B[Image #2]'
+  f.state.pendingImages['codex:a'] = [
+    { marker: '[Image #1]', offset: 3, url: 'data:image/png;base64,AAAA' },
+    { marker: '[Image #2]', offset: 14, url: 'data:image/png;base64,BBBB' },
+  ]
+  await c.queueComposerMessage()
+  const message = f.state.messageQueues['codex:a'][0]
+  assert.deepEqual(message.input.map(i => i.offset), [1, 12])
+  c.openQueuedMessageEditor(message.id)
+  f.$('#edit-queued-message-text').value = '前文[Image #2]后文'
+  await c.saveEditedQueuedMessage({ preventDefault() {} })
+  assert.deepEqual(message.input, [{ type: 'image', url: 'data:image/png;base64,BBBB', marker: '[Image #2]', offset: 2 }])
+})
+
 test('queue capacity is enforced and draft clears only after successful persistence', async () => {
   const f = fixture(), c = f.controller()
   f.$('#composer-input').value = 'queued'

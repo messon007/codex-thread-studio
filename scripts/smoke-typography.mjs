@@ -55,6 +55,24 @@ try {
     if(gutter.lineHeight!==editor.lineHeight||gutter.paddingTop!==editor.paddingTop)throw Error('Code gutter alignment mismatch')
     fixture.remove()
   })
+  // A figure's browser margins must not indent the attachment row or expand its gaps.
+  const alignment = await page.evaluate(() => {
+    const workspace = document.querySelector('#native-workspace')
+    workspace.classList.remove('hidden')
+    const row = document.querySelector('#composer-images')
+    const input = document.querySelector('#composer-input')
+    row.classList.remove('hidden')
+    row.innerHTML = '<figure class="composer-image"></figure>'.repeat(2)
+    const [first, second] = Array.from(row.children, element => element.getBoundingClientRect())
+    const textLeft = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft)
+    const offset = first.left - textLeft
+    const gap = second.left - first.right
+    row.replaceChildren()
+    row.classList.add('hidden')
+    workspace.classList.add('hidden')
+    return {offset, gap}
+  })
+  assert.deepEqual(alignment, {offset: 0, gap: 7}, 'Composer images should align with the draft and keep a compact gap')
   // Exercise actual dialogs at the allowed size extremes, including hidden panes.
   for(const size of [11,14,20]) {
     await page.evaluate(size=>{

@@ -3,7 +3,7 @@ import { executeQueuedMessage } from './queue-execution.mjs';
 import { executeComposerSend } from './composer-send.mjs';
 import { startTurnWithPreparation } from './session-dispatch.mjs';
 import { turnStartParams } from './session-catalog.mjs';
-import { composerImageInputs } from './composer-images.mjs';
+import { composerImageInputs, orderedComposerInput } from './composer-images.mjs';
 import { completedQueueShouldAdvance } from './message-queue.mjs';
 import { beginOptimisticCodexTurn, reconcileOptimisticCodexTurn, rollbackOptimisticCodexTurn, applyCodexNotification, isMissingActiveTurnError } from './codex-native.mjs';
 export function createSubmissionController(state, services) {
@@ -11,10 +11,15 @@ export function createSubmissionController(state, services) {
     async function sendComposer(event) {
         event.preventDefault();
         const input = $('#composer-input');
-        const text = input.value.trim();
+        const draft = input.value;
+        const text = draft.trim();
         const initialStateKey = selectedStateKey();
         const shellCommand = shellCommandFromComposer(input.value);
         if (shellCommand !== null) {
+            if (state.pendingImages[initialStateKey]?.length) {
+                showError(new Error(t('Remove images before running a shell command.')));
+                return;
+            }
             if (!shellCommand || !state.selectedId || !state.ready)
                 return;
             if (state.model.activeTurnId) {
@@ -58,7 +63,7 @@ export function createSubmissionController(state, services) {
             return;
         const stateKey = selectedStateKey();
         const pendingImages = [...(state.pendingImages[stateKey] || [])];
-        const imageInputs = composerImageInputs(pendingImages);
+        const imageInputs = composerImageInputs(pendingImages, draft);
         if (!text && !imageInputs.length)
             return;
         if (isRouterThread()) {
@@ -86,7 +91,7 @@ export function createSubmissionController(state, services) {
         const targetModel = state.model;
         const skillInputs = [...(state.pendingSkills[stateKey] || [])];
         const fileInputs = [...(state.pendingFiles[stateKey] || [])];
-        const turnInput = [...(text ? [{ type: 'text', text }] : []), ...imageInputs, ...skillInputs, ...fileInputs];
+        const turnInput = orderedComposerInput(text, [...imageInputs, ...skillInputs, ...fileInputs]);
         const turnOptions = configuredTurnOptions();
         const button = $('#send-message');
         button.disabled = true;
@@ -174,14 +179,14 @@ export function createSubmissionController(state, services) {
                         renderTranscript();
                 }
                 if (composerCleared) {
-                    if (!composerDrafts.value(stateKey).trim())
-                        setComposerDraftValue(stateKey, text);
+                    if (!composerDrafts.value(stateKey).trim() && !state.pendingImages[stateKey]?.length) {
+                        setComposerDraftValue(stateKey, draft);
+                        state.pendingImages[stateKey] = pendingImages;
+                    }
                     if (!(state.pendingSkills[stateKey] || []).length)
                         state.pendingSkills[stateKey] = skillInputs;
                     if (!(state.pendingFiles[stateKey] || []).length)
                         state.pendingFiles[stateKey] = fileInputs;
-                    if (!(state.pendingImages[stateKey] || []).length)
-                        state.pendingImages[stateKey] = pendingImages;
                     if (state.backend === backend && state.selectedId === threadId)
                         renderComposerState();
                 }
@@ -223,7 +228,7 @@ export function createSubmissionController(state, services) {
                         start: () => dispatchBackendRpc(ref.backend, 'turn/start', turnStartParams(backendDescriptor(ref.backend).kind, threadForRef(ref), {
                             threadId: ref.id,
                             clientUserMessageId,
-                            input: [...(message.text ? [{ type: 'text', text: message.text }] : []), ...message.input],
+                            input: orderedComposerInput(message.text, message.input),
                             ...queuedTurnOptions(ref),
                         })),
                         recoverThreadNotFound: isCodexBackend(ref.backend),

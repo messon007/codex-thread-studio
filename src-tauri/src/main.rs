@@ -1136,6 +1136,8 @@ fn gateway_router(state: GatewayState) -> Router {
         .route("/document-review.mjs", get(document_review_js))
         .route("/document-outline.mjs", get(document_outline_js))
         .route("/diagram-source.mjs", get(diagram_source_js))
+        .route("/chat-math.mjs", get(chat_math_js))
+        .route("/chat-images.mjs", get(chat_images_js))
         .route("/vendor/comrak.js", get(comrak_js))
         .route("/vendor/comrak_bg.wasm", get(comrak_wasm))
         .route("/environment-profile.mjs", get(environment_profile_js))
@@ -2719,6 +2721,14 @@ async fn document_outline_js() -> impl IntoResponse {
 
 async fn diagram_source_js() -> impl IntoResponse {
     javascript(include_str!("../../ui/diagram-source.mjs"))
+}
+
+async fn chat_math_js() -> impl IntoResponse {
+    javascript(include_str!("../../ui/chat-math.mjs"))
+}
+
+async fn chat_images_js() -> impl IntoResponse {
+    javascript(include_str!("../../ui/chat-images.mjs"))
 }
 
 async fn comrak_js() -> impl IntoResponse {
@@ -5338,6 +5348,11 @@ mod tests {
                 "/git-review-data.mjs",
                 "/document-outline.mjs",
                 "/diagram-source.mjs",
+                "/chat-math.mjs",
+                "/chat-images.mjs",
+                "/reader-assets/projection-html.mjs",
+                "/reader-assets/vendor/katex.mjs",
+                "/reader-assets/vendor/purify.mjs",
                 "/vendor/comrak.js",
                 "/epub-comment-provider.mjs",
                 "/comment-markers.mjs",

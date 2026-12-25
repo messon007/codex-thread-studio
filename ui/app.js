@@ -74,6 +74,8 @@ import { createTableCommentProvider } from './table-comment-provider.mjs'
 import { questionForTurn } from './favorites.mjs'
 import { MERMAID_PREFERENCES_DEFAULTS, mermaidInitializeConfig } from './mermaid-config.mjs'
 import { diagramKind, hasUnsafePlantumlDirective, plantumlLines, markdownParserForSource } from './diagram-source.mjs'
+import { renderChatPrompt } from './chat-math.mjs'
+import { createChatImages, prepareChatImages } from './chat-images.mjs'
 import {
   sessionMapKey,
   sessionMapVisibleText,
@@ -405,7 +407,7 @@ const markdownRenderCache = new Map()
 const MAX_MARKDOWN_RENDER_CACHE_BYTES = 24 * 1024 * 1024
 let markdownRenderCacheBytes = 0
 const MAX_DIAGRAM_SOURCE_CHARS = 100_000
-let diagramObserver = null
+let projectionObserver = null
 let diagramRenderChain = Promise.resolve()
 let diagramRenderSequence = 0
 let diagramGeneration = 0
@@ -921,7 +923,7 @@ async function init() {
   setLanguage(state.language)
   startTranslationObserver()
   applyAppearance()
-  startDiagramRendering()
+  startProjectionRendering()
   applyBackendCopy()
   await loadBrowserInfo().catch((error) => console.warn('Unable to load Browser info', error))
   syncEmbeddedBrowserTranslations()
@@ -5073,7 +5075,7 @@ function renderUserMessageContent(content) {
       blocks.push(renderUserMessageImages(images))
       images = []
     }
-    blocks.push(`<div>${escapeHtml(part.text)}</div>`)
+    blocks.push(`<div>${renderChatPrompt(part.text, escapeHtml)}</div>`)
   }
   if (images.length) blocks.push(renderUserMessageImages(images))
   return blocks.join('') || escapeHtml(t('(non-text input)'))
@@ -5133,6 +5135,7 @@ function renderMarkdownHtml(source, { tokens = null, parser = null, dirtyHtml = 
   const template = document.createElement('template')
   template.innerHTML = clean
 
+  prepareChatImages(template.content)
   template.content.querySelectorAll('a').forEach((link) => {
     link.dataset.resourceTarget = link.getAttribute('href') || ''
     link.removeAttribute('target')
@@ -5193,25 +5196,58 @@ function renderMarkdownHtml(source, { tokens = null, parser = null, dirtyHtml = 
   template.content.querySelectorAll('table').forEach((table) => {
     const wrapper = document.createElement('div')
     wrapper.className = 'markdown-table-wrap'
+    if ([...table.rows].some(row => row.cells.length > 1 &&
+      [...row.cells].every(cell => cell.querySelector(':scope > img[data-chat-image]:only-child')))) {
+      wrapper.classList.add('chat-image-table')
+    }
     table.replaceWith(wrapper)
     wrapper.append(table)
   })
   return template.innerHTML
 }
 
-function startDiagramRendering() {
-  if (diagramObserver || !globalThis.MutationObserver) return
-  diagramObserver = new MutationObserver((records) => {
-    records.forEach((record) => record.addedNodes.forEach(scanDiagramNode))
+function startProjectionRendering() {
+  if (projectionObserver || !globalThis.MutationObserver) return
+  projectionObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.target.closest?.('#transcript')) record.removedNodes.forEach(detachChatImages)
+      record.addedNodes.forEach(scanProjectionNode)
+    }
   })
-  diagramObserver.observe(document.body, { subtree: true, childList: true })
-  scanDiagramNode(document.body)
+  projectionObserver.observe(document.body, { subtree: true, childList: true })
+  scanProjectionNode(document.body)
 }
 
-function scanDiagramNode(node) {
+const chatImages = createChatImages(gatewayFetch)
+const chatImageSelector = 'img[data-chat-image]'
+function detachChatImages(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE || node.isConnected) return
+  if (node.matches(chatImageSelector)) chatImages.detach(node)
+  node.querySelectorAll(chatImageSelector).forEach(chatImages.detach)
+}
+
+const pendingProjection = '.markdown-diagram[data-diagram-state="pending"], span.chat-math:not([data-math-state]), img[data-chat-image]'
+function scanProjectionNode(node) {
   if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return
-  if (node.matches?.('.markdown-diagram[data-diagram-state="pending"]')) queueDiagramBlock(node)
-  node.querySelectorAll?.('.markdown-diagram[data-diagram-state="pending"]').forEach(queueDiagramBlock)
+  let messages
+  function project(element) {
+    if (element.classList.contains('markdown-diagram')) return queueDiagramBlock(element)
+    if (element.matches(chatImageSelector)) {
+      if (!element.isConnected || !element.closest('#transcript .markdown-body')) return
+      const source = threadRouter.sourceContext(element)
+      chatImages.observe(element, (source ? source.thread : selectedThread())?.cwd)
+      return
+    }
+    const message = element.closest('#transcript .markdown-body, #transcript .message.user .message-content')
+    if (message) (messages ??= new Set()).add(message)
+  }
+  if (node.matches?.(pendingProjection)) project(node)
+  node.querySelectorAll(pendingProjection).forEach(project)
+  if (messages) {
+    void import('./reader-assets/projection-html.mjs').then(({ renderMath }) => {
+      for (const message of messages) if (message.isConnected) renderMath(message)
+    }).catch(reportClientError)
+  }
 }
 
 function queueDiagramBlock(block) {
@@ -5344,7 +5380,7 @@ function setDiagramSourceVisible(block, visible) {
 }
 
 function resetDiagramRendering() {
-  if (!diagramObserver) return
+  if (!projectionObserver) return
   diagramGeneration += 1
   mermaidInitializedConfig = ''
   document.querySelectorAll('.markdown-diagram').forEach((block) => {

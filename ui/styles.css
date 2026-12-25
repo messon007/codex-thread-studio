@@ -516,6 +516,8 @@ body.resizing-table-column, body.resizing-table-column * { cursor: col-resize !i
 .archived-composer button:hover { background: var(--brand-hover); }.archived-composer button:disabled { opacity: .5; cursor: wait; }
 
 /* Mature Markdown rendering: Marked + DOMPurify output with GitHub Markdown layout. */
+#transcript .chat-math.math-display { display: block; max-inline-size: 100%; overflow-x: auto; padding-block: .35em; text-align: center; }
+#transcript .chat-math:not([data-math-state="ready"]) { white-space: pre-wrap; }
 .markdown-body {
   --fgColor-default: var(--text);
   --fgColor-muted: var(--muted);
@@ -572,6 +574,9 @@ body.resizing-table-column, body.resizing-table-column * { cursor: col-resize !i
 .markdown-table-wrap { max-width: 100%; margin: 14px 0; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
 .artifact-content .markdown-table-wrap { content-visibility: auto; contain-intrinsic-size: auto 260px; }
 .markdown-body .markdown-table-wrap table { width: max-content; min-width: 100%; margin: 0; display: table; }
+#transcript .markdown-body .chat-image-table table { width: 100%; table-layout: fixed; }
+#transcript .chat-image-table :is(th, td) { overflow-wrap: anywhere; }
+#transcript .chat-image-table img[data-chat-image] { display: block; max-width: 100%; height: auto; margin-inline: auto; }
 .markdown-body .markdown-table-wrap table th { font-weight: var(--content-font-emphasis); }
 .markdown-body .markdown-table-wrap table tr { background: transparent; }
 .markdown-body .markdown-table-wrap table tr:nth-child(2n) { background: var(--panel-soft); }

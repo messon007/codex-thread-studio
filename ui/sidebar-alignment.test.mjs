@@ -75,7 +75,7 @@ test('Windows WSL backend settings use a full-width grouped layout', () => {
 test('filters use the same flat label-and-number structure as Agent Deck Studio', () => {
   assert.match(html, /class="filters thread-filters"/)
   assert.match(html, />All <span id="count-all">0<\/span><\/button>/)
-  assert.match(html, />Active <span id="count-active">0<\/span><\/button>/)
+  assert.match(html, />Loaded <span id="count-loaded">0<\/span><\/button>/)
   assert.match(html, />Attention <span id="count-attention">0<\/span><\/button>/)
   assert.match(rule('.filters'), /display:\s*flex/)
   assert.match(rule('.filters'), /padding:\s*0 16px 10px/)

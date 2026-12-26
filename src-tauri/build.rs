@@ -1,8 +1,11 @@
 #[path = "build/comment_policy.rs"]
 mod comment_policy;
+#[path = "build/epub_outline.rs"]
+mod epub_outline;
 
 fn main() {
     comment_policy::generate();
+    epub_outline::generate();
     verify_typescript_assets();
     tauri_build::build()
 }

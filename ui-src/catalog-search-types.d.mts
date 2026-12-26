@@ -16,7 +16,8 @@ export type BackendCatalogs = Record<string, CatalogThread[]>
 export interface CatalogFilter {
   filter?: string
   search?: string
-  attention?: Set<string>
+  loaded?: Set<string>
+  attention?: Map<string, { waiting: boolean; since: number }>
   hiddenDirectories?: string[]
   ignorePatterns?: string[]
 }

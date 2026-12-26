@@ -74,6 +74,8 @@ import { createTableCommentProvider } from './table-comment-provider.mjs'
 import { questionForTurn } from './favorites.mjs'
 import { MERMAID_PREFERENCES_DEFAULTS, mermaidInitializeConfig } from './mermaid-config.mjs'
 import { diagramKind, hasUnsafePlantumlDirective, plantumlLines, markdownParserForSource } from './diagram-source.mjs'
+import { renderChatPrompt } from './chat-math.mjs'
+import { createChatImages, prepareChatImages } from './chat-images.mjs'
 import {
   sessionMapKey,
   sessionMapVisibleText,
@@ -138,7 +140,8 @@ import {
 import { createWorkspaceTools } from './workspace-tools.mjs'
 import { createSessionResourcesUI } from './session-resources-ui.mjs'
 import { rightRailWidthBounds } from './right-rail-layout.mjs'
-import { catalogActivityTimestamp, catalogCountsWithAttention, catalogTimestamp, compactSidebarText, filterCatalogEntries, groupCatalogEntries, isCatalogCacheFresh, isSessionDirectoryHidden, partitionPinnedCatalogEntries, syncCatalogSelection, threadCatalogKey } from './thread-catalog.mjs'
+import { SessionReceipts, hasSessionReply, resultToView } from './session-receipts.mjs'
+import { isActiveCatalogThread, catalogActivityTimestamp, catalogCountsWithAttention, catalogTimestamp, compactSidebarText, filterCatalogEntries, groupCatalogEntries, isCatalogCacheFresh, isSessionDirectoryHidden, partitionPinnedCatalogEntries, syncCatalogSelection, threadCatalogKey } from './thread-catalog.mjs'
 import {
   addLoadedThread,
   preserveCatalogActivity,
@@ -278,7 +281,10 @@ const state = {
   filter: 'all',
   sessionLibrary: createSessionLibraryState(),
   threadSearch: createThreadSearchState(),
-  attentionThreads: new Set(),
+  loadedThreads: new Set(),
+  receipts: new SessionReceipts((sessionKey, result, read) => {
+    sessionStateWriter.write('/studio/session-state/unread-result', { sessionKey, result, read }, 'PUT').catch(reportClientError)
+  }),
   pinnedSessions: new Set(),
   collapsedThreadGroups: new Set(),
   model: createCodexViewModel(),
@@ -405,7 +411,7 @@ const markdownRenderCache = new Map()
 const MAX_MARKDOWN_RENDER_CACHE_BYTES = 24 * 1024 * 1024
 let markdownRenderCacheBytes = 0
 const MAX_DIAGRAM_SOURCE_CHARS = 100_000
-let diagramObserver = null
+let projectionObserver = null
 let diagramRenderChain = Promise.resolve()
 let diagramRenderSequence = 0
 let diagramGeneration = 0
@@ -921,7 +927,7 @@ async function init() {
   setLanguage(state.language)
   startTranslationObserver()
   applyAppearance()
-  startDiagramRendering()
+  startProjectionRendering()
   applyBackendCopy()
   await loadBrowserInfo().catch((error) => console.warn('Unable to load Browser info', error))
   syncEmbeddedBrowserTranslations()
@@ -1099,6 +1105,9 @@ function bindUI() {
   $('#cancel-edit-queued-message').addEventListener('click', closeQueuedMessageEditor)
   $('#turn-navigator-list').addEventListener('click', handleTurnNavigatorClick)
   $('#open-browser-workspace').addEventListener('click', () => openGlobalBrowser().catch(showError))
+  window.addEventListener('blur', stopViewingResult)
+  window.addEventListener('focus', observeVisibleResult)
+  document.addEventListener('visibilitychange', observeVisibleResult)
   $('#transcript').addEventListener('scroll', handleTranscriptScroll, { passive: true })
   $('#transcript').addEventListener('wheel', handleTranscriptUserTakeover, { passive: true })
   $('#transcript').addEventListener('touchstart', handleTranscriptUserTakeover, { passive: true })
@@ -2168,6 +2177,10 @@ function claimCodexLifecycleNotification(backend, message) {
 }
 
 function handleCodexLifecycleNotification(backend, message) {
+  if (message.method === 'thread/readState/changed') {
+    if (backend !== state.backend || !state.ready) receiveReadState(backend, message.params)
+    return
+  }
   if (message.method === 'thread/settings/updated') {
     // The selected backend has its own ordered stream of responses and updates.
     if (backend !== state.backend || !state.ready) updateSessionTier(backend, message.params)
@@ -2182,11 +2195,18 @@ function updateSessionTier(backend, params) {
 }
 
 function handleAppServerMessage(message) {
+  if (message.method === 'thread/readState/changed') return receiveReadState(state.backend, message.params)
   if (message.method === 'thread/settings/updated') {
     updateSessionTier(state.backend, message.params)
     return
   }
-  return activeCodexConnection.handleAppServerMessage(message)
+  const result = activeCodexConnection.handleAppServerMessage(message)
+  if (message.method === 'studio/appServer/status' && state.ready) observeVisibleResult()
+  if (message.method === 'serverRequest/resolved' || message.method?.endsWith('/requestApproval')
+    || message.method === 'item/tool/requestUserInput' || message.method === 'mcpServer/elicitation/request') {
+    refreshAttention(state.backend, message.params?.threadId || state.selectedId)
+  }
+  return result
 }
 
 async function resynchronizeSelectedThreadAfterLag(...args) {
@@ -2251,7 +2271,12 @@ function openCodeHistoryIncludesDeletion(buffer, threadId) {
 }
 
 function handleOpenCodeServerEvent(event) {
-  return backgroundSessions.handleOpenCodeServerEvent(event)
+  const result = backgroundSessions.handleOpenCodeServerEvent(event)
+  const payload = event?.payload || event
+  if (payload?.type === 'permission.asked' || payload?.type === 'permission.replied') {
+    refreshAttention('opencode', openCodeEventThreadId(payload))
+  }
+  return result
 }
 
 async function abortRepeatedOpenCodeTerminalLoop({ sessionId, parentId, assistantIds }) {
@@ -2367,6 +2392,13 @@ function rpc(method, params = {}, timeoutMs = 30_000, supervised = false) {
 }
 
 function observeThreadResponse(backend, method, request) {
+  const generation = state.receipts.generation
+  if (method === 'thread/list' || method === 'thread/read') {
+    return request.then(result => {
+      observeReadStates(backend, result, generation)
+      return result
+    })
+  }
   if (!['thread/start', 'thread/fork', 'thread/resume'].includes(method)) return request
   return request.then(result => {
     const key = sessionServiceTiers.observeResponse(backend, result)
@@ -2426,6 +2458,7 @@ function fetchCodexCatalog(backend, limit = 100, { routerId = null, routerWorksp
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = gatewayWebSocket(`${protocol}//${location.host}${descriptor.socketPath}`)
     const id = -(Date.now() + Math.floor(Math.random() * 100_000))
+    const generation = state.receipts.generation
     const routerReadId = id - 1
     const timer = setTimeout(() => finish(new Error('Codex session catalog request timed out')), 15_000)
     let requested = false
@@ -2454,6 +2487,7 @@ function fetchCodexCatalog(backend, limit = 100, { routerId = null, routerWorksp
           finish(new Error(message.error.message || 'Codex session catalog request failed'))
           return
         }
+        observeReadStates(backend, message.result, generation)
         catalog = Array.isArray(message.result?.data) ? message.result.data : []
         if (!routerId || managedRouterThread(catalog, routerId, routerWorkspace)) {
           finish(null, { data: catalog })
@@ -3065,14 +3099,154 @@ function sidebarThreadCatalogs() {
   return catalogsWithSingleRouter(state.router, state.threadsByBackend)
 }
 
-function visibleThreadEntries() {
-  return filterCatalogEntries(sidebarThreadCatalogs(), {
+function refreshAttention(backend, id) {
+  const thread = catalogThread(backend, id)
+  if (!thread) return
+  if (state.filter === 'attention') renderThreadList()
+  else if (!patchThreadCatalogRow(backend, thread)) renderThreadCatalogCounts()
+  if (backend === state.backend && id === state.selectedId) observeVisibleResult()
+}
+
+function observeReadStates(backend, result, generation) {
+  if (!result?.readStates && !result?.readState) return
+  const states = result.readStates || { [result.thread?.id]: result.readState }
+  const timestamps = new Map((result.data || [result.thread]).map(thread => [thread?.id, catalogActivityTimestamp(thread)]))
+  for (const [id, receipt] of Object.entries(states)) {
+    if (state.receipts.observe(threadCatalogKey(backend, id), receipt, timestamps.get(id), generation)) {
+      // A list response is followed by one catalog render, even for many receipts.
+      if (!result.readStates) refreshAttention(backend, id)
+      else if (backend === state.backend && id === state.selectedId) observeVisibleResult()
+    }
+  }
+}
+
+function receiveReadState(backend, params) {
+  const id = params?.threadId
+  if (!id || !state.receipts.observe(threadCatalogKey(backend, id), params.readState, Date.now())) return
+  refreshAttention(backend, id)
+}
+
+// Track the rendered answer, never the selection or the end of the scroll
+// range. Replacing a turn, switching sessions or losing focus cancels dwell.
+let viewedResult = null
+function stopViewingResult() {
+  if (!viewedResult) return
+  clearTimeout(viewedResult.timer)
+  viewedResult.observer.disconnect()
+  viewedResult = null
+}
+
+function observeVisibleResult() {
+  const { backend, selectedId: id, model } = state
+  const key = threadCatalogKey(backend, id)
+  const receipt = state.receipts.get(key)
+  if (!receipt || !id || !state.ready || model.threadId !== id || document.hidden || !document.hasFocus()
+    || isArchivedPreview() || !state.loadedThreads.has(key)) return stopViewingResult()
+  const container = $('#transcript')
+  const turn = resultToView(model.turns, receipt, model.historyComplete !== false)
+  const section = turn && container.querySelector(`.turn[data-turn-id="${CSS.escape(turn.id)}"]`)
+  const target = section?.querySelector('.turn-error')
+    || [...(section?.querySelectorAll('.message.agent .markdown-body, .router-card') || [])].at(-1)
+    || (receipt.revision && !receipt.turnId && !model.turns.length ? container : null)
+  if (!target) return stopViewingResult()
+  if (viewedResult?.receipt === receipt && viewedResult.target === target) return
+  stopViewingResult()
+  const view = { target, receipt, timer: null }
+  view.observer = new IntersectionObserver(entries => {
+    if (viewedResult !== view) return
+    for (const entry of entries) {
+      clearTimeout(view.timer)
+      if (entry.isIntersecting && entry.intersectionRect.height > 0) {
+        view.timer = setTimeout(() => acknowledgeVisibleResult(view, backend, id), 1000)
+      }
+    }
+  }, { root: target === container ? null : container })
+  viewedResult = view
+  view.observer.observe(target)
+}
+
+async function acknowledgeVisibleResult(view, backend, id) {
+  const key = threadCatalogKey(backend, id)
+  const { target, receipt } = view
+  if (viewedResult !== view || !target.isConnected || document.hidden || !document.hasFocus()
+    || state.backend !== backend || state.selectedId !== id || state.receipts.get(key) !== receipt
+    || isArchivedPreview()) return
+  const bounds = target.getBoundingClientRect()
+  const viewport = $('#transcript').getBoundingClientRect()
+  if (Math.min(bounds.bottom, viewport.bottom) <= Math.max(bounds.top, viewport.top)) return
+  view.observer.disconnect()
+  let result
+  if (receipt.revision) {
+    if (!state.ready) return stopViewingResult()
+    try {
+      result = await rpc('thread/readState/update', {
+        threadId: id, expectedRevision: receipt.revision, operation: { type: 'read' },
+      }, 10000, true)
+    } catch (error) {
+      // Never retry a stale revision or mark a newer result read on conflict.
+      if (error.data?.reason === 'readStateConflict' && state.receipts.get(key) === receipt) {
+        receiveReadState(backend, { threadId: id, readState: error.data.readState })
+        // A conflicting revision may cover a completion not yet rendered.
+        // Require another view after history or focus changes.
+        if (state.backend === backend && state.selectedId === id) stopViewingResult()
+      } else console.debug('Unable to acknowledge session result', error)
+      return
+    }
+  }
+  if (state.receipts.acknowledge(key, receipt, result?.readState)) refreshAttention(backend, id)
+}
+
+function sessionAttention(backend, thread) {
+  const key = threadCatalogKey(backend, thread.id)
+  const receipt = state.receipts.get(key)
+  const flags = Array.isArray(thread.status?.activeFlags) ? thread.status.activeFlags : []
+  const model = backend === state.backend && state.selectedId === thread.id
+    ? state.model : state.threadModels.get(key)?.model
+  const waiting = model?.approvals?.length || flags.includes('waitingOnApproval') ? 'Waiting for approval'
+    : model?.interactions?.length || flags.includes('waitingOnUserInput') ? 'Waiting for input' : ''
+  if (!receipt && !waiting) return null
+  return { receipt, waiting: Boolean(waiting), reason: waiting, since: receipt?.since || catalogActivityTimestamp(thread) }
+}
+
+function sidebarFilterOptions(catalogs) {
+  const attention = new Map()
+  for (const [backend, threads] of Object.entries(catalogs)) {
+    for (const thread of threads) {
+      const item = sessionAttention(backend, thread)
+      if (item) attention.set(threadCatalogKey(backend, thread.id), item)
+    }
+  }
+  return {
     filter: state.filter,
     search: state.search,
-    attention: state.attentionThreads,
+    loaded: state.loadedThreads,
+    attention,
     hiddenDirectories: state.hiddenSessionDirectories,
     ignorePatterns: state.sessionDirectoryIgnore,
-  })
+  }
+}
+
+function visibleThreadEntries(catalogs = sidebarThreadCatalogs(), options = sidebarFilterOptions(catalogs)) {
+  return filterCatalogEntries(catalogs, options)
+}
+
+function sessionIndicator(backend, thread) {
+  const attention = sessionAttention(backend, thread)
+  const unread = Boolean(attention?.receipt)
+  const running = isActiveCatalogThread(thread)
+  const status = threadStatus(thread)
+  const failed = attention?.receipt?.failed || ['failed', 'systemError'].includes(status)
+  const kind = attention?.waiting ? 'waiting' : running ? 'running' : failed ? 'failed'
+    : unread ? 'unread' : status === 'notLoaded' ? 'notLoaded' : 'idle'
+  const label = attention?.reason || (running ? (unread ? 'Running with an unread reply' : 'Running')
+    : failed ? (unread ? 'Unseen failure' : 'Failed') : unread ? 'Unread reply' : '')
+  const description = label ? t(label) : statusLabel(status)
+  const icon = kind === 'running'
+    ? '<path class="session-spinner" d="M8 1.5A6.5 6.5 0 1 1 1.5 8"/>' + (unread ? '<circle class="session-unread" cx="8" cy="8" r="3.5"/>' : '')
+    : kind === 'waiting' || kind === 'failed'
+      ? '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.6v3.8M8 11.2v.1"/>'
+      : '<circle cx="8" cy="8" r="4.5"/>'
+  return { unread, markup: `<span class="status-dot ${kind}" role="img" title="${escapeHtml(description)}" aria-label="${escapeHtml(description)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg></span>` }
 }
 
 function renderThreadList() {
@@ -3081,49 +3255,46 @@ function renderThreadList() {
     return
   }
   const list = $('#thread-list')
-  renderThreadCatalogCounts()
+  const catalogs = sidebarThreadCatalogs()
+  const options = sidebarFilterOptions(catalogs)
+  renderThreadCatalogCounts(catalogs, options)
   $$('.thread-filter').forEach((button) => {
     const active = button.dataset.filter === state.filter
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   })
-  const entries = visibleThreadEntries()
+  const entries = visibleThreadEntries(catalogs, options)
   if (!entries.length) {
     const message = state.search
       ? 'No matching sessions'
-      : state.filter === 'active'
-        ? 'No active sessions'
-        : state.filter === 'attention'
-          ? 'No loaded sessions'
-        : 'No sessions yet'
+      : state.filter === 'attention' ? 'No sessions need attention'
+        : state.filter === 'loaded' ? 'No loaded sessions' : 'No sessions yet'
     list.innerHTML = `<div class="list-empty">${t(message)}</div>`
     return
   }
   const renderRow = ({ backend, thread }) => {
     const descriptor = backendDescriptor(backend)
-    const status = threadStatus(thread)
+    const indicator = sessionIndicator(backend, thread)
     const active = backend === state.backend && thread.id === state.selectedId
     const title = compactSidebarText(threadTitle(thread))
     const tag = descriptor.tag
     const router = backend === state.router.controllerBackend && isRouterSession(state.router, backend, thread.id)
-    return `<button class="thread-row${active ? ' active' : ''}" data-thread-id="${escapeHtml(thread.id)}" data-backend="${backend}">
-      <span class="status-dot ${escapeHtml(status)}"></span>
+    return `<button class="thread-row${indicator.unread ? ' has-unread' : ''}${active ? ' active' : ''}" data-thread-id="${escapeHtml(thread.id)}" data-backend="${backend}">
+      ${indicator.markup}
       <span class="thread-copy"><strong>${escapeHtml(title)}</strong><small data-no-i18n title="${escapeHtml(thread.cwd || t('Project directory not recorded'))}">${escapeHtml(thread.cwd || t('Project directory not recorded'))}</small></span>
       <span class="thread-tags">${state.pinnedSessions.has(threadCatalogKey(backend, thread.id)) ? `<span class="thread-pin" title="${t('Pinned')}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6"/></svg></span>` : ''}${router ? '<span class="backend-tag router" title="Thread Router">RT</span>' : ''}<span class="backend-tag ${backend}" title="${descriptor.name}">${tag}</span></span>
     </button>`
   }
-  const { pinnedEntries, regularEntries } = partitionPinnedCatalogEntries(
-    entries,
-    state.pinnedSessions,
-    { order: state.filter === 'all' ? 'pin' : 'activity' },
-  )
+  const { pinnedEntries, regularEntries } = state.filter === 'attention'
+    ? { pinnedEntries: [], regularEntries: entries }
+    : partitionPinnedCatalogEntries(entries, state.pinnedSessions)
   const pinnedMarkup = pinnedEntries.length ? `<section class="thread-group pinned-thread-group">
     <div class="thread-group-heading static pinned-heading">
       <span class="thread-group-pin" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6"/></svg></span><strong>${t('Pinned')}</strong><span>${pinnedEntries.length}</span>
     </div>
     <div class="thread-group-sessions">${pinnedEntries.map(renderRow).join('')}</div>
   </section>` : ''
-  if (state.filter === 'attention') {
+  if (state.filter !== 'all') {
     list.innerHTML = `${pinnedMarkup}${regularEntries.map(renderRow).join('')}`
   } else {
     const groupedMarkup = groupCatalogEntries(regularEntries).map(({ cwd, name, entries: groupEntries }) => {
@@ -3149,10 +3320,10 @@ function renderThreadList() {
   ))
 }
 
-function renderThreadCatalogCounts() {
-  const counts = catalogCountsWithAttention(sidebarThreadCatalogs(), state.attentionThreads, state.hiddenSessionDirectories, state.sessionDirectoryIgnore)
+function renderThreadCatalogCounts(catalogs = sidebarThreadCatalogs(), options = sidebarFilterOptions(catalogs)) {
+  const counts = catalogCountsWithAttention(catalogs, options)
   $('#count-all').textContent = counts.all
-  $('#count-active').textContent = counts.active
+  $('#count-loaded').textContent = counts.loaded
   $('#count-attention').textContent = counts.attention
 }
 
@@ -3169,9 +3340,10 @@ function patchThreadCatalogRow(backend, thread) {
   const row = [...$('#thread-list').querySelectorAll('.thread-row')]
     .find((candidate) => candidate.dataset.backend === backend && candidate.dataset.threadId === thread.id)
   if (!row) return false
-  const status = threadStatus(thread)
-  row.querySelector('.status-dot').className = `status-dot ${status}`
-  row.querySelector('.thread-copy strong').textContent = threadTitle(thread)
+  const indicator = sessionIndicator(backend, thread)
+  row.classList.toggle('has-unread', indicator.unread)
+  row.querySelector('.status-dot').outerHTML = indicator.markup
+  row.querySelector('.thread-copy strong').textContent = compactSidebarText(threadTitle(thread))
   const path = thread.cwd || t('Project directory not recorded')
   const pathElement = row.querySelector('.thread-copy small')
   pathElement.textContent = path
@@ -3281,8 +3453,8 @@ async function selectThread(id, { force = false, backend = state.backend } = {})
 }
 
 function markThreadLoaded(backend, id) {
-  if (!addLoadedThread(state.attentionThreads, backend, id)) return
-  if (state.filter === 'attention') renderThreadList()
+  if (!addLoadedThread(state.loadedThreads, backend, id)) return
+  if (state.filter === 'loaded') renderThreadList()
   else renderThreadCatalogCounts()
 }
 
@@ -3296,10 +3468,8 @@ function nextCatalogActivityTimestamp(thread) {
 
 function refreshCatalogActivity(change) {
   if (!change?.thread || (!change.statusChanged && !change.timestampChanged)) return
-  const structuralChange = (state.filter === 'attention' && change.timestampChanged)
-    || (state.filter === 'active' && change.statusChanged)
-  if (structuralChange) renderThreadList()
-  else if (!patchThreadCatalogRow(change.backend, change.thread)) renderThreadList()
+  if (state.filter === 'attention') renderThreadList()
+  else if (!patchThreadCatalogRow(change.backend, change.thread)) renderThreadCatalogCounts()
 }
 
 function setCatalogThreadActivity(backend, id, options = {}) {
@@ -3323,7 +3493,7 @@ function updateCodexCatalogActivity(backend, message, event, threadId) {
   if (!threadId) return null
   if (event.method === 'thread/status/changed') {
     if (!Object.hasOwn(message.params || {}, 'status')) return null
-    const status = lifecycleStatusValue(message.params.status) || message.params.status
+    const status = message.params.status
     const alreadyActive = ['active', 'running', 'inProgress'].includes(threadStatus(catalogThread(backend, threadId)))
     return setCatalogThreadActivity(backend, threadId, {
       status,
@@ -3338,6 +3508,16 @@ function updateCodexCatalogActivity(backend, message, event, threadId) {
   const status = ['failed', 'systemError'].includes(terminalStatus)
     ? 'failed'
     : terminalStatus === 'interrupted' ? 'interrupted' : 'idle'
+  if (status === 'failed' || terminalStatus === 'completed') {
+    // Lifecycle snapshots can omit all items. On the active backend the
+    // item stream has already populated the authoritative turn.
+    const model = backend === state.backend ? codexNotificationModel(message, backend) : null
+    const current = model?.turns.at(-1)?.id === event.turnId ? model.turns.at(-1)
+      : model?.turns.find(turn => turn.id === event.turnId)
+    if (status === 'failed' || !model || hasSessionReply(current) || hasSessionReply(message.params.turn)) {
+      state.receipts.complete(threadCatalogKey(backend, threadId), event.turnId, status === 'failed')
+    }
+  }
   return setCatalogThreadActivity(backend, threadId, { status, touch: true })
 }
 
@@ -3346,6 +3526,18 @@ function updateOpenCodeCatalogActivity(payload, threadId) {
   const thread = catalogThread('opencode', threadId)
   if (!thread) return null
   const currentStatus = threadStatus(thread)
+  const idle = payload.type === 'session.idle' || (payload.type === 'session.status'
+    && normalizeOpenCodeStatus(payload.properties?.status) === 'idle')
+  const failed = payload.type === 'session.error' && payload.properties?.error?.name !== 'MessageAbortedError'
+  if (failed || (idle && isActiveCatalogThread(thread))) {
+    const model = state.backend === 'opencode' && state.selectedId === threadId
+      ? state.model : cachedThreadModel('opencode', threadId)?.model
+    const last = model?.turns.at(-1)
+    const failure = failed || last?.status === 'failed'
+    if (failure || hasSessionReply(last)) {
+      state.receipts.complete(threadCatalogKey('opencode', threadId), model?.activeTurnId || last?.id, failure)
+    }
+  }
   if (payload.type === 'session.status') {
     const status = normalizeOpenCodeStatus(payload.properties?.status)
     return setCatalogThreadActivity('opencode', threadId, {
@@ -3357,7 +3549,7 @@ function updateOpenCodeCatalogActivity(payload, threadId) {
     return setCatalogThreadActivity('opencode', threadId, { status: 'idle', touch: true })
   }
   if (payload.type === 'session.error') {
-    return setCatalogThreadActivity('opencode', threadId, { status: 'failed', touch: true })
+    return setCatalogThreadActivity('opencode', threadId, { status: failed ? 'failed' : 'interrupted', touch: true })
   }
   if (payload.type === 'session.abort') {
     return setCatalogThreadActivity('opencode', threadId, { status: 'interrupted', touch: true })
@@ -3375,7 +3567,7 @@ function updateOpenCodeCatalogActivity(payload, threadId) {
 }
 
 function updateLoadedThreadTimestamp(backend, id, options = {}) {
-  if (!state.attentionThreads.has(threadCatalogKey(backend, id))) return null
+  if (!state.loadedThreads.has(threadCatalogKey(backend, id))) return null
   return setCatalogThreadActivity(backend, id, { ...options, touch: true })
 }
 
@@ -3697,7 +3889,7 @@ function cacheThreadModel(
   { historyEpoch = backend === 'opencode' ? openCodeHistoryEpoch : null } = {},
 ) {
   if (storeCachedSession(state.threadModels, backend, id, model, historyEpoch, Date.now())) {
-    markThreadLoaded(backend, id)
+    if (backend === state.backend && id === state.selectedId) markThreadLoaded(backend, id)
   }
 }
 
@@ -3707,7 +3899,7 @@ function invalidateThreadModel(backend, id) {
   state.threadModels.delete(key)
   transcriptPresentationCache.invalidateThread(key)
   transcriptCaptureSuppressedKeys.delete(key)
-  if (state.attentionThreads.delete(key)) persistPreferences()
+  state.loadedThreads.delete(key)
 }
 
 function markCachedModelValidated(backend, model) {
@@ -4226,7 +4418,10 @@ function prepareTranscriptViewForSelection({ historyReady = true, historyComplet
     return
   }
   const key = presentationThreadKey()
-  if (historyReady) transcriptCaptureSuppressedKeys.delete(key)
+  if (historyReady) {
+    transcriptCaptureSuppressedKeys.delete(key)
+    if (cachedThreadModel(state.backend, state.selectedId)) markThreadLoaded(state.backend, state.selectedId)
+  }
   const saved = transcriptPresentationCache.scrollState(key)
   if (saved && !saved.followOnReturn) {
     pendingTranscriptViewRestore = {
@@ -4546,6 +4741,7 @@ function followTranscriptOutput() {
 
 function observeTranscriptContent() {
   transcriptContentObserver.observe($('#transcript'))
+  observeVisibleResult()
 }
 
 function handleTranscriptContentResize() {
@@ -5073,7 +5269,7 @@ function renderUserMessageContent(content) {
       blocks.push(renderUserMessageImages(images))
       images = []
     }
-    blocks.push(`<div>${escapeHtml(part.text)}</div>`)
+    blocks.push(`<div>${renderChatPrompt(part.text, escapeHtml)}</div>`)
   }
   if (images.length) blocks.push(renderUserMessageImages(images))
   return blocks.join('') || escapeHtml(t('(non-text input)'))
@@ -5133,6 +5329,7 @@ function renderMarkdownHtml(source, { tokens = null, parser = null, dirtyHtml = 
   const template = document.createElement('template')
   template.innerHTML = clean
 
+  prepareChatImages(template.content)
   template.content.querySelectorAll('a').forEach((link) => {
     link.dataset.resourceTarget = link.getAttribute('href') || ''
     link.removeAttribute('target')
@@ -5193,25 +5390,58 @@ function renderMarkdownHtml(source, { tokens = null, parser = null, dirtyHtml = 
   template.content.querySelectorAll('table').forEach((table) => {
     const wrapper = document.createElement('div')
     wrapper.className = 'markdown-table-wrap'
+    if ([...table.rows].some(row => row.cells.length > 1 &&
+      [...row.cells].every(cell => cell.querySelector(':scope > img[data-chat-image]:only-child')))) {
+      wrapper.classList.add('chat-image-table')
+    }
     table.replaceWith(wrapper)
     wrapper.append(table)
   })
   return template.innerHTML
 }
 
-function startDiagramRendering() {
-  if (diagramObserver || !globalThis.MutationObserver) return
-  diagramObserver = new MutationObserver((records) => {
-    records.forEach((record) => record.addedNodes.forEach(scanDiagramNode))
+function startProjectionRendering() {
+  if (projectionObserver || !globalThis.MutationObserver) return
+  projectionObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.target.closest?.('#transcript')) record.removedNodes.forEach(detachChatImages)
+      record.addedNodes.forEach(scanProjectionNode)
+    }
   })
-  diagramObserver.observe(document.body, { subtree: true, childList: true })
-  scanDiagramNode(document.body)
+  projectionObserver.observe(document.body, { subtree: true, childList: true })
+  scanProjectionNode(document.body)
 }
 
-function scanDiagramNode(node) {
+const chatImages = createChatImages(gatewayFetch)
+const chatImageSelector = 'img[data-chat-image]'
+function detachChatImages(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE || node.isConnected) return
+  if (node.matches(chatImageSelector)) chatImages.detach(node)
+  node.querySelectorAll(chatImageSelector).forEach(chatImages.detach)
+}
+
+const pendingProjection = '.markdown-diagram[data-diagram-state="pending"], span.chat-math:not([data-math-state]), img[data-chat-image]'
+function scanProjectionNode(node) {
   if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return
-  if (node.matches?.('.markdown-diagram[data-diagram-state="pending"]')) queueDiagramBlock(node)
-  node.querySelectorAll?.('.markdown-diagram[data-diagram-state="pending"]').forEach(queueDiagramBlock)
+  let messages
+  function project(element) {
+    if (element.classList.contains('markdown-diagram')) return queueDiagramBlock(element)
+    if (element.matches(chatImageSelector)) {
+      if (!element.isConnected || !element.closest('#transcript .markdown-body')) return
+      const source = threadRouter.sourceContext(element)
+      chatImages.observe(element, (source ? source.thread : selectedThread())?.cwd)
+      return
+    }
+    const message = element.closest('#transcript .markdown-body, #transcript .message.user .message-content')
+    if (message) (messages ??= new Set()).add(message)
+  }
+  if (node.matches?.(pendingProjection)) project(node)
+  node.querySelectorAll(pendingProjection).forEach(project)
+  if (messages) {
+    void import('./reader-assets/projection-html.mjs').then(({ renderMath }) => {
+      for (const message of messages) if (message.isConnected) renderMath(message)
+    }).catch(reportClientError)
+  }
 }
 
 function queueDiagramBlock(block) {
@@ -5344,7 +5574,7 @@ function setDiagramSourceVisible(block, visible) {
 }
 
 function resetDiagramRendering() {
-  if (!diagramObserver) return
+  if (!projectionObserver) return
   diagramGeneration += 1
   mermaidInitializedConfig = ''
   document.querySelectorAll('.markdown-diagram').forEach((block) => {
@@ -5672,6 +5902,7 @@ function answerUserInteraction(card, action) {
     }
   }
   resolveCodexInteraction(state.model, interaction.id)
+  refreshAttention(state.backend, state.selectedId)
   renderTranscript()
 }
 
@@ -5683,6 +5914,7 @@ async function answerApproval(id, decision) {
       const reply = decision === 'decline' ? 'reject' : decision === 'acceptForSession' ? 'always' : 'once'
       await openCodeFetch(withDirectory(`/permission/${encodeURIComponent(id)}/reply`, selectedThread()?.cwd), { method: 'POST', body: { reply } })
       resolveCodexApproval(state.model, approval.id)
+      refreshAttention(state.backend, state.selectedId)
       renderTranscript()
     } catch (error) { showError(error) }
     return
@@ -5697,6 +5929,7 @@ async function answerApproval(id, decision) {
   }
   sendRaw({ id: approval.id, result })
   resolveCodexApproval(state.model, approval.id)
+  refreshAttention(state.backend, state.selectedId)
   renderTranscript()
 }
 

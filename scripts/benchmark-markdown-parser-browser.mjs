@@ -30,7 +30,7 @@ try {
   const page = await browser.newPage()
   await page.route('http://studio.test/**', async route => {
     const path = new URL(route.request().url()).pathname
-    const allowed = ['/vendor/marked.esm.js', '/vendor/purify.es.mjs', '/diagram-source.mjs']
+    const allowed = ['/vendor/marked.esm.js', '/vendor/purify.es.mjs', '/diagram-source.mjs', '/chat-math.mjs']
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Parser benchmark</title>' })
     if (!allowed.includes(path)) return route.fulfill({ status: 404, body: '' })
     await route.fulfill({ contentType: 'text/javascript', body: await readFile(resolve(root, 'ui', path.slice(1))) })

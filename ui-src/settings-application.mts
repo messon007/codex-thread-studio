@@ -1,3 +1,4 @@
+import type { SessionReceipts, UnreadResult } from './session-receipts.mjs'
 import type { PreferencesState } from './preferences-snapshot.mjs'
 import type { TypographyProfile } from './preference-normalization.mjs'
 import type { CommentDraft } from './comment-types.mjs'
@@ -10,7 +11,8 @@ import { normalizeStoredMessageQueues, normalizeQueueDepth } from './message-que
 export interface SettingsState extends PreferencesState {
   backend: string; hostPlatform: string; selectedId: string | null
   selectedByBackend: Record<string, string | null>; startupRouterSelectionPending: boolean
-  attentionThreads: Set<string>; turnOptions: ReturnType<typeof normalizeStoredTurnOptions>
+  receipts: SessionReceipts
+  loadedThreads: Set<string>; turnOptions: ReturnType<typeof normalizeStoredTurnOptions>
   messageQueues: ReturnType<typeof normalizeStoredMessageQueues>; pausedMessageQueues: Set<string>
   runningMessageQueues: Set<string>; messageQueueErrors: Map<string, string>
   annotationDrafts: Record<string, CommentDraft[]>; annotationAdditional: Record<string, string>
@@ -107,7 +109,8 @@ async function loadPreferences() {
   const routerId = state.router.controllers[state.backend]
   if (typeof routerId === 'string' && routerId) state.selectedByBackend[state.backend] = routerId
   state.startupRouterSelectionPending = true
-  state.attentionThreads = new Set()
+  state.loadedThreads = new Set()
+  state.receipts.restore(record(storedSessionState.unreadResults) as Record<string, UnreadResult>)
   state.selectedId = state.selectedByBackend[state.backend]!
   state.turnOptions = normalizeStoredTurnOptions(storedSessionState.turnOptions)
   state.messageQueues = normalizeStoredMessageQueues(storedSessionState.messageQueues)

@@ -137,8 +137,13 @@ separate stack of statistics cards. Keep horizontal overflow local when needed.
 ## 9. Make state and feedback trustworthy
 
 Send/Continue/Stop/Queue availability must match the real session/turn state;
-offscreen sessions must also update. Attention ordering and status indicators
-must help the user find current work, not require reopening sessions to refresh.
+offscreen sessions must also update. Keep Loaded stable across activity and
+selection. Attention prioritizes approval and input requests over unseen results.
+Use a green spinning ring for running, a blue dot and emphasized title for unread,
+and both together for an unread result followed by another running turn. Use amber
+for requests, red for errors and a hollow circle for idle. Acknowledge a result
+after one second of continuous visibility in the focused conversation. Opening a
+session at an earlier reading position must preserve the unread indicator.
 
 Separate intermediate activity from the final response. Use the established
 Activity presentation for intermediate results and display the final answer

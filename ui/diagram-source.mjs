@@ -1,10 +1,16 @@
 // Generated from ui-src; run npm run build:ui. Do not edit.
 import { Marked } from './vendor/marked.esm.js';
+import { chatMathExtensions, mayContainChatMath } from './chat-math.mjs';
 const markdownOptions = { async: false, breaks: true, gfm: true };
 const plainMarkdownParser = new Marked(markdownOptions);
 const plantumlMarkdownParser = new Marked(markdownOptions, { extensions: [plantumlMarkdownExtension()] });
+const mathMarkdownParser = new Marked(markdownOptions, { extensions: chatMathExtensions });
+const mathPlantumlParser = new Marked(markdownOptions, { extensions: [plantumlMarkdownExtension(), ...chatMathExtensions] });
 export function markdownParserForSource(source) {
-    return /@startuml\b/i.test(source) ? plantumlMarkdownParser : plainMarkdownParser;
+    const plantuml = /@startuml\b/i.test(source);
+    if (mayContainChatMath(source))
+        return plantuml ? mathPlantumlParser : mathMarkdownParser;
+    return plantuml ? plantumlMarkdownParser : plainMarkdownParser;
 }
 export function diagramKind(language, source) {
     const normalized = language.toLowerCase();

@@ -71,33 +71,33 @@ test('treats the Codex validation second as uncertain when checking cached histo
   assert.equal(isCatalogCacheFresh(null, validatedAt, { coarse: true }), true)
 })
 
-test('reports deck-style all, active, and attention counts', () => {
-  const attention = new Set([threadCatalogKey('opencode', 'same-id')])
-  assert.deepEqual(catalogCountsWithAttention(catalogs, attention), { all: 4, active: 1, attention: 1 })
-  assert.deepEqual(filterCatalogEntries(catalogs, { filter: 'active' }).map(({ thread }) => thread.id), ['running-cx'])
-  assert.deepEqual(filterCatalogEntries(catalogs, { filter: 'attention', attention }).map(({ thread }) => thread.name), ['OpenCode task'])
-})
-
-test('attention mode orders loaded sessions by catalog update time', () => {
-  const attention = new Set([
-    threadCatalogKey('codex', 'same-id'),
-    threadCatalogKey('opencode', 'same-id'),
-    threadCatalogKey('codex', 'running-cx'),
+test('attention prioritizes requests, then oldest unseen result, independent of loaded sessions', () => {
+  const attention = new Map([
+    ['codex:same-id', { waiting: false, since: 10 }],
+    ['opencode:same-id', { waiting: true, since: 30 }],
+    ['company-codex:same-id', { waiting: false, since: 5 }],
   ])
-  assert.deepEqual(
-    filterCatalogEntries(catalogs, { filter: 'attention', attention }).map(({ backend, thread }) => `${backend}:${thread.id}`),
-    ['codex:running-cx', 'opencode:same-id', 'codex:same-id'],
-  )
+  const loaded = new Set(['codex:running-cx', 'opencode:same-id'])
+  assert.deepEqual(catalogCountsWithAttention(catalogs, { attention, loaded }), { all: 4, loaded: 2, attention: 3 })
+  assert.deepEqual(filterCatalogEntries(catalogs, { filter: 'attention', attention, loaded }).map(entry => entry.backend),
+    ['opencode', 'company-codex', 'codex'])
+  assert.equal(filterCatalogEntries(catalogs, { filter: 'attention', attention, search: '/work/shared' }).length, 0)
 })
 
-test('all and active modes keep catalog order', () => {
+test('loaded order follows first load, independent of timestamps, running status and repeat selections', () => {
+  const loaded = new Set(['codex:running-cx', 'opencode:same-id', 'codex:same-id'])
+  loaded.add('codex:running-cx')
+  const keys = data => filterCatalogEntries(data, { filter: 'loaded', loaded }).map(({ backend, thread }) => threadCatalogKey(backend, thread.id))
+  assert.deepEqual(keys(catalogs), ['codex:same-id', 'opencode:same-id', 'codex:running-cx'])
+  const refreshed = structuredClone(catalogs)
+  Object.assign(refreshed.codex[1], { status: 'idle', activityAt: Date.now() })
+  assert.deepEqual(keys(refreshed), keys(catalogs))
+})
+
+test('all keeps catalog order', () => {
   assert.deepEqual(
-    filterCatalogEntries(catalogs, { filter: 'all' }).map(({ backend, thread }) => `${backend}:${thread.id}`),
+    filterCatalogEntries(catalogs, { filter: 'all' }).map(({ backend, thread }) => threadCatalogKey(backend, thread.id)),
     ['codex:same-id', 'codex:running-cx', 'company-codex:same-id', 'opencode:same-id'],
-  )
-  assert.deepEqual(
-    filterCatalogEntries(catalogs, { filter: 'active' }).map(({ backend, thread }) => `${backend}:${thread.id}`),
-    ['codex:running-cx'],
   )
 })
 
@@ -118,7 +118,7 @@ test('pinned sessions are extracted globally in stored pin order', () => {
   )
 })
 
-test('attention mode orders pinned and regular sessions independently by latest activity', () => {
+test('loaded preserves pin order and leaves regular sessions in workset order', () => {
   const entries = [
     { backend: 'codex', thread: { id: 'pinned-old', name: 'Pinned old', updatedAt: 10 } },
     { backend: 'codex', thread: { id: 'regular-old', name: 'Regular old', updatedAt: 20 } },
@@ -129,14 +129,14 @@ test('attention mode orders pinned and regular sessions independently by latest 
     threadCatalogKey('codex', 'pinned-old'),
     threadCatalogKey('codex', 'pinned-new'),
   ])
-  const partition = partitionPinnedCatalogEntries(entries, pinned, { order: 'activity' })
+  const partition = partitionPinnedCatalogEntries(entries, pinned)
   assert.deepEqual(
     partition.pinnedEntries.map(({ thread }) => thread.id),
-    ['pinned-new', 'pinned-old'],
+    ['pinned-old', 'pinned-new'],
   )
   assert.deepEqual(
     partition.regularEntries.map(({ thread }) => thread.id),
-    ['regular-new', 'regular-old'],
+    ['regular-old', 'regular-new'],
   )
 })
 
@@ -176,8 +176,8 @@ test('hides configured directories and all descendants without deleting catalog 
     ['codex:running-cx', 'company-codex:same-id', 'opencode:same-id'],
   )
   assert.deepEqual(
-    catalogCountsWithAttention(catalogs, new Set(), hiddenDirectories),
-    { all: 3, active: 1, attention: 0 },
+    catalogCountsWithAttention(catalogs, { loaded: new Set(['codex:same-id']), hiddenDirectories }),
+    { all: 3, loaded: 0, attention: 0 },
   )
 })
 
@@ -225,7 +225,9 @@ test('the sidebar contract has one create button, directory groups, and no backe
   assert.match(styles, /\.pinned-thread-group::after \{[^}]*width: calc\(100% - 14px\);[^}]*margin: 7px auto;/u)
   assert.match(styles, /\.backend-tag \{[^}]*background: var\(--panel-strong\)/)
   assert.match(styles, /\.thread-row\.active \.backend-tag/)
-  assert.match(styles, /\.status-dot\.notLoaded \{[^}]*background: color-mix\(in srgb, var\(--faint\) 36%, var\(--panel\)\)/u)
+  assert.match(styles, /\.status-dot\.notLoaded .*opacity:/u)
+  assert.match(styles, /prefers-reduced-motion: reduce.*session-spinner.*animation: none/u)
+
 })
 
 test('session selection renders a valid cache before performing a first history load', () => {

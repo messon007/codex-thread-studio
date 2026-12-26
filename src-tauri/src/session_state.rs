@@ -33,6 +33,7 @@ pub(crate) struct QueuedMessage {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionStateSnapshot {
+    pub(crate) unread_results: BTreeMap<String, UnreadResult>,
     pub(crate) annotation_drafts: BTreeMap<String, Vec<AnnotationDraft>>,
     pub(crate) annotation_additional: BTreeMap<String, String>,
     pub(crate) opening_messages: BTreeMap<String, OpeningMessage>,
@@ -141,6 +142,25 @@ pub(crate) fn load(path: &Path) -> Result<SessionStateSnapshot, String> {
         snapshot.message_queues.insert(session_key, queue);
     }
 
+    let mut statement = connection
+        .prepare("SELECT session_key, turn_id, failed, since FROM session_unread_results")
+        .map_err(sql_error)?;
+    let results = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                UnreadResult {
+                    turn_id: row.get(1)?,
+                    failed: row.get(2)?,
+                    since: row.get(3)?,
+                },
+            ))
+        })
+        .map_err(sql_error)?;
+    for result in results {
+        let (key, result) = result.map_err(sql_error)?;
+        snapshot.unread_results.insert(key, result);
+    }
     Ok(snapshot)
 }
 
@@ -249,6 +269,39 @@ pub(crate) fn put_turn_options(
     Ok(())
 }
 
+/// Only for providers without native read receipts. No conversation content is stored.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnreadResult {
+    pub(crate) turn_id: String,
+    pub(crate) failed: bool,
+    pub(crate) since: i64,
+}
+
+pub(crate) fn put_unread_result(
+    path: &Path,
+    key: &str,
+    result: &UnreadResult,
+    read: bool,
+) -> Result<(), String> {
+    let connection = connection(path)?;
+    if read {
+        // A delayed acknowledgement must not clear a later completion.
+        connection.execute(
+            "DELETE FROM session_unread_results WHERE session_key = ?1 AND turn_id = ?2",
+            params![key, result.turn_id],
+        )
+    } else {
+        connection.execute(
+            "INSERT OR REPLACE INTO session_unread_results(session_key, turn_id, failed, since)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![key, result.turn_id, result.failed, result.since],
+        )
+    }
+    .map_err(sql_error)?;
+    Ok(())
+}
+
 pub(crate) fn replace_message_queue(
     path: &Path,
     session_key: &str,
@@ -311,6 +364,12 @@ pub(crate) fn delete_session(path: &Path, session_key: &str) -> Result<(), Strin
     transaction
         .execute(
             "DELETE FROM session_message_queues WHERE session_key = ?1",
+            [session_key],
+        )
+        .map_err(sql_error)?;
+    transaction
+        .execute(
+            "DELETE FROM session_unread_results WHERE session_key = ?1",
             [session_key],
         )
         .map_err(sql_error)?;
@@ -412,6 +471,12 @@ fn connection(path: &Path) -> Result<Connection, String> {
                model TEXT NOT NULL,
                effort TEXT NOT NULL,
                service_tier TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS session_unread_results (
+               session_key TEXT PRIMARY KEY,
+               turn_id TEXT NOT NULL,
+               failed INTEGER NOT NULL,
+               since INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS session_message_queues (
                session_key TEXT PRIMARY KEY,
@@ -515,6 +580,32 @@ mod tests {
             .unwrap()
             .annotation_drafts
             .contains_key("codex:reader"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn local_receipts_survive_reopening_and_reject_late_reads() {
+        let path = database_path("receipts");
+        let key = "opencode:one";
+        let first = UnreadResult {
+            turn_id: "first".into(),
+            since: 12,
+            failed: false,
+        };
+        let second = UnreadResult {
+            turn_id: "next".into(),
+            since: 12,
+            failed: true,
+        };
+        put_unread_result(&path, key, &first, false).unwrap();
+        put_unread_result(&path, key, &second, false).unwrap();
+        put_unread_result(&path, key, &first, true).unwrap();
+        assert_eq!(load(&path).unwrap().unread_results[key], second);
+        put_unread_result(&path, key, &second, true).unwrap();
+        assert!(load(&path).unwrap().unread_results.is_empty());
+        put_unread_result(&path, key, &first, false).unwrap();
+        delete_session(&path, key).unwrap();
+        assert!(load(&path).unwrap().unread_results.is_empty());
         std::fs::remove_file(path).unwrap();
     }
 

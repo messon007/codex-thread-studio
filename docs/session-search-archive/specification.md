@@ -49,7 +49,7 @@ Status: approved and implemented.
 ### Archived list
 
 - Entering Archived switches the sidebar into a dedicated library mode with a compact `Back to sessions` action and an `Archived sessions` title.
-- The normal All, Active, and Attention filters are hidden in this mode.
+- The normal All, Attention, and Loaded filters are hidden in this mode.
 - The sidebar search placeholder changes to `Search archived sessions`.
 - Archived sessions remain grouped by working directory and show backend, title, directory, and archived date.
 - Archived sessions are fetched lazily only after the workspace-menu entry is opened.

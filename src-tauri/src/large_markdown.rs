@@ -486,7 +486,7 @@ async fn proxy(state: GatewayState, id: String, path: String, request: Request) 
         let Some(raw) = request.uri().path().strip_prefix(&prefix) else {
             return json_error(StatusCode::BAD_REQUEST, "Invalid reader route prefix");
         };
-        // Serve fixed assets with the reviewed Studio comment UI policy.
+        // Serve fixed assets with the reviewed Studio adapters.
         // It has no document, path, query or write endpoints. No host headers,
         // token or request body enter this asset request.
         let asset = Request::builder()

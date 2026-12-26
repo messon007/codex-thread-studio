@@ -1,13 +1,18 @@
 import { Marked } from './vendor/marked.esm.js'
+import { chatMathExtensions, mayContainChatMath } from './chat-math.mjs'
 
 export type DiagramKind = 'mermaid' | 'plantuml' | 'd2' | null
 
 const markdownOptions = { async: false, breaks: true, gfm: true }
 const plainMarkdownParser = new Marked(markdownOptions)
 const plantumlMarkdownParser = new Marked(markdownOptions, { extensions: [plantumlMarkdownExtension()] })
+const mathMarkdownParser = new Marked(markdownOptions, { extensions: chatMathExtensions })
+const mathPlantumlParser = new Marked(markdownOptions, { extensions: [plantumlMarkdownExtension(), ...chatMathExtensions] })
 
 export function markdownParserForSource(source: string) {
-  return /@startuml\b/i.test(source) ? plantumlMarkdownParser : plainMarkdownParser
+  const plantuml = /@startuml\b/i.test(source)
+  if (mayContainChatMath(source)) return plantuml ? mathPlantumlParser : mathMarkdownParser
+  return plantuml ? plantumlMarkdownParser : plainMarkdownParser
 }
 
 export function diagramKind(language: string, source: string): DiagramKind {

@@ -1,21 +1,38 @@
 //! Stateless Studio policy adapter. Document authorization stays in the caller.
 use axum::{http::header, routing::get, Router};
+fn adapted_script(source: &'static str) -> axum::routing::MethodRouter {
+    get(move || async move {
+        (
+            [
+                (header::CONTENT_TYPE, "text/javascript"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            source,
+        )
+    })
+}
+
 pub fn assets() -> Router {
     Router::new()
         .route(
             "/comment-marks.mjs",
-            get(|| async {
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/javascript"),
-                        (header::CACHE_CONTROL, "no-store"),
-                    ],
-                    include_str!(concat!(env!("OUT_DIR"), "/studio-comment-marks.mjs")),
-                )
-            }),
+            adapted_script(include_str!(concat!(
+                env!("OUT_DIR"),
+                "/studio-comment-marks.mjs"
+            ))),
+        )
+        .route(
+            "/epub-reader.mjs",
+            adapted_script(include_str!(concat!(
+                env!("OUT_DIR"),
+                "/studio-epub-reader.mjs"
+            ))),
         )
         .fallback_service(marknoria::web::reader_assets())
 }
+#[cfg(test)]
+#[path = "../build/epub_outline.rs"]
+mod epub_outline;
 #[cfg(test)]
 #[path = "../build/comment_policy.rs"]
 mod policy;
@@ -40,9 +57,10 @@ mod tests {
         assert!(policy::derive(policy::REVISION, &changed).is_err());
     }
     #[tokio::test]
-    async fn policy_changes_only_comment_module_and_adds_no_document_routes() {
+    async fn only_reviewed_scripts_change_and_no_document_routes_are_added() {
         for path in [
             "/comment-marks.mjs",
+            "/epub-reader.mjs",
             "/reader.mjs",
             "/host-client.mjs",
             "/api/source",
@@ -62,6 +80,11 @@ mod tests {
                 assert_eq!(
                     response.as_ref(),
                     policy::derive(policy::REVISION, &original).unwrap()
+                );
+            } else if path == "/epub-reader.mjs" {
+                assert_eq!(
+                    response.as_ref(),
+                    epub_outline::derive(std::str::from_utf8(&original).unwrap()).as_bytes()
                 );
             } else {
                 assert_eq!(response, original);

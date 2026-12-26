@@ -31,6 +31,11 @@ export function reduceOpenCodeEvent(model, event, selectedSessionId, helpers) {
     }
     if (type === 'session.error') {
         model.error = errorText(properties.error || properties);
+        const active = model.turns.find(turn => turn.id === model.activeTurnId);
+        if (active && properties.error?.name !== 'MessageAbortedError') {
+            active.status = 'failed';
+            active.error = { message: model.error };
+        }
         model.status = 'failed';
         model.activeTurnId = null;
         return { handled: true, kind: 'full', sessionId, type };

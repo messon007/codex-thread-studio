@@ -69,7 +69,8 @@ export function createSettingsApplication(state, services) {
         if (typeof routerId === 'string' && routerId)
             state.selectedByBackend[state.backend] = routerId;
         state.startupRouterSelectionPending = true;
-        state.attentionThreads = new Set();
+        state.loadedThreads = new Set();
+        state.receipts.restore(record(storedSessionState.unreadResults));
         state.selectedId = state.selectedByBackend[state.backend];
         state.turnOptions = normalizeStoredTurnOptions(storedSessionState.turnOptions);
         state.messageQueues = normalizeStoredMessageQueues(storedSessionState.messageQueues);

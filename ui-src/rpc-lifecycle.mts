@@ -18,7 +18,7 @@ export class PendingRpcRequests {
     if (!pending) return false
     this.pending.delete(key)
     clearTimeout(pending.timer)
-    if (message.error) pending.reject(new Error(String(record(message.error).message || JSON.stringify(message.error))))
+    if (message.error) pending.reject(Object.assign(new Error(String(record(message.error).message || JSON.stringify(message.error))), { data: record(message.error).data }))
     else pending.resolve(message.result)
     return true
   }

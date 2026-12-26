@@ -1,5 +1,25 @@
 # MarkNoria 主维护与 Studio 同步计划
 
+## Temporary EPUB outline adapter
+
+The shared Web reader resolves raw TOC links against the OPF package, as
+reported in [MarkNoria #44](https://github.com/messon007/marknoria/issues/44). In a book
+with `OPS/book.opf`, `OPS/text/nav.xhtml` and `OPS/text/one.xhtml`, the TOC
+link `one.xhtml#start` consequently misses its spine entry and stops opening
+with `EPUB chapter is not in the spine`.
+
+`src-tauri/build/epub_outline.rs` checks the imported module's hash and derives
+the script served by Studio. It resolves links relative to the EPUB 3 navigation
+document or EPUB 2 NCX. It flattens the tree before omitting headings with no
+target and in-scope targets absent from the spine. Explicit navigation still
+requires an in-scope spine chapter. The original archive, CFI positions and
+vendored SDK remain unchanged.
+
+Remove the build hook, derived route and adapter when a fixed MarkNoria Web SDK
+passes `node scripts/smoke-shared-epub.mjs --webkit` with the standard fixture,
+then with `--nested-nav` and `--nested-ncx`. Retain the fixtures to guard chapter
+fragments, valid descendants of grouping headings, selection and reading state.
+
 ## Fenced SVG in Markdown Preview
 
 Studio pins the unmodified Web SDK from

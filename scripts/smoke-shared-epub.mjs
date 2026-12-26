@@ -11,7 +11,11 @@ await mkdir(output,{recursive:true})
 const directory=await mkdtemp(join(output,'run-')), workspace=join(directory,'workspace')
 await mkdir(workspace)
 const generated=JSON.parse(execFileSync('/usr/bin/python3',[join(root,'crates/marknoria/tests/browser/epub_fixtures.py'),workspace],{encoding:'utf8'}))
-const file=generated.book,original=await readFile(file)
+// Exercise the same reader journeys with a nested EPUB 3 nav or EPUB 2 NCX.
+const navigation=process.argv.includes('--nested-nav')?'nav':process.argv.includes('--nested-ncx')?'ncx':'standard'
+const file=navigation==='standard'?generated.book:join(workspace,navigation+'.epub')
+if(navigation!=='standard')execFileSync('/usr/bin/python3',[join(root,'scripts/epub-outline-fixture.py'),generated.book,file,navigation])
+const original=await readFile(file)
 let digest=0xcbf29ce484222325n
 for(const value of original)digest=BigInt.asUintN(64,(digest^BigInt(value))*0x100000001b3n)
 const bookHash='fnv1a64:'+digest.toString(16).padStart(16,'0')
@@ -72,6 +76,7 @@ try{
  assert.equal(await page.locator('#artifact-edit').isVisible(),false)
  const outline=await command('outline')
  assert.equal(outline.items.length,2)
+ assert.deepEqual(outline.items.map(item=>item.location.href),['OPS/one.xhtml#start','OPS/two.xhtml#target'])
  await command('navigate',{location:outline.items[1].location})
  await command('settings',{epub:{theme:'sepia',fontScale:1.25,flow:'paginated'}})
  const chapter=frame.frameLocator('iframe[title="Second chapter"]')
@@ -81,7 +86,8 @@ try{
  const searched=await command('search',{query:'EPUB sentinel'})
  assert.equal(searched.matches.length,2)
  await chapter.getByText('EPUB sentinel two 中文😀.',{exact:true}).click({clickCount:3})
- await page.locator('.notes-toolbar [data-action=ask-ai]').click()
+ // Studio owns the selection menu. The host receives the typed reference
+ // directly from the selection event, without a reader-owned toolbar.
  await page.waitForFunction(()=>window.captured?.selection?.source?.anchor?.readerReference?.location?.kind==='epub')
  const source=await page.evaluate(()=>captured.selection.source)
  assert.equal(source.provider,'epub')
@@ -137,7 +143,7 @@ try{
  assert.deepEqual(await readFile(file),original)
  assert.equal(requests.includes('/studio/review-epub'),false)
  assert.deepEqual(errors,[])
- console.log(JSON.stringify({ok:true,workspace:true,gateway:true,bookHashCompatible:true,readingStateReopened:true,typedCfiSelection:true,wholeBookSearchAndProgress:true,originalsRestored:true,opening:{...opening,hostFirstBookMs},webkit}))
+ console.log(JSON.stringify({ok:true,navigation,workspace:true,gateway:true,bookHashCompatible:true,readingStateReopened:true,typedCfiSelection:true,wholeBookSearchAndProgress:true,originalsRestored:true,opening:{...opening,hostFirstBookMs},webkit}))
 }finally{
  await browser?.close()
  if(server.exitCode==null){server.kill('SIGTERM');await Promise.race([once(server,'exit'),pause(3000)]);if(server.exitCode==null)server.kill('SIGKILL')}

@@ -2,7 +2,8 @@
 
 ## Temporary EPUB outline adapter
 
-The shared Web reader resolves raw TOC links against the OPF package. In a book
+The shared Web reader resolves raw TOC links against the OPF package, as
+reported in [MarkNoria #44](https://github.com/messon007/marknoria/issues/44). In a book
 with `OPS/book.opf`, `OPS/text/nav.xhtml` and `OPS/text/one.xhtml`, the TOC
 link `one.xhtml#start` consequently misses its spine entry and stops opening
 with `EPUB chapter is not in the spine`.

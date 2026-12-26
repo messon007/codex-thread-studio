@@ -86,7 +86,8 @@ try{
  const searched=await command('search',{query:'EPUB sentinel'})
  assert.equal(searched.matches.length,2)
  await chapter.getByText('EPUB sentinel two 中文😀.',{exact:true}).click({clickCount:3})
- await page.locator('.notes-toolbar [data-action=ask-ai]').click()
+ // Studio owns the selection menu. The host receives the typed reference
+ // directly from the selection event, without a reader-owned toolbar.
  await page.waitForFunction(()=>window.captured?.selection?.source?.anchor?.readerReference?.location?.kind==='epub')
  const source=await page.evaluate(()=>captured.selection.source)
  assert.equal(source.provider,'epub')

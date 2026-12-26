@@ -1,10 +1,11 @@
+import { SessionReceipts } from './session-receipts.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSettingsApplication } from './settings-application.mjs'
 import { normalizeTypography } from './preference-normalization.mjs'
 
 function fixture(saved = {}, stored = {}) {
-  const state = { hostPlatform: 'linux' }, calls = [], elements = new Map()
+  const state = { hostPlatform: 'linux', receipts: new SessionReceipts(assert.fail) }, calls = [], elements = new Map()
   const defaults = { uiFontFamily: 'sans-serif', uiFontSize: 13, uiFontWeight: 400, contentFontFamily: 'serif', contentFontSize: 15, contentFontWeight: 500, codeFontFamily: 'monospace', codeFontSize: 13, codeFontWeight: 400, highContrast: false }
   const $ = id => {
     if (!elements.has(id)) elements.set(id, { value: '', checked: false, textContent: '', classList: { add() {}, remove() {} }, close: () => calls.push('close') })
@@ -24,12 +25,14 @@ function fixture(saved = {}, stored = {}) {
   return { state, services, calls, $, controller: () => createSettingsApplication(state, services) }
 }
 test('loads settings and SQLite state separately and always selects the Router', async () => {
-  const f = fixture({ selectedThread: 'old', selectedBackend: 'opencode', router: { controllerBackend: 'codex', controllers: { codex: 'router' }, fallbacks: [] }, sharedDocumentDirectories: ['/tmp', '/tmp'] }, { messageQueues: { 'codex:a': [{ id: 'q', text: 'queued', input: [], createdAt: 1 }] } })
+  const f = fixture({ selectedThread: 'old', selectedBackend: 'opencode', router: { controllerBackend: 'codex', controllers: { codex: 'router' }, fallbacks: [] }, sharedDocumentDirectories: ['/tmp', '/tmp'] }, { unreadResults: { 'opencode:b': { turnId: 'abc', since: 20, failed: true } }, messageQueues: { 'codex:a': [{ id: 'q', text: 'queued', input: [], createdAt: 1 }] } })
   await f.controller().loadPreferences()
   assert.equal(f.state.selectedId, 'router')
   assert.equal(f.state.backend, 'codex')
   assert.deepEqual(f.state.sharedDocumentDirectories, ['/tmp'])
   assert.ok(f.state.pausedMessageQueues.has('codex:a'))
+  assert.equal(f.state.loadedThreads.size, 0)
+  assert.equal(f.state.receipts.get('opencode:b').turnId, 'abc')
   assert.deepEqual(f.calls.slice(0, 2), ['/studio/preferences', '/studio/session-state'])
   assert.equal(f.calls.includes('persist'), false)
 })

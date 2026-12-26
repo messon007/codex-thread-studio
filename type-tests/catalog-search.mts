@@ -3,12 +3,12 @@ import { filterCatalogEntries, partitionPinnedCatalogEntries } from '../ui-src/t
 import { localSessionOccurrences, mergeSessionOccurrences } from '../ui-src/session-search.mjs'
 import { createCodexViewModel } from '../ui-src/codex-native.mjs'
 import { parseEnvironmentLines } from '../ui-src/environment-profile.mjs'
-const entries = filterCatalogEntries(emptyBackendCatalogs(), { filter: 'attention', attention: new Set() })
-const pinned = partitionPinnedCatalogEntries(entries, new Set(), { order: 'activity' })
+const entries = filterCatalogEntries(emptyBackendCatalogs(), { filter: 'attention', attention: new Map() })
+const pinned = partitionPinnedCatalogEntries(entries, new Set())
 const id: string | undefined = pinned.pinnedEntries[0]?.thread.id
 void id
-// @ts-expect-error Sort policies are explicit, not arbitrary strings.
-partitionPinnedCatalogEntries(entries, new Set(), { order: 'random' })
+// @ts-expect-error Attention needs priority and timestamp metadata.
+filterCatalogEntries(emptyBackendCatalogs(), { attention: new Set() })
 const occurrences = localSessionOccurrences(createCodexViewModel(), 'query')
 const merged = mergeSessionOccurrences([], occurrences)
 const turnIndex: number | undefined = merged[0]?.turnIndex

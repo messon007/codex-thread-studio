@@ -49,14 +49,19 @@ export function isActiveCatalogThread(thread) {
 export function catalogEntries(catalogs = {}) {
     return BACKEND_IDS.flatMap((backend) => (catalogs[backend] || []).map((thread) => ({ backend, thread })));
 }
-export function catalogCountsWithAttention(catalogs = {}, attention = new Set(), hiddenDirectories = [], ignorePatterns = []) {
-    const entries = catalogEntries(catalogs)
-        .filter(({ thread }) => !isSessionDirectoryHidden(thread?.cwd, hiddenDirectories, ignorePatterns));
-    return {
-        all: entries.length,
-        active: entries.filter(({ thread }) => isActiveCatalogThread(thread)).length,
-        attention: entries.filter(({ backend, thread }) => attention.has(threadCatalogKey(backend, thread.id))).length,
-    };
+export function catalogCountsWithAttention(catalogs, { loaded = new Set(), attention = new Map(), hiddenDirectories = [], ignorePatterns = [], } = {}) {
+    const counts = { all: 0, attention: 0, loaded: 0 };
+    for (const { backend, thread } of catalogEntries(catalogs)) {
+        if (isSessionDirectoryHidden(thread.cwd, hiddenDirectories, ignorePatterns))
+            continue;
+        const key = threadCatalogKey(backend, thread.id);
+        counts.all++;
+        if (attention.has(key))
+            counts.attention++;
+        if (loaded.has(key))
+            counts.loaded++;
+    }
+    return counts;
 }
 export function groupCatalogEntries(entries = []) {
     const groups = new Map();
@@ -72,18 +77,10 @@ export function groupCatalogEntries(entries = []) {
         entries: groupEntries,
     }));
 }
-function compareCatalogEntriesByActivity(left, right) {
-    const leftUpdated = catalogActivityTimestamp(left.thread);
-    const rightUpdated = catalogActivityTimestamp(right.thread);
-    if (rightUpdated !== leftUpdated)
-        return rightUpdated - leftUpdated;
-    return String(left.thread.name || left.thread.title || left.thread.id)
-        .localeCompare(String(right.thread.name || right.thread.title || right.thread.id));
-}
 export function catalogActivityTimestamp(thread) {
     return Math.max(catalogTimestamp(thread?.activityAt), catalogTimestamp(thread?.updatedAt || thread?.updated_at || thread?.createdAt));
 }
-export function partitionPinnedCatalogEntries(entries = [], pinned = new Set(), { order = 'pin' } = {}) {
+export function partitionPinnedCatalogEntries(entries = [], pinned = new Set()) {
     const pinOrder = new Map([...pinned].map((key, index) => [key, index]));
     const pinnedEntries = [];
     const regularEntries = [];
@@ -93,22 +90,16 @@ export function partitionPinnedCatalogEntries(entries = [], pinned = new Set(), 
             : regularEntries;
         target.push(entry);
     }
-    if (order === 'activity') {
-        pinnedEntries.sort(compareCatalogEntriesByActivity);
-        regularEntries.sort(compareCatalogEntriesByActivity);
-    }
-    else {
-        pinnedEntries.sort((left, right) => pinOrder.get(threadCatalogKey(left.backend, left.thread.id))
-            - pinOrder.get(threadCatalogKey(right.backend, right.thread.id)));
-    }
+    pinnedEntries.sort((left, right) => pinOrder.get(threadCatalogKey(left.backend, left.thread.id))
+        - pinOrder.get(threadCatalogKey(right.backend, right.thread.id)));
     return { pinnedEntries, regularEntries };
 }
-export function filterCatalogEntries(catalogs, { filter = 'all', search = '', attention = new Set(), hiddenDirectories = [], ignorePatterns = [], } = {}) {
+export function filterCatalogEntries(catalogs, { filter = 'all', search = '', loaded = new Set(), attention = new Map(), hiddenDirectories = [], ignorePatterns = [], } = {}) {
     const query = search.trim().toLowerCase();
     const entries = catalogEntries(catalogs).filter(({ backend, thread }) => {
         if (isSessionDirectoryHidden(thread?.cwd, hiddenDirectories, ignorePatterns))
             return false;
-        if (filter === 'active' && !isActiveCatalogThread(thread))
+        if (filter === 'loaded' && !loaded.has(threadCatalogKey(backend, thread.id)))
             return false;
         if (filter === 'attention' && !attention.has(threadCatalogKey(backend, thread.id)))
             return false;
@@ -124,9 +115,20 @@ export function filterCatalogEntries(catalogs, { filter = 'all', search = '', at
             backendSearchAliases(backend),
         ].filter(Boolean).join(' ').toLowerCase().includes(query);
     });
-    if (filter !== 'attention')
-        return entries;
-    return entries.sort(compareCatalogEntriesByActivity);
+    const key = (entry) => threadCatalogKey(entry.backend, entry.thread.id);
+    if (filter === 'loaded') {
+        const order = new Map([...loaded].map((id, index) => [id, index]));
+        entries.sort((a, b) => order.get(key(b)) - order.get(key(a)));
+    }
+    if (filter === 'attention') {
+        entries.sort((a, b) => {
+            const left = attention.get(key(a));
+            const right = attention.get(key(b));
+            return Number(right.waiting) - Number(left.waiting) || left.since - right.since
+                || key(a).localeCompare(key(b));
+        });
+    }
+    return entries;
 }
 export function normalizeHiddenSessionDirectories(values = []) {
     if (!Array.isArray(values))

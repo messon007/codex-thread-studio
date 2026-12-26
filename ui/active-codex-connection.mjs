@@ -344,8 +344,6 @@ export function createActiveCodexConnection(state, services) {
         hydrateCodexThread(model, result.thread);
         applyCodexNotification(model, message);
         cacheThreadModel(backend, threadId, model);
-        state.attentionThreads.add(threadCatalogKey(backend, threadId));
-        persistPreferences();
         renderThreadList();
         notifyDesktop(t('Codex is waiting for your input'), message.params?.questions?.[0]?.question || message.params?.message || threadTitle(result.thread));
     }

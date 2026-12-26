@@ -623,7 +623,11 @@ fn is_lifecycle_message(value: &Value) -> bool {
     matches!(
         value.get("method").and_then(Value::as_str),
         Some(
-            "studio/appServer/status" | "thread/status/changed" | "turn/started" | "turn/completed"
+            "studio/appServer/status"
+                | "thread/status/changed"
+                | "thread/readState/changed"
+                | "turn/started"
+                | "turn/completed"
         )
     )
 }
@@ -932,6 +936,7 @@ esac
         for method in [
             "studio/appServer/status",
             "thread/status/changed",
+            "thread/readState/changed",
             "turn/started",
             "turn/completed",
         ] {

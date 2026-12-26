@@ -475,6 +475,14 @@ struct TurnOptionsStateRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct UnreadResultRequest {
+    session_key: String,
+    result: session_state::UnreadResult,
+    read: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MessageQueueStateRequest {
     session_key: String,
     #[serde(default)]
@@ -925,6 +933,10 @@ fn gateway_router(state: GatewayState) -> Router {
             axum::routing::put(put_turn_options_state),
         )
         .route(
+            "/studio/session-state/unread-result",
+            axum::routing::put(put_unread_result),
+        )
+        .route(
             "/studio/session-state/message-queue",
             axum::routing::put(put_message_queue_state)
                 .layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
@@ -1130,6 +1142,7 @@ fn gateway_router(state: GatewayState) -> Router {
             get(thread_router_controller_js),
         )
         .route("/thread-workset.mjs", get(thread_workset_js))
+        .route("/session-receipts.mjs", get(session_receipts_js))
         .route("/session-search.mjs", get(session_search_js))
         .route("/composer-tools.mjs", get(composer_tools_js))
         .route("/composer-images.mjs", get(composer_images_js))
@@ -2695,6 +2708,10 @@ async fn thread_router_controller_js() -> impl IntoResponse {
     javascript(include_str!("../../ui/thread-router-controller.mjs"))
 }
 
+async fn session_receipts_js() -> impl IntoResponse {
+    javascript(include_str!("../../ui/session-receipts.mjs"))
+}
+
 async fn thread_workset_js() -> impl IntoResponse {
     javascript(include_str!("../../ui/thread-workset.mjs"))
 }
@@ -3492,6 +3509,36 @@ async fn put_turn_options_state(State(state): State<GatewayState>, body: String)
         ) {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(error) => gateway_error(&format!("failed to save session turn options: {error}")),
+        }
+    })
+    .await
+}
+
+async fn put_unread_result(State(state): State<GatewayState>, body: String) -> Response<Body> {
+    run_studio_database(move || {
+        let request = match parse_session_state_body::<UnreadResultRequest>(&body) {
+            Ok(request) => request,
+            Err(response) => return response,
+        };
+        if request.session_key.len() > 320
+            || !valid_router_session_key(&request.session_key)
+            || !valid_runtime_value(&request.result.turn_id, 320)
+            || request.result.since <= 0
+        {
+            return json_error(StatusCode::BAD_REQUEST, "invalid unread result");
+        }
+        let _guard = match state.studio_lock.lock() {
+            Ok(guard) => guard,
+            Err(_) => return gateway_error("Studio database lock is unavailable"),
+        };
+        match session_state::put_unread_result(
+            &state.studio_path,
+            &request.session_key,
+            &request.result,
+            request.read,
+        ) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => gateway_error(&format!("failed to save unread result: {error}")),
         }
     })
     .await
@@ -5341,6 +5388,7 @@ mod tests {
                 "/thread-fork.mjs",
                 "/thread-router-controller.mjs",
                 "/thread-workset.mjs",
+                "/session-receipts.mjs",
                 "/session-search.mjs",
                 "/composer-tools.mjs",
                 "/composer-images.mjs",

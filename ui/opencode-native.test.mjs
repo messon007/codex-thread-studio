@@ -903,3 +903,13 @@ assert.match(readFileSync(new URL('../ui-src/background-sessions.mts', import.me
   assert.match(handler, /\/session\/\$\{encodeURIComponent\(sessionId\)\}\/abort/u)
   assert.match(handler, /openCodeLoopAbortRequests\.has\(sessionId\)/u)
 })
+
+test('an OpenCode session failure has a visible error on the active turn', () => {
+  const turn = { id: 'pending', status: 'inProgress', items: [] }
+  const model = { turns: [turn], activeTurnId: turn.id, status: 'running' }
+  applyOpenCodeEvent(model, {
+    type: 'session.error', properties: { sessionID: 'ses-1', error: { message: 'Rate limited' } },
+  }, 'ses-1')
+  assert.equal(turn.status, 'failed')
+  assert.equal(turn.error.message, 'Rate limited')
+})

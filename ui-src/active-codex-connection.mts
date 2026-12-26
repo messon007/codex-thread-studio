@@ -18,7 +18,7 @@ export interface ActiveConnectionState extends BackgroundState {
   threadLoads: Map<string, Promise<unknown>>
   environmentProfile: { configured?: boolean; root: string; revision?: string } | null
   environmentProfileSelectionRoot: string
-  hiddenCodexThreads: Set<string>; attentionThreads: Set<string>
+  hiddenCodexThreads: Set<string>
   threads: ManagedThread[]
   skillCatalog: { cwd: string | null; skills: unknown[]; request: unknown; loaded: boolean }
 }
@@ -405,8 +405,6 @@ async function captureOffscreenInteraction(message: ActiveMessage) {
   hydrateCodexThread(model, result.thread)
   applyCodexNotification(model, message)
   cacheThreadModel(backend, threadId, model)
-  state.attentionThreads.add(threadCatalogKey(backend, threadId))
-  persistPreferences()
   renderThreadList()
   notifyDesktop(t('Codex is waiting for your input'), message.params?.questions?.[0]?.question || message.params?.message || threadTitle(result.thread))
 }

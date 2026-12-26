@@ -49,6 +49,7 @@ export function codexLifecycleStreamMessage(payload: unknown): LifecycleStreamMe
   const eventMethod = String(message.method || '')
   if (!backend || !params.message || (
     !CODEX_LIFECYCLE_METHODS.has(eventMethod)
+    && eventMethod !== 'thread/readState/changed'
     && eventMethod !== 'thread/settings/updated'
     && eventMethod !== 'studio/appServer/status'
     && eventMethod !== 'studio/appServer/lagged'
